@@ -201,3 +201,111 @@ test('商城 AI 进货自动分离角色生图提示词与肉棒生图提示词�
   assert.doesNotMatch(created.drawPrompt, /\bfutanari\b/i);
   assert.equal(created.organDrawPrompt, 'futanari, huge penis, thick shaft, veins, glans, testicles, dripping precum');
 });
+
+const clothingReply = (name = '银霜外套', slot = 'outerwear', price = 420) => `<apparel_design name="${name}" type="纯衣物">
+价格：${price}
+[服饰槽位]：${slot}
+[款式与定位]：短款外套
+[材质与色彩]：蓝色棉布
+[剪裁与暴露结构]：立领长袖
+[穿戴互动与机关]：前排扣合
+[生图提示词]：blue coat, cotton, silver buttons
+</apparel_design>`;
+
+test('皮躯默认请求配套衣物；明确取消、其他分类与自定义预设保持正确', () => {
+  const {state, preset} = fixture(), before = structuredClone(preset);
+  const request = buildMallRestockRequest(state.xeno, {...options, imageData: 'data:image/png;base64,AA=='});
+  assert.equal(request.includeApparel, true);
+  assert.match(system(request), /默认附带.*参考图/);
+  assert.match(system(request), /独立 apparel_design/);
+  assert.match(system(request), /身体提示词只保留身体特征/);
+  for (const text of ['不附带衣物', '不要衣服', '只要皮躯', '只生成皮躯']) {
+    const request = buildMallRestockRequest(state.xeno, {...options, text});
+    assert.equal(request.includeApparel, false);
+    assert.match(system(request), /本次不附带衣物/);
+  }
+  for (const category of ['flesh_ring', 'apparel', 'consumable']) {
+    const request = buildMallRestockRequest(state.xeno, {...options, category});
+    assert.equal(request.includeApparel, false);
+    assert.doesNotMatch(system(request), /【皮躯配套衣物】/);
+  }
+  assert.deepEqual(preset, before);
+});
+
+test('皮躯和两件衣物分块解析、一次上架；并发点击共用请求，主件返回形状保持不变', async () => {
+  const response = reply + '\n价格：1750\n' + clothingReply() + '\n' + clothingReply('银霜内搭', 'underwear', 180);
+  const {state, backend, host, requests} = fixture(response), count = state.xeno.items.length;
+  let saves = 0;
+  const save = backend.saveXeno;
+  backend.saveXeno = update => {saves++; return save(update);};
+  const input = {...options, imageData: 'data:image/png;base64,AA=='};
+  const [item, again] = await Promise.all([host.mallRestock(input), host.mallRestock(input)]);
+  assert.strictEqual(item, again);
+  assert.equal(requests.length, 1); assert.equal(saves, 1);
+  assert.equal(state.xeno.items.length, count + 3);
+  assert.equal(item.category, 'skin_suit'); assert.equal(item.price, 1750);
+  assert.equal(item.drawPrompt, 'silver hair, standing');
+  assert.doesNotMatch(item.physiology + item.appearance + item.rawDesign, /蓝色棉布|blue coat/);
+  const clothes = state.xeno.items.slice(1, 3);
+  assert.deepEqual(clothes.map(i => i.slot), ['outerwear', 'underwear']);
+  assert.deepEqual(clothes.map(i => i.price), [420, 180]);
+  assert.equal(new Set(state.xeno.items.slice(0, 3).map(i => i.id)).size, 3);
+  for (const clothing of clothes) {
+    assert.equal(clothing.category, 'apparel'); assert.equal(clothing.owned, false);
+    assert.equal(clothing.fanwork, false); assert.equal(clothing.imageData, '');
+    assert.equal(clothing.drawPrompt, 'blue coat, cotton, silver buttons');
+    assert.doesNotMatch(clothing.drawPrompt, /silver hair/);
+  }
+  assert.ok(requests[0].responseLength > 1800);
+});
+
+test('取消附带时忽略模型额外衣物；无衣物回复与原肉躯单件路径仍可正常进货', async () => {
+  for (const text of ['不附带衣物', '不要衣服', '只要皮躯']) {
+    const {host, state, requests} = fixture(reply + '\n' + clothingReply()), count = state.xeno.items.length;
+    const item = await host.mallRestock({...options, text});
+    assert.equal(state.xeno.items.length, count + 1);
+    assert.equal(item.category, 'skin_suit'); assert.doesNotMatch(item.rawDesign, /apparel_design/);
+    assert.equal(requests[0].responseLength, 1800);
+  }
+  const {host, state} = fixture(), count = state.xeno.items.length;
+  await host.mallRestock(options);
+  assert.equal(state.xeno.items.length, count + 1);
+  const ring = fixture(reply.replaceAll('skin_suit_design', 'flesh_ring_design') + '\n' + clothingReply());
+  const ringCount = ring.state.xeno.items.length;
+  await ring.host.mallRestock({...options, category: 'flesh_ring'});
+  assert.equal(ring.state.xeno.items.length, ringCount + 1);
+});
+
+test('皮躯配套衣物截断、空块、无名称/槽位、同名重复或嵌套时整批不写入', async () => {
+  const failures = [
+    reply + clothingReply() + '<apparel_design name="未完成">',
+    reply + '<apparel_design name="空衣物"> </apparel_design>',
+    reply + clothingReply().replace('name="银霜外套"', ''),
+    reply + clothingReply('布件', 'invalid'),
+    reply + clothingReply() + clothingReply(),
+    reply.replace('</skin_suit_design>', clothingReply() + '</skin_suit_design>'),
+    reply + reply,
+  ];
+  for (const response of failures) {
+    const {host, state, requests} = fixture(response), before = structuredClone(state.xeno);
+    await assert.rejects(host.mallRestock(options), /未上架/);
+    assert.deepEqual(state.xeno, before);
+    assert.equal(requests.length, 1); assert.equal(host.busy('restock'), false);
+  }
+});
+
+test('配套衣物与皮躯超过200件容量时整批拒绝，不截掉已有商品；恰好填满可保存', async () => {
+  for (const [existing, succeeds] of [[199, false], [198, true]]) {
+    const {host, state} = fixture(reply + clothingReply());
+    state.xeno.items = Array.from({length: existing}, (_, i) => ({id: 'old-' + i, name: '已有' + i, category: 'apparel', source: 'restock', slot: 'outerwear'}));
+    const before = structuredClone(state.xeno);
+    if (!succeeds) {
+      await assert.rejects(host.mallRestock(options), /200/);
+      assert.deepEqual(state.xeno, before);
+    } else {
+      await host.mallRestock(options);
+      assert.equal(state.xeno.items.length, 200);
+      assert.deepEqual(state.xeno.items.slice(2).map(i => i.id), before.items.map(i => i.id));
+    }
+  }
+});

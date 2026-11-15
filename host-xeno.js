@@ -8,7 +8,7 @@ import {activeChatPreset, cleanTagged} from './core/chat.js';
 import {cardRoutes, findRoute, roleTypeOf} from './core/routes.js';
 import {ensureTarget, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
 import {searchStoryMessages} from './host-tt.js';
-import {buildMallRestockRequest} from './core/xeno-restock.js';
+import {buildMallRestockRequest, parseSkinSuitApparel} from './core/xeno-restock.js';
 import {organRecordText} from './core/character-status.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
 
@@ -30,8 +30,8 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     return p;
   }
 
-  async function generateRestockText(ctx, messages) {
-    return String(await backend.generateText(ctx, {prompt: messages, responseLength: 1800, trimNames: false}) || '');
+  async function generateRestockText(ctx, messages, responseLength = 1800) {
+    return String(await backend.generateText(ctx, {prompt: messages, responseLength, trimNames: false}) || '');
   }
 
   async function recentStoryText(ctx, extraNames = '') {
@@ -300,15 +300,19 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
   function mallRestock({category = 'apparel', slot = 'outerwear', text = '', imageData = '', gender: requestedGender = '', fanwork = false, cosplayCharacter = ''} = {}) {
     return run('restock', async ctx => {
       const cur = backend.cardState()?.xeno;
-      const {messages, xmlTag} = buildMallRestockRequest(cur, {category, slot, text, imageData, gender: requestedGender, fanwork, cosplayCharacter});
-      const raw = await generateRestockText(ctx, messages);
+      const {messages, xmlTag, includeApparel} = buildMallRestockRequest(cur, {category, slot, text, imageData, gender: requestedGender, fanwork, cosplayCharacter});
+      const raw = await generateRestockText(ctx, messages, includeApparel ? 3600 : 1800);
       const cleaned = cleanTagged(raw);
       const completedDesign = cleaned.match(new RegExp(`<${xmlTag}\\b[^>]*>([\\s\\S]*?)<\\/${xmlTag}\\s*>`, 'i'));
       if (!completedDesign?.[1]?.trim()) {
         throw Error(`进货未返回完整的 <${xmlTag}> 设计档案，未上架任何商品。请查看「日志」中的文字模型请求与回复；未切换备用进货模板重试。`);
       }
-      const body = cleaned.match(/<restock_item>([\s\S]*?)<\/restock_item>/i)?.[1] || cleaned;
-      const pick = label => body.match(new RegExp(`(?:^|\\n)\\s*${label}\\s*[:：]\\s*([^\\n]+)`))?.[1]?.trim() || '';
+      if (category === 'skin_suit' && ((cleaned.match(/<skin_suit_design\b/gi) || []).length !== 1
+        || /<apparel_design\b/i.test(completedDesign[1]))) throw Error('皮躯与衣物必须是独立完整档案，未上架任何商品');
+      const apparelItems = includeApparel ? parseSkinSuitApparel(cleaned) : [];
+      const body = completedDesign[0];
+      const outerMetadata = cleaned.replace(/<(skin_suit_design|flesh_ring_design|apparel_design)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '');
+      const pick = label => [body, outerMetadata].map(part => part.match(new RegExp(`(?:^|\\n)\\s*${label}\\s*[:：]\\s*([^\\n]+)`))?.[1]?.trim()).find(Boolean) || '';
       const pickSection = label => {
         const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         return body.match(new RegExp(`\\[${escaped}\\]\\s*[:：]?\\s*([\\s\\S]*?)(?=\\n\\s*\\[|\\n\\s*<\\/${xmlTag}>|$)`, 'i'))?.[1]?.trim() || '';
@@ -386,10 +390,11 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
       if (newItem.fanwork && !newItem.cosplayCharacter) throw Error('未识别到同人角色，请填写角色英文 Tag 后重新进货');
 
       backend.saveXeno(xeno => {
-        xeno.items = [newItem, ...xeno.items];
+        if (xeno.items.length + 1 + apparelItems.length > 200) throw Error('商城目录将超过 200 件，请先清理商品后重试；未上架本次商品');
+        xeno.items = [newItem, ...apparelItems, ...xeno.items];
         return xeno;
       });
-      notice(`商城进货成功：${newItem.name} 已上架！`);
+      notice(`商城进货成功：${newItem.name}${apparelItems.length ? `及 ${apparelItems.length} 件配套衣物` : ''} 已上架！`);
       return newItem;
     });
   }
