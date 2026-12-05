@@ -474,6 +474,8 @@ export function drawCast(settings, space, speakers = []) {
   }
   return names.size || space?.key ? [...names] : null;
 }
+import {applyStoryAppearance, readAppearanceChange, storyAppearanceRule} from './story-appearance.js';
+
 function ruleText(settings, p, format, contract, only = null) {
   const count = countOf(p), list = castList(settings, only);
   const fill = t => t.replaceAll('{{出图格式}}', format).replaceAll('{{角色列表}}', list).replaceAll('{{出图数量}}', String(count));
@@ -484,7 +486,7 @@ function ruleText(settings, p, format, contract, only = null) {
     return {entries: [{id: 'comic', text: comicGuide(settings.draw.comic, {pages: count, planning: true, inline: contract === drawContract, roles})}], fill: value => value,
       tail: [budget, xenoDrawingRule(settings)].filter(Boolean).join('\n\n')};
   }
-  return {entries, fill, tail: [fill(contract(count, settings.promptRules)), budget, xenoDrawingRule(settings)].filter(Boolean).join('\n\n')};
+  return {entries, fill, tail: [fill(contract(count, settings.promptRules)), budget, storyAppearanceRule(settings.routes, only), xenoDrawingRule(settings)].filter(Boolean).join('\n\n')};
 }
 /**
  * What the 助手 needs to write pictures the way this plugin draws them: the engine and 画风 in use, the user's own
@@ -783,7 +785,7 @@ export function hashText(value) {
   return h.toString(36);
 }
 
-const FIELDS = {画幅: 'size', 尺寸: 'size', 场景: 'tags', 基础: 'tags', 描述: 'nl', 角色: 'cast', 人物: 'cast', 新外貌: 'register', 登记: 'register', 位置: 'at'};
+const FIELDS = {外貌变化: 'change', 画幅: 'size', 尺寸: 'size', 场景: 'tags', 基础: 'tags', 描述: 'nl', 角色: 'cast', 人物: 'cast', 新外貌: 'register', 登记: 'register', 位置: 'at'};
 const split = value => value.split(/[|｜]/).map(x => x.trim());
 /** Reads a block body; null when it has none of the field lines (an older one-line tag). */
 export function parseBlock(body) {
@@ -793,7 +795,7 @@ export function parseBlock(body) {
   for (const raw of String(body).split(/\r?\n/)) {
     // 「- 」「1. 」 in front of a line, 「角色1」「角色 2」 as its name.
     const line = raw.trim().replace(/^(?:[-*•·]|\d+[.、)）])\s*/, '');
-    const m = line.match(/^([^\s:：|｜\d]{2,3})\s*\d*\s*[:：]\s*(.*)$/);
+    const m = line.match(/^([^\s:：|｜\d]{2,4})\s*\d*\s*[:：]\s*(.*)$/);
     let key = m && FIELDS[m[1]], value = m ? m[2].trim() : '';
     // A person's line without the field name, under a 角色： (or 新外貌：) line of its own.
     if (!key && list && /[|｜]/.test(line)) { key = list; value = line; }
@@ -809,6 +811,11 @@ export function parseBlock(body) {
         else c.negative = c.negative ? c.negative + ', ' + part : part;
       }
       if (name) spec.cast.push(c);
+    }
+    else if (key === 'change') {
+      const [name, trait, valueTag = ''] = split(value);
+      const change = readAppearanceChange(name, trait, valueTag);
+      if (change) (spec.changes ??= []).push(change);
     }
     else if (key === 'register') { const [name, ...rest] = split(value); if (name && rest.join(', ').trim()) spec.register.push({name, appearance: rest.join(', ').trim()}); }
     else if (key !== 'at') spec[key] = spec[key] ? spec[key] + ', ' + value : value;
@@ -978,16 +985,38 @@ export function sizeFor(params, size) {
  * (fixed appearance from the 角色 App or the block's 新外貌 line, then this picture's tags and sentence).
  * names: the people in the picture. text: the message, used by older one-line tags that name nobody we know.
  */
-export function pictureInputs(settings, tag, text = '') {
+export function storyPictureInputs(settings, chat, id, tag) {
+  const text = chat[id]?.mes || '';
+  const changes = [];
+  if (settings.routes.some(role => role.storyAppearance === true)) {
+    for (let i = 0; i <= id; i++) {
+      const message = chat[i];
+      if (!message || message.is_user || message.is_system) continue;
+      const before = i === id ? message.mes.slice(0, tag.start) : message.mes;
+      if (!before?.includes('外貌变化')) continue;
+      for (const picture of parsePictures(before)) changes.push(...(picture.spec?.changes || []));
+    }
+  }
+  return pictureInputs(settings, tag, text, changes);
+}
+
+export function pictureInputs(settings, tag, text = '', history = []) {
   const draw = settings.draw, style = activeStyle(draw), spec = tag.spec;
   const sized = {...draw.params, ...sizeFor(draw.params, spec?.size)};
   const params = draw.guard ? guardParams(sized) : sized;
   const head = [style.artist, style.positive].map(x => (x || '').trim()).filter(Boolean);
   if (spec?.comic) return {...compileComicPage([...head, spec.tags].join('\n'), {negative: style.negative, roles: drawable(settings), dialogue: draw.comic?.dialogue !== false}), params};
+  function appearanceFor(role, base, scene = '', negative = '') {
+    if (role?.storyAppearance !== true) return {base, scene, negative};
+    const locks = settings.xeno?.enabled && getEntity(settings.xeno, role.name)?.statusLocks;
+    const changes = [...history, ...(spec?.changes || [])].filter(change =>
+      sameExact(change.name, role.name) && !locks?.appearance && !(locks?.bodyBuild && ['体态', '孕态'].includes(change.trait)));
+    return applyStoryAppearance(base, scene, negative, changes);
+  }
   if (!spec) {
     const roles = pictureRoles(settings, tag, text);
     return {prompt: [...head, tag.prompt].join(', '), negative: style.negative.trim(),
-      characters: roles.map(r => ({prompt: r.appearance.trim(), negative: '', position: -1})), names: roles.map(r => r.name), params};
+      characters: roles.map(r => ({prompt: appearanceFor(r, r.appearance.trim()).base, negative: '', position: -1})), names: roles.map(r => r.name), params};
   }
   const roles = drawable(settings);
   // A block with no 角色 lines still shows somebody when its scene counts people: the registered ones the reply
@@ -995,7 +1024,7 @@ export function pictureInputs(settings, tag, text = '') {
   if (!spec.cast.length && peopleCount(spec.tags)) {
     const seen = pictureRoles(settings, {...tag, characters: [], prompt: spec.tags}, text);
     if (seen.length) return {prompt: [...head, sceneTags(spec.tags, seen.length), spec.nl].filter(Boolean).join(', '), negative: style.negative.trim(),
-      characters: seen.map(r => ({prompt: soloTags(r.appearance.trim()), negative: '', position: -1})), names: seen.map(r => r.name), params};
+      characters: seen.map(r => ({prompt: appearanceFor(r, soloTags(r.appearance.trim())).base, negative: '', position: -1})), names: seen.map(r => r.name), params};
   }
   const many = spec.cast.length > 1, taken = new Set();
   // Two people on one cell are drawn as one: a later one moves to the nearest free cell (below, above, right, left).
@@ -1011,9 +1040,11 @@ export function pictureInputs(settings, tag, text = '') {
     return cell;
   };
   const characters = spec.cast.map(c => {
-    const fixed = roles.find(r => sameName(r.name, c.name))?.appearance || spec.register.find(x => sameName(x.name, c.name))?.appearance || '';
+    const role = roles.find(r => sameName(r.name, c.name));
+    const fixed = role?.appearance || spec.register.find(x => sameName(x.name, c.name))?.appearance || '';
     const xenoTags = xenoDrawTagsFor(settings?.xeno, c.name);
-    return {prompt: [mergeTags(soloTags(fixed), xenoTags, c.tags), c.nl].filter(Boolean).join(', '), negative: many ? mergeTags(withoutPeopleTags(c.negative), 'fused bodies') : c.negative || '', position: place(c.position)};
+    const look = appearanceFor(role, mergeTags(soloTags(fixed), xenoTags), c.tags, c.negative);
+    return {prompt: [mergeTags(look.base, look.scene), c.nl].filter(Boolean).join(', '), negative: many ? mergeTags(withoutPeopleTags(look.negative), 'fused bodies') : look.negative || '', position: place(c.position)};
   });
   return {prompt: [...head, sceneTags(spec.tags, spec.cast.length), spec.nl].filter(Boolean).join(', '), negative: style.negative.trim(), characters, names: spec.cast.map(c => c.name), params};
 }

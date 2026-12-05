@@ -1,3 +1,4 @@
+import {selectableModel} from './voice-models.js';
 import {withProxyHeaders} from './proxy-url.js';
 import {editCharacterStatus} from './character-status.js';
 import {getEntity, effectiveEntityView} from './xeno.js';
@@ -106,7 +107,7 @@ const assistantTransferRows = docs => normalizeAssistantThreads(docs.filter(row 
 const engineCheck = engine => { if (!ENGINES.includes(engine)) throw Error('引擎无效'); };
 // Keys cover the voice engines, NovelAI for drawing, and llm (the phone's own text model).
 const keyCheck = engine => { if (engine !== 'nai' && engine !== 'llm' && engine !== 'gpt' && engine !== 'embed') engineCheck(engine); };
-const modelCheck = (engine, model) => { engineCheck(engine); if (model && !TTSParameters.catalogs[engine].models.includes(model)) throw Error('请选择列表中的模型'); };
+const modelCheck = (engine, model) => { engineCheck(engine); if (model && !selectableModel(engine, model, TTSParameters.catalogs[engine].models)) throw Error('请选择列表中的模型'); };
 const message = error => error instanceof TypeError ? '设置格式无效，请检查字段和条目' : error.message;
 
 /** Framework-independent operations. Host callbacks own SillyTavern persistence and rendering. */
@@ -3153,6 +3154,7 @@ export class TTSBackend {
             drawQueue: () => this.drawQueue.list(), cancelDraw: key => this.drawQueue.cancel(key), cancelAllDraws: () => this.drawQueue.cancelAll(),
             cloudQueueError: () => this.drawQueue.remoteError, testCloudQueue: value => this.testCloudQueue(value), newRoomCode: () => newRoomCode(),
             reference: (file, options) => this.reference(file, clone(options || {})), listReferences: () => this.library.listReferences(), deleteReference: id => this.deleteReference(id),
+            voiceModels: (engine, connection) => this.providers.voiceModels(engine, connection || this.settings.connections[engine]),
             engineSchema: (engine, connection) => this.getEngineSchema(engine, connection),
             validateConnection: (engine, connection) => { try { modelCheck(engine, connection.model); return TTSParameters.validate(engine, connection); } catch (error) { return message(error); } },
             voices: (engine, connection, query) => { engineCheck(engine); return this.providers.voices(engine, connection || this.settings.connections[engine], query); },

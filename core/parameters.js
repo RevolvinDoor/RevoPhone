@@ -1,3 +1,4 @@
+import {selectableModel} from './voice-models.js';
 import {buildDoubaoRequest} from './doubao.js';
 import {proxyAddress} from './proxy-url.js';
 import {fishSubscription, MCP_MODEL} from './fish-mcp.js';
@@ -106,7 +107,7 @@ export function setFishCompat(ids){const next=new Set((ids||[]).map(id=>String(i
 export function fishModel(c,override){
  const model=override||c?.model;
  if(fishSubscription(c)||model!==MCP_MODEL)return model;
- return [c?.model,c?.apiModel,fish.model].find(id=>id!==MCP_MODEL&&fish.models.includes(id));
+ return [c?.model,c?.apiModel,fish.model].find(id=>id!==MCP_MODEL&&selectableModel('fish', id, fish.models));
 }
 /** Whether this connection's model is sent to Fish's own /v1/tts (an OpenAI-form relay takes every model its own way). */
 export const fishNative=c=>!fishSubscription(c)&&!fishOpenAI(c)&&!fishCompat.has(fishModel(c));

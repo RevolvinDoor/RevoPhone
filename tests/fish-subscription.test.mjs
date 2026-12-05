@@ -441,7 +441,9 @@ test('Fish voices saved with the MCP default use the active API model and API ke
   }
   const explicit = buildRequest('fish', connection, {...route, model: 's1'}, line);
   assert.equal(explicit.body.model, 'fish-audio/s1');
-  assert.throws(() => buildRequest('fish', connection, {...route, model: 'unsupported'}, line), /请选择当前引擎支持的模型/);
+  const manual = buildRequest('fish', connection, {...route, model: 'custom-model'}, line);
+  assert.equal(manual.headers.model, 'custom-model');
+  assert.throws(() => buildRequest('fish', connection, {...route, model: 'invalid model'}, line), /请选择当前引擎支持的模型/);
   assert.equal(connection.model, 's2.1-pro'); assert.equal(route.model, MCP_MODEL);
 });
 

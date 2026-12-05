@@ -1,3 +1,4 @@
+import {selectableModel, directoryModels} from './voice-models.js';
 import {buildDoubaoRequest,doubaoAudio,DOUBAO_VOICES} from './doubao.js';
 import {proxyAddress} from './proxy-url.js';
 import { validateKey, MULTI_KEY, keyTail } from './keys.js';
@@ -18,7 +19,7 @@ function checkedConnection(engine,connection,route,line,references){
  if(!object(line)||typeof line.text!=='string'||!line.text.trim())throw Error('朗读文本不能为空');
  if(!references||typeof references.get!=='function')throw Error('参考音频数据无效，请重新选择文件');
  const model=engine==='fish'?P.fishModel(connection,route.model):route.model||connection.model;
- if(typeof model!=='string'||!P.catalogs[engine].models.includes(model))throw Error('请选择当前引擎支持的模型');
+ if(typeof model!=='string'||!selectableModel(engine, model, P.catalogs[engine].models))throw Error('请选择当前引擎支持的模型');
  let c;try{c=structuredClone(connection);}catch{throw Error('引擎设置格式无效，请重新保存引擎设置');}
  c.model=model;c.params={...P.defaults(engine),...c.params};
  for(const field of P.catalogs[engine].groups.flatMap(group=>group.fields)){
@@ -42,7 +43,7 @@ export function buildRequest(engine,connection,route,line,references=new Map(),a
   const model=route.model||connection.model;
   if(typeof line.text!=='string'||!line.text.trim())throw Error('朗读文本不能为空');
   if(!route.voice?.trim())throw Error('请先选择角色音色');
-  if(!P.catalogs.fish.models.includes(model))throw Error('Fish 模型无效');
+  if(!selectableModel('fish', model, P.catalogs.fish.models))throw Error('Fish 模型无效');
   if(connection.params?.references?.length)throw Error('订阅积分方式不发送本地参考音频，请先在 API 方式中清空参考音频条目，使用角色音色 ID');
   let args;try{args=JSON.parse(connection.mcpArguments||'{}');}catch{throw Error('MCP 附加参数不是有效 JSON');}
   if(!object(args))throw Error('MCP 附加参数必须是 JSON 对象');
@@ -258,6 +259,23 @@ export class Providers{
   if(r.ok&&!/json/i.test(r.headers?.get('content-type')||'')&&audioKind(new Uint8Array(await r.clone().arrayBuffer().catch(()=>new ArrayBuffer(0))).subarray(0,64))==='text')throw none;
   return r;}
  /** The models Fish's compat endpoint serves (no key needed), read once a page and again after half an hour; true when what goes where changed. */
+ async voiceModels(engine, connection) {
+  if (engine === 'fish' && fishSubscription(connection)) {
+    const tools = await this.fish.information();
+    const props = tools.text_to_speech?.inputSchema?.properties || {};
+    const ids = (props.model || props.model_id)?.enum || [];
+    return ['mcp-default', ...ids.filter(id => selectableModel(engine, id, []))];
+  }
+  if (engine !== 'fish' && engine !== 'eleven') throw Error('此引擎没有模型目录');
+  if (engine === 'fish' && P.fishOpenAI(connection)) throw Error('此中转只提供合成接口，请手填模型 ID');
+  const url = engine === 'fish' ? P.fishBase(connection) + '/compat/v1/models' : 'https://api.elevenlabs.io/v1/models';
+  const response = await this.fetch(url, {headers: engine === 'eleven' ? this.headers(engine) : {}});
+  if (!response.ok) throw Error('模型目录读取失败，HTTP ' + response.status);
+  const ids = [...new Set(directoryModels(engine, await response.json()))];
+  if (!ids.length) throw Error('目录中没有可用的语音模型，可手动填写');
+  if (engine === 'fish' && P.fishBase(connection) === FISH_API) setFishCompat(ids);
+  return ids;
+ }
  fishCatalog(){const now=Date.now();if(this.catalogRead&&now-this.catalogAt<30*60*1000)return this.catalogRead;this.catalogAt=now;
   return this.catalogRead=fetchWithPolicy(this.fetcher,FISH_API+'/compat/v1/models',{}).then(async r=>{if(!r.ok)throw Error('HTTP '+r.status);const json=await r.json();return setFishCompat((json?.data||[]).map(m=>m?.id).filter(id=>typeof id==='string'));}).catch(()=>{this.catalogRead=null;return false;});}
  /** What a voice list says about a voice besides its name (description, tags, gender and age, languages), for picking one. */

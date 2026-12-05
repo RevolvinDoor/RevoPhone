@@ -68,6 +68,7 @@ export interface Route {
     name: string;
     engine: Engine;
     voice: string;
+    storyAppearance?: boolean;
     /** Empty string follows the engine connection's model. */
     model: string;
     /** Empty string follows general.defaultLanguage. */
@@ -684,6 +685,7 @@ export interface BackendFacade {
     reference(file: Blob & { readonly name?: string }): Promise<string>;
     listReferences(): Promise<ReferenceMetadata[]>;
     deleteReference(id: string): Promise<void>;
+    voiceModels(engine: 'fish' | 'eleven', connection?: Connection): Promise<string[]>;
     engineSchema(engine: Engine, connection?: Connection): EngineSchema;
     validateConnection(engine: Engine, connection: Connection): string;
     voices(engine: Engine, connection?: Connection | null, query?: VoiceQuery): Promise<VoiceList>;

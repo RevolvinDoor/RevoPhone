@@ -11,7 +11,7 @@
 // When the last version is deleted the record becomes {removed: true, versions: []}, so it is not drawn again
 // automatically. Older records ({url, seed, …}) read as a single version.
 import {storyReply} from './core/outgoing.js';
-import {parsePictures, pictureInputs, planRequest, planLength, tagTextRequest, tagTextAnswer, insertPlanned, withoutPictures, sameExact, suggestRequest, writeRequest, promptLength, readSuggestion, budgetNumbers, fillUpRequest, sameName, sentenceCount} from './core/draw.js';
+import {parsePictures, storyPictureInputs, planRequest, planLength, tagTextRequest, tagTextAnswer, insertPlanned, withoutPictures, sameExact, suggestRequest, writeRequest, promptLength, readSuggestion, budgetNumbers, fillUpRequest, sameName, sentenceCount} from './core/draw.js';
 import {tokenBudget, loadCounter, countField, tagCost, estimateTokens} from './core/tokens.js';
 import {openImageViewer} from './image-viewer.js';
 import {editTags} from './host-ask.js';
@@ -106,7 +106,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     jobs.set(key, {state: 'generating'});
     scheduleRender();
     try {
-      const inputs = pictureInputs(settings(), tag, message.mes);
+      const inputs = storyPictureInputs(settings(), context().chat, id, tag);
       const result = await backend.generateImage({...inputs, allowPaid: permission === 'paid', name: 'chat', key, label: '正文图片 · ' + tag.prompt.slice(0, 24)});
       if (!current()) { jobs.delete(key); return; }
       const url = await upload(result.blob, 'st-iphonie-' + Date.now());
@@ -396,7 +396,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const pic = shown(message, tag.hash);
     if (action === 'draw' || action === 'redo') generate(id, tag, {interactive: true});
     if (action === 'cancel') backend.drawQueue?.cancel?.(jobKey(id, tag));
-    if (action === 'open') openDraw({...pictureInputs(settings(), tag, message.mes), tag: tag.prompt, seed: pic?.seed});
+    if (action === 'open') openDraw({...storyPictureInputs(settings(), context().chat, id, tag), tag: tag.prompt, seed: pic?.seed});
     if (action === 'fold' || action === 'unfold') { folds.set(id + ':' + tag.hash, action === 'fold'); scheduleRender(); }
     if ((action === 'prev' || action === 'next') && pic) {
       keep(message, tag.hash, versionsOf(stored(message, tag.hash)), pic.index + (action === 'next' ? 1 : -1));

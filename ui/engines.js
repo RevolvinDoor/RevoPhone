@@ -1,3 +1,5 @@
+import {voiceModelField, readVoiceModels} from './voice-model-field.js';
+import {hasModelDirectory, selectableModel} from '../core/voice-models.js';
 import {createView, esc, engines, btn, field, input, select, textArea, toggle, heading, help, groupTitle, plate, menu} from './common.js';
 
 const TIERS = {0: '未订阅', 1: 'Tablet', 2: 'Scroll', 3: 'Opus'};
@@ -400,7 +402,7 @@ export function enginesApp(ctx) {
           ${mcp ? '' : `
           ${field(saved ? '再加一个密钥' : engine === 'custom' ? '密钥（不用密钥的接口可以不填）' : 'API Key', textArea('key', '', `rows="1" class="code key-paste" autocomplete="off" spellcheck="false" placeholder="${saved ? '粘贴新的密钥' : '粘贴密钥，多个就每行一个'}"`), '粘贴完点一下别处就保存了。可以保存多个账号的密钥，新加的排在后面，不用的可以单独删掉。先用排在前面的；某个密钥被拒（401、403）、额度用完（402）或请求太频繁（429）时，自动换下一个重试，这次打开页面里不再用它。想手动换，点那个密钥的「用这个」：马上改用它，并把它排到第一个，以后打开也先用它。\n\n密钥只保存在当前浏览器和酒馆地址，按账户分别保存。')}
           `}
-          ${schema.models.length > 1 ? field('默认模型', select('model', c.model, schema.models.map(m => [m.id, m.title || m.id, !m.supported])), [unsupported, schema.modelNote, '角色没有单独指定模型时使用这里的模型。'].filter(Boolean).join('\n\n')) : ''}
+          ${hasModelDirectory(engine) || schema.models.length > 1 ? field('默认模型', hasModelDirectory(engine) ? voiceModelField(schema, c.model) : select('model', c.model, schema.models.map(m => [m.id, m.title || m.id, !m.supported])), [unsupported, schema.modelNote, '角色没有单独指定模型时使用这里的模型。'].filter(Boolean).join('\n\n')) : ''}
           ${engine === 'mini' ? field('服务区域', select('region', c.region, [['cn', '国内'], ['global', '国际'], ['uw', '国际 · 低延迟入口']])) : ''}
         </div>`
       + (fish && !mcp ? `<details data-group="fish-relay"><summary>中转<small class="fold-note">${fish.relay ? esc(fish.relay.replace(/^https?:\/\//, '')) : '直连 Fish Audio'}</small></summary><div class="fold-body">${fishRelay()}</div></details>` : '')
@@ -528,6 +530,17 @@ export function enginesApp(ctx) {
   v.on('change', '[data-field]', el => {
     if (el.dataset.field === 'key') { saveTypedKey(el); return; }
     if (el.dataset.field === 'fish-callback') return;
+    if (el.dataset.field === 'model' && hasModelDirectory(engine)) {
+      const model = el.value.trim();
+      if (!selectableModel(engine, model, [])) {
+        el.value = draft().model;
+        ctx.notify('请填写受当前语音接口支持的模型 ID', {error:true});
+        return;
+      }
+      draft().model = model;
+      changed();
+      return;
+    }
     if (el.dataset.field === 'fish-access') {
       const c = draft(), access = el.value;
       const saved = api.saveConnection('fish', {...c, access, model: access === 'subscription' ? MCP_MODEL : c.apiModel || 's2.1-pro'});
@@ -653,6 +666,7 @@ export function enginesApp(ctx) {
       case 'image-connections': await imageConnectionMenu(); break;
       case 'engine': if (frontOf(el.dataset.engine) === el.dataset.engine) { const from = el.getBoundingClientRect(); listScroll = v.root.scrollTop; edit(el.dataset.engine); lift(from); } else bringFront(el.dataset.engine); break;
       case 'text-source': textDraft.source = el.dataset.source; changed(); dirty = true; render(); break;
+      case 'read-voice-models': await readVoiceModels(el, api, engine, draft(), ctx.notify); break;
       case 'text-preset': if (textDraft.active !== el.dataset.id) { textDraft.active = el.dataset.id; models = []; changed(); dirty = true; render(); } break;
       case 'text-new': {
         const id = crypto.randomUUID(), now = textPreset();
