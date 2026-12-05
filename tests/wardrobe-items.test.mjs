@@ -676,3 +676,36 @@ test('自动穿戴按转折分句同步披衣，同时保护否定、计划和�
   assert.notEqual(outfit('你准备披上红外套。', '披上红外套'), 'coat:clause');
   assert.notEqual(outfit('你没有披上红外套。', '披上红外套'), 'coat:clause');
 });
+
+test('读取衣物审查框只在确认后写入选定目录，手改字段和取消均生效', () => {
+  const xml = '<apparel_design name="披肩">\n[服饰槽位]：outerwear\n[生图提示词]：green cape\n</apparel_design>';
+  for (const destination of ['cancel', 'stale', 'wardrobe', 'mall']) {
+    const b = backendFixture(), count = b.settings.xeno.items.length, fields = {
+      smartInput:xml, rawDesign:xml, name:'雨夜披肩', category:'apparel', slot:'outerwear', price:'18', drawPrompt:'green cape, embroidery'
+    };
+    let onClick, closed, message;
+    const ctx = {api:{getState:() => b.settings, xenoAct:b.xenoAct.bind(b)}, notify:text => {message = text;},
+      dialog(title, html) {
+        assert.match(title, /文本进货/); assert.match(html, /收入衣柜/); assert.match(html, /green cape/);
+        return {close:value => {closed = value;}, body:{
+          addEventListener(type, handler) {if (type === 'click') onClick = handler;},
+          querySelector:selector => ({value:fields[selector.match(/data-item="([^"]+)"/)?.[1]] || ''})
+        }};
+      }};
+    openItemEditor(ctx, {initialText:xml, category:'apparel', destination:'mall', validateReview(name) {
+      if (destination === 'stale') throw Error('聊天已切换'); assert.equal(name, '雨夜披肩');
+    }});
+    assert.equal(b.settings.xeno.items.length, count);
+    onClick({target:{closest: selector => selector === (destination === 'cancel' ? '[data-editor-close]' : '[data-editor-save]')
+      ? {dataset:{editorSave:destination}} : null}});
+    if (destination === 'cancel' || destination === 'stale') {
+      assert.equal(b.settings.xeno.items.length, count);
+      if (destination === 'stale') assert.match(message, /切换/); else assert.equal(closed, null);
+    } else {
+      assert.equal(closed, true);
+      const item = b.settings.xeno.items.find(row => row.name === '雨夜披肩');
+      assert.equal(item.owned, destination === 'wardrobe'); assert.equal(item.listed, destination === 'mall');
+      assert.equal(item.drawPrompt, 'green cape, embroidery');
+    }
+  }
+});

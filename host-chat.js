@@ -6,7 +6,8 @@ import {currentDm, currentWindow} from './core/chats.js';
 import {buildChatRequest, parseChatReply, bringText, plainStory, activeChatPreset, messageLine, cleanTagged, chatContacts, storyTextRule, phoneAfterRule, phoneParts, inSpace, isCallForbiddenRole} from './core/chat.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
 import {publicSoulProfile, soulChatPersona} from './core/soul.js';
-import {pictureInputs, photoCast, photoTags, tagTextRequest, tagTextAnswer} from './core/draw.js';
+import {pictureInputs, photoCast, photoTags, tagTextAnswer} from './core/draw.js';
+import {englishPhotoTags, photoTagRequest} from './core/photo-tags.js';
 import {storyLines} from './core/moments.js';
 import {forumContext} from './core/forum.js';
 import {promptOn} from './core/prompt-rules.js';
@@ -242,27 +243,34 @@ export function createChatHost({context, settings, backend, notice, memory = nul
 
   /** Draws a contact's photo (its tags). Without allowPaid, only when the free tier covers it. */
   async function drawPhoto(threadId, messageId, {allowPaid = false} = {}) {
-    const m = (await backend.chats.get(threadId))?.messages.find(x => x.id === messageId);
+    const thread = await backend.chats.get(threadId);
+    const m = thread?.messages.find(x => x.id === messageId);
     if (!m || m.kind !== 'photo' || !(m.imageTags || m.text?.trim())) throw Error('这张照片没有画图用的描述');
     const set = patch => backend.chatMutate(threadId, () => backend.chats.updateMessage(threadId, messageId, patch));
     if (!backend.drawReady()) { await set({imageState: 'failed', imageNote: backend.drawMissing()}); return null; }
     try {
-      // The model wrote only the description (no 「｜英文 tag」, common with a long one): its words become the tags
-      // once, kept with the photo.
-      if (!m.imageTags) {
-        // Drawn on its own (not asked for) only when it costs nothing: no words spent turning it into tags otherwise.
+      async function resolveTags(caption, draft, recentShots) {
+        const valid = englishPhotoTags(draft);
+        if (valid) return valid;
         if (!allowPaid && backend.drawQuote?.()?.free === false) throw Object.assign(Error('要花钱'), {code: 'PAID'});
         await set({imageState: 'waiting', imageNote: ''});
-        const tags = tagTextAnswer(await backend.generateText(context(), {prompt: tagTextRequest(settings(), m.text, 'translate'), plainText: true, trimNames: false, responseLength: Math.min(6000, 1500 + m.text.length * 3)})).replace(/\s+/g, ' ').trim().slice(0, 6000);
-        if (!tags) throw Error('没把照片的描述写成画图用的 tag，再点一次试试');
-        m.imageTags = tags;
-        await set({imageTags: tags});
+        const raw = await backend.generateText(context(), {prompt: photoTagRequest(caption, draft, recentShots), plainText: true, trimNames: false, responseLength: 1300});
+        const tags = englishPhotoTags(tagTextAnswer(raw));
+        if (!tags) throw Error('未得到英文绘图短标签，可编辑标签或重试');
+        return tags;
       }
+      const recentShots = thread.messages.slice(0, thread.messages.indexOf(m)).filter(row => row.kind === 'photo' && row.from === m.from)
+        .slice(-3).map(row => (row.imageTags || row.text || '').slice(0, 360));
+      const tags = await resolveTags(m.text, m.imageTags || m.imageTagDraft || '', recentShots);
+      if (tags !== m.imageTags) await set({imageTags: tags});
       // The saved looks of who the photo shows: the people its description names, else the sender (a selfie).
-      const names = [...settings().routes.map(r => r.name), userName()], drawn = photoTags({text: m.text, tags: m.imageTags, owner: m.from, names});
+      const names = [...settings().routes.map(r => r.name), userName()], drawn = photoTags({text: m.text, tags, owner: m.from, names});
       const cast = photoCast({text: m.text, tags: drawn, owner: m.from, names});
       const input = pictureInputs(settings(), {prompt: drawn, characters: cast}, '');
       await set({imageState: 'waiting', imageNote: ''});
+      for (const character of input.characters) {
+        if (character.prompt) character.prompt = await resolveTags('只转换这位角色已有的外貌及穿着，不添加姿势或环境', character.prompt);
+      }
       const result = await backend.generateImage({...input, allowPaid, name: `聊天-${m.from}`, key: `chat-photo:${messageId}`, label: `聊天 · ${m.from}`});
       await backend.chatMutate(threadId, async () => {
         const current = (await backend.chats.get(threadId))?.messages.find(x => x.id === messageId);

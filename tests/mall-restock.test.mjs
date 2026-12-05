@@ -309,3 +309,28 @@ test('配套衣物与皮躯超过200件容量时整批拒绝，不截掉已有�
     }
   }
 });
+
+test('角色读取只返回可解析的独立衣物草稿，排除已收录款和失效聊天', async () => {
+  const state = freshState(), xeno = state.xeno, calls = [];
+  const entity = xeno.protagonist; entity.name = '遥'; entity.outfit.outerwear = '墨绿披肩';
+  const pack = name => `<apparel_design name="${name}">\n[服饰槽位]：outerwear\n[款式与定位]：披肩\n[生图提示词]：green cape\n价格：0\n</apparel_design>`;
+  const old = xeno.items.find(i => i.listed || i.owned);
+  let output = [pack(old.shortName || old.name), pack('墨绿披肩')].join('\n');
+  const backend = {activeChatKey:'a', xenoChatEpoch:2,
+    threads: async () => [{id:'right', type:'dm', members:['遥']}, {id:'other', type:'dm', members:['其他人']}],
+    chats:{get:async id => {assert.equal(id, 'right'); return {storyChatKey:'a', messages:[{from:'遥', kind:'text', text:'我还戴了一枚胸针。'}]};}},
+    generateText: async (_, req) => {calls.push(req); return output;}};
+  const host = createXenoHost({backend, settings: () => state, context: () => ({name1:'玩家', chat:[{name:'旁白', mes:'旧'.repeat(4000) + '遥刚披上墨绿披肩。'}]})});
+  const saved = structuredClone(xeno);
+  const drafts = await host.readWornClothes(entity.id);
+  assert.deepEqual(drafts, [{name:'墨绿披肩', slot:'outerwear', text:pack('墨绿披肩')}]);
+  const data = JSON.parse(calls[0].prompt[1].content);
+  assert.equal(data.role, '遥'); assert.match(data.story.join(''), /刚披上/);
+  assert.equal(data.outfit.outerwear, '墨绿披肩'); assert.match(data.phone[0].text, /胸针/);
+  output = 'NONE'; assert.deepEqual(await host.readWornClothes(entity.id), []);
+  output = pack('损坏的草稿').replace('green cape', '绿色的披肩');
+  await assert.rejects(host.readWornClothes(entity.id), /绘图标签/);
+  backend.generateText = async () => {backend.xenoChatEpoch++; return pack('迟到');};
+  await assert.rejects(host.readWornClothes(entity.id), /重新读取/);
+  assert.deepEqual(xeno, saved);
+});

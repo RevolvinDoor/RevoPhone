@@ -305,3 +305,46 @@ test('发现失败也保留要求，重开后可用于来信；主动清空输�
   assert.equal(b.getSoul().query, '');
   assert.match(JSON.parse(requests.at(-1).prompt[1].content).requirements, /随机发现/);
 });
+
+test('写真以本聊天最近的公开照片为构图参考，补画不强加固定姿势', async () => {
+  const {b, host, requests, images} = fixture();
+  await open(b, 'a', storage('a')); await host.discover({query:'统一在湖边'});
+  const candidates = b.getSoul().candidates;
+  await host.discover({query:'统一在湖边'});
+  const data = JSON.parse(requests.at(-1).prompt[1].content);
+  assert.deepEqual(data.recentShots, candidates.map(person => person.drawPrompt));
+  assert.match(data.requirements, /湖边/);
+  assert.doesNotMatch(JSON.stringify(data.recentShots), /PRIVATE_STORY_SECRET|PRIVATE_PERSONA/);
+  assert.doesNotMatch(images.at(-1).prompt, /standing|everyday scene|confident pose/);
+});
+
+test('角色聊天照片保留合格的英文标签，修复混写草稿，失败时不送绘图', async () => {
+  const {b, ctx, images} = fixture();
+  await open(b, 'a', storage('a'));
+  const thread = await b.chats.create({members:['遥']});
+  const chat = createChatHost({context: () => ctx, settings: () => b.cardState(), backend: b});
+  const {parseChatReply, buildChatRequest, activeChatPreset} = await import('../core/chat.js');
+  const {englishPhotoTags} = await import('../core/photo-tags.js');
+  const parse = text => parseChatReply('遥：[图片] ' + text, {members:[{name:'遥'}]})[0];
+  const messages = [parse('河边的猫｜cat，1.2::green eyes::'), parse('窗台上的猫｜cat, 趴在窗台'), parse('猫｜This is a photo of a cat.')];
+  assert.equal(messages[0].imageTags, 'cat, 1.2::green eyes::');
+  assert.equal(messages[1].imageTags, undefined); assert.match(messages[1].imageTagDraft, /窗台/);
+  assert.equal(englishPhotoTags('a girl is standing'), '');
+  const saved = await b.chats.append(thread.id, messages, {read:true});
+  const [first, second, third] = saved.messages;
+  const requests = [];
+  b.generateText = async (_, req) => {requests.push(req); return requests.length === 1 ? 'cat, windowsill, side view' : '这是中文';};
+  await chat.drawPhoto(thread.id, first.id);
+  assert.equal(requests.length, 0);
+  await chat.drawPhoto(thread.id, second.id);
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].prompt[0].content, /只输出一行英文/);
+  assert.deepEqual(JSON.parse(requests[0].prompt[1].content).recentShots, [first.imageTags]);
+  assert.match(images.at(-1).prompt, /no humans, cat, windowsill, side view/);
+  const repaired = (await b.chats.get(thread.id)).messages[1];
+  assert.equal(repaired.imageTags, 'cat, windowsill, side view'); assert.equal(repaired.imageTagDraft, undefined);
+  await assert.rejects(chat.drawPhoto(thread.id, third.id), /英文绘图短标签/);
+  assert.equal(images.length, 2);
+  const prompt = buildChatRequest({preset:activeChatPreset(b.settings.chat), thread:await b.chats.get(thread.id), members:[{name:'遥'}], images:true});
+  assert.match(JSON.stringify(prompt), /本聊天最近的照片/); assert.match(JSON.stringify(prompt), /windowsill/);
+});

@@ -53,8 +53,8 @@ export function createSoulHost({context, backend, thumbnail = blob => blobToData
         const draw = backend.cardState().draw;
         const style = draw.styles.find(s => s.id === draw.activeStyle) || draw.styles[0] || {};
         const prompt = stripQualityDrawTags([style.artist, style.positive, person.drawPrompt, 'adult, solo, full body',
-          person.nsfw ? 'glamour portrait, fashion photoshoot, confident pose'
-            : 'standing, fully clothed, casual portrait, everyday scene'].filter(Boolean).join(', '));
+          person.nsfw ? 'glamour portrait'
+            : 'fully clothed, casual portrait'].filter(Boolean).join(', '));
         const made = await backend.generateImage({prompt, negative: style.negative || '',
           params: {...draw.params, width: 768, height: 1024},
           name: `Soul-${person.name}`, key, label: `Soul ${person.nsfw ? '写真' : '生活照'} · ${person.name}`, allowPaid});
@@ -81,7 +81,8 @@ export function createSoulHost({context, backend, thumbnail = blob => blobToData
       const world = await worldBackground(scope, requirements);
       const excluded = [...new Set([...state.candidates.map(c => c.name), ...backend.contacts().map(c => c.name),
         ...backend.routesHere().map(r => r.name), context()?.characters?.[context()?.characterId]?.name].filter(Boolean))];
-      const prompt = soulDiscoveryRequest({world, profile: state.profile, query: requirements, nsfw: state.nsfw, incoming, excluded});
+      const prompt = soulDiscoveryRequest({world, profile: state.profile, query: requirements, nsfw: state.nsfw, incoming, excluded,
+        recentShots: state.candidates.slice(0, 4).map(person => person.drawPrompt)});
       const output = parseSoulJson(await backend.generateText(context(), {prompt, responseLength: incoming ? 1600 : 3800, trimNames: false, signal}));
       backend.assertSoulScope(scope);
       if (!Array.isArray(output.people) || output.people.length !== count) throw Error(`发现回复应包含 ${count} 人，本次未添加，请重试`);

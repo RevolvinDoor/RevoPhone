@@ -1,3 +1,4 @@
+import {chatPhotoDirection, englishPhotoTags} from './photo-tags.js';
 // Chat app logic without DOM or network: chat presets, manual contacts, the reply prompt, the reply parser,
 // and the text that carries a phone chat into the next story reply ("带进剧情").
 //
@@ -258,6 +259,7 @@ export function phoneFormat({user = '我', names = [], groups = [], images = fal
     `${after ? '' : '<phone></phone> 里'}一件事一行：`,
     '- 消息：「名字：消息」，可以连着发几条',
     `- 照片：「名字：[图片] 一句话描述照片里拍到的画面${images ? '｜画这张照片用的英文 danbooru tag（只写照片里真有的：拍的是猫就写 cat，画面里没有人就写 no humans、不写 1girl 1boy；只有拍到自己时才写 1girl 或 1boy 和 selfie；再写构图、光线）' : ''}」`,
+    images ? chatPhotoDirection : '',
     '- 位置：「名字：[位置] 地点」',
     '- 红包、转账：「名字：[红包 ¥金额] 祝福语」「名字：[转账 ¥金额] 备注」',
     '- 礼物：「名字：[礼物 物品名] 附言」',
@@ -458,8 +460,11 @@ export function buildChatRequest({prompts = {}, preset, thread, members, story =
     '轮到回复': now && last?.from === 'me' ? (group ? '群里的成员' : partner) : '',
     '接着说': now && last && last.from !== 'me' ? (group ? '群里' : partner) : ''});
   const transcript = history.length ? `【${group ? thread.name + '（群聊）' : '和' + partner}的聊天记录】\n${history.map(m => messageLine(m, user)).filter(Boolean).join('\n')}\n\n` : '';
-  const text = transcript + filesText(history, user) + turn;
-  return withXiaoci(prompts, group ? 'group' : 'dm', [{role: 'system', content: system}, {role: 'user', content: pictures.length ? [{type: 'text', text}, ...pictures.map(p => ({type: 'image_url', image_url: {url: p.url}}))] : text}], {'用户': user});
+  const recentPhotos = images ? history.filter(m => m.kind === 'photo' && m.from !== 'me').slice(-3)
+    .map(m => [m.text?.slice(0, 160), m.imageTags?.slice(0, 360)].filter(Boolean).join(' | ')) : [];
+  const photoContext = recentPhotos.length ? '【本聊天最近的照片】\n' + recentPhotos.join('\n') + '\n\n' : '';
+  const text = transcript + filesText(history, user) + photoContext + turn;
+  return withXiaoci(prompts, group ? 'group' : 'dm', [{role: 'system', content: images ? system + '\n' + chatPhotoDirection : system}, {role: 'user', content: pictures.length ? [{type: 'text', text}, ...pictures.map(p => ({type: 'image_url', image_url: {url: p.url}}))] : text}], {'用户': user});
 }
 
 const NAME_LINE = /^\s*(?:\*\*)?[[【]?([^\]】:：\n]{1,40}?)[\]】]?(?:\*\*)?\s*[:：]\s*(.*)$/;
@@ -486,10 +491,11 @@ function special(from, content, {names, user, stickers = []}) {
     case '通过好友': case '通过好友申请': case '同意好友': case '接受好友': return {from, kind: 'befriend'};
     case '拒绝好友': case '拒绝好友申请': return {from, kind: 'refuse', text: (text || arg.trim()).slice(0, 200)};
     case '图片': case '照片': {
-      // 「描述｜英文 tag」: the tags draw it when a drawing engine is set up (Chinese words in them are left out).
       const [said, ...tags] = (text || arg.trim()).split(/[|｜]/);
-      const imageTags = tags.join(',').replace(/[一-鿿]+/g, ' ').split(/[,，]/).map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean).join(', ').slice(0, 600);
-      return said.trim() ? {from, kind: 'photo', text: said.trim().slice(0, 500), ...(imageTags ? {imageTags} : {})} : null;
+      const draft = tags.join(',').trim().slice(0, 6000);
+      const imageTags = englishPhotoTags(draft);
+      return said.trim() ? {from, kind: 'photo', text: said.trim().slice(0, 500),
+        ...(imageTags ? {imageTags} : draft ? {imageTagDraft: draft} : {})} : null;
     }
     // A sticker of the user's collection; a name it does not have stays words.
     case '表情包': case '表情': { const said = arg.trim() || text, s = findSticker(stickers, said); return s ? {from, kind: 'sticker', text: s.name, url: s.url} : said ? {from, kind: 'text', text: `[${said.slice(0, 20)}]`} : null; }

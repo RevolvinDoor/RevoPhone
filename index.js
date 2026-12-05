@@ -553,6 +553,7 @@ function connect(source){
   xenoInsight:()=>{check();return xenoHost.insightRecommend();},
   xenoSyncStory:()=>{check();return xenoHost.syncFromStory();},
   mallRestock:options=>{check();return xenoHost.mallRestock(options||{});},
+  readWornClothes:id=>{check();return xenoHost.readWornClothes(id);},
   xenoBusy:kind=>{check();return xenoHost.busy(kind);},
   soulDiscover:options=>{check();return soulHost.discover(options||{});},
   soulPicture:(id,options)=>{check();return soulHost.picture(id,options||{});},

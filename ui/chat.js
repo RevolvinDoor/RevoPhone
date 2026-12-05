@@ -555,7 +555,7 @@ export function chatApp(ctx) {
     // 改提示词再画 the way the story's pictures are: 看中文, and saying in words how to change it.
     const rewrite = async () => {
       const m = await current(); if (!m) throw Error('这条消息已不存在');
-      const tags = await editTags({doc: ctx.doc, text: m.imageTags || '', ask: (text, mode, wish) => api.tagText ? api.tagText(text, mode, wish) : Promise.reject(Error('看中文和改要在酒馆里用')),
+      const tags = await editTags({doc: ctx.doc, text: m.imageTags || m.imageTagDraft || '', ask: (text, mode, wish) => api.tagText ? api.tagText(text, mode, wish) : Promise.reject(Error('看中文和改要在酒馆里用')),
         about: '这张照片用的英文 tag。改了以后重画也用它；之前画的几版还在，可以左右滑着比。'});
       if (!tags?.trim()) return false;
       await draw(tags.trim());

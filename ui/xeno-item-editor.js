@@ -31,7 +31,7 @@ export function readItemStructure(root) {
     .map(key => [key, root.querySelector(`[data-item="${key}"]`)?.value?.trim() || '']));
 }
 
-export function openItemEditor(ctx, {item = null, category = 'skin_suit', destination = 'wardrobe', slot = 'outerwear', gender, fanwork = false, cosplayCharacter = '', initialText = '', onSaved} = {}) {
+export function openItemEditor(ctx, {item = null, category = 'skin_suit', destination = 'wardrobe', slot = 'outerwear', gender, fanwork = false, cosplayCharacter = '', initialText = '', validateReview, onSaved} = {}) {
   const creating = !item, stocking = creating && destination === 'mall', {api} = ctx;
   const initialParsed = creating && String(initialText || '').trim()
     ? parseItemTextBlock(initialText, {fallbackCategory: category})
@@ -44,8 +44,9 @@ export function openItemEditor(ctx, {item = null, category = 'skin_suit', destin
     : baseItem;
   const living = ['skin_suit', 'flesh_ring'].includes(value.category);
   let currentVoice = creating ? '' : itemVoiceRef(api.getState().xeno, value), voiceChanged = false, fanworkChanged = false;
-  const d = ctx.dialog(stocking ? '手动录入商品' : creating ? '登记自制装备' : `编辑 · ${value.name}`, `<div class="xeno-sheet-form">
-    ${stocking ? '<p class="xeno-hint">完全手动填写，直接上架为未购买商品，不调用文字模型或自动绘图，不扣钱包。无需编写 XML；上架后可在商品卡上传图片，也可另行选择生图。</p>'
+  let reviewedText = initialText.trim();
+  const d = ctx.dialog(validateReview ? '文本进货 · 审查当前衣服' : stocking ? '手动录入商品' : creating ? '登记自制装备' : `编辑 · ${value.name}`, `<div class="xeno-sheet-form">
+    ${validateReview ? '<p class="xeno-hint">核对名称、槽位和绘图标签。可直接收入衣柜，或按下方售价上架商城。</p>' : stocking ? '<p class="xeno-hint">完全手动填写，直接上架为未购买商品，不调用文字模型或自动绘图，不扣钱包。无需编写 XML；上架后可在商品卡上传图片，也可另行选择生图。</p>'
       : creating ? '<p class="xeno-hint">将剧情中自制、获赠或已获得的装备直接收入衣柜，不扣钱包、不自动上架商店，也不会自动穿戴。普通字段即可保存，无需编写 XML。</p>' : ''}
     <div class="xeno-field-inline">
       <span>⚡ 整段提示词 / 设定智能识别导入（粘贴完整设定、XML、[标签] 或中英混合大段提示词自动拆分填入）</span>
@@ -53,7 +54,7 @@ export function openItemEditor(ctx, {item = null, category = 'skin_suit', destin
       <div class="xeno-row-controls" style="margin-top:4px"><button type="button" class="secondary" data-editor-smart-parse>⚡ 智能识别并填入下方字段</button></div>
     </div>
     ${value.imageData ? `<img class="wardrobe-sheet-img" src="${esc(value.imageData)}" alt="">` : ''}
-    ${creating ? select('category', stocking ? '商品分类' : '装备分类', value.category || category, stocking ? mallCategories : categories) : `<p class="xeno-hint">分类：${esc(mallCategories.find(([id]) => id === value.category)?.[1] || value.category)}</p>`}
+    ${creating ? select('category', stocking ? '商品分类' : '装备分类', value.category || category, validateReview ? [['apparel', '服饰']] : stocking ? mallCategories : categories) : `<p class="xeno-hint">分类：${esc(mallCategories.find(([id]) => id === value.category)?.[1] || value.category)}</p>`}
     <label class="xeno-field-inline"><span>装备名称</span><input class="xeno-input" data-item="name" maxlength="160" value="${esc(value.name || '')}"></label>
     <label class="xeno-field-inline"><span>简称</span><input class="xeno-input" data-item="shortName" maxlength="80" value="${esc(value.shortName || '')}"></label>
     ${select('slot', '服饰槽位（皮躯／肉躯按分类自动确定）', value.slot || 'outerwear', [
@@ -82,7 +83,7 @@ export function openItemEditor(ctx, {item = null, category = 'skin_suit', destin
     ${field(value, 'rawDesign', '补充设定／原始 XML（可选）', 6000, 5)}
     ${!creating || stocking ? `<label class="xeno-field-inline"><span>商店售价</span><input class="xeno-input" type="number" min="0" max="999999" step="1" data-item="price" value="${value.price || 0}"></label>` : ''}
     ${!creating ? `<label class="xeno-field-inline"><span>在商店展示</span><input type="checkbox" data-item-listed ${value.listed !== false ? 'checked' : ''}></label>` : ''}
-    <div class="actions"><button type="button" class="secondary" data-editor-close>取消</button><button type="button" class="primary" data-editor-save>${stocking ? '直接上架' : creating ? '收入衣柜' : '保存设定'}</button></div>
+    <div class="actions"><button type="button" class="secondary" data-editor-close>取消</button>${validateReview ? '<button type="button" class="secondary" data-editor-save="wardrobe">收入衣柜</button>' : ''}<button type="button" class="primary" data-editor-save>${stocking ? '直接上架' : creating ? '收入衣柜' : '保存设定'}</button></div>
   </div>`);
   const readField = key => d.body.querySelector(`[data-item="${key}"]`)?.value?.trim() || '';
   const writeField = (key, nextVal, overwrite = true) => {
@@ -124,6 +125,7 @@ export function openItemEditor(ctx, {item = null, category = 'skin_suit', destin
     if (parsed.price !== undefined && (!creating || stocking)) {
       if (writeField('price', parsed.price, overwrite)) count++;
     }
+    if (validateReview && overwrite) reviewedText = sourceText;
     if (!silent) ctx.notify(`已智能识别并填入 ${count} 项字段（角色与肉棒提示词已自动分离）`);
     return parsed;
   };
@@ -162,16 +164,23 @@ export function openItemEditor(ctx, {item = null, category = 'skin_suit', destin
       }});
       return;
     }
-    if (!event.target.closest('[data-editor-save]')) return;
+    const saveButton = event.target.closest('[data-editor-save]');
+    if (!saveButton) return;
+    const toMall = stocking && saveButton.dataset?.editorSave !== 'wardrobe';
     try {
       const read = readField;
-      if (read('smartInput')) {
+      if (validateReview && read('smartInput') && read('smartInput') !== reviewedText) {
+        applySmartBlock(read('smartInput'), {overwrite: true});
+        return;
+      }
+      if (!validateReview && read('smartInput')) {
         applySmartBlock(read('smartInput'), {overwrite: false, silent: true});
-      } else if (!read('name') && (read('rawDesign') || read('drawPrompt'))) {
+      } else if (!validateReview && !read('name') && (read('rawDesign') || read('drawPrompt'))) {
         applySmartBlock(read('rawDesign') || read('drawPrompt'), {overwrite: false, silent: true});
       }
       const name = read('name');
       if (!name || name.length > 160) throw Error('请填写 1–160 字的名称');
+      validateReview?.(name, read('shortName'));
       const kind = creating ? read('category') : value.category;
       const isFanwork = ['skin_suit', 'flesh_ring'].includes(kind) && d.body.querySelector('[data-item-fanwork]')?.checked === true;
       if (isFanwork && !read('cosplayCharacter')) throw Error('请填写同人角色的英文 Tag');
@@ -192,7 +201,7 @@ export function openItemEditor(ctx, {item = null, category = 'skin_suit', destin
         organDrawPrompt: splitPrompts.organDrawPrompt ? normalizeOrganDrawPrompt(splitPrompts.organDrawPrompt) : '',
         ...(kind === 'consumable' ? {effectKind: read('effectKind')} : {}),
         ...(voiceChanged ? {voiceRole: currentVoice} : {})};
-      if (stocking) {
+      if (toMall) {
         const priceText = read('price'), price = Number(priceText);
         if (!priceText || !Number.isInteger(price) || price < 0 || price > 999999) throw Error('售价应为 0–999999 的整数');
         api.xenoAct('stockItem', {...patch, category: kind, price});
@@ -204,7 +213,7 @@ export function openItemEditor(ctx, {item = null, category = 'skin_suit', destin
       }
       d.close(true);
       onSaved?.({id: value.id, category: kind});
-      ctx.notify(stocking ? `已将「${name}」上架，尚未购买` : creating ? `已将「${name}」收入衣柜` : '装备设定已保存');
+      ctx.notify(toMall ? `已将「${name}」上架，尚未购买` : creating ? `已将「${name}」收入衣柜` : '装备设定已保存');
     } catch (error) {ctx.notify(error.message, {error: true});}
   });
   return d;

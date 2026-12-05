@@ -3,13 +3,15 @@
 // 2. 从剧情同步状态 (AI extracts protagonist & target 6-field status bars from recent story)
 // 3. 商城进货 (AI generates new <skin_suit_design> / <flesh_ring_design> / <apparel_design> items from image and/or text)
 
+import {currentDm} from './core/chats.js';
 import {storyLines} from './core/moments.js';
 import {activeChatPreset, cleanTagged} from './core/chat.js';
 import {cardRoutes, findRoute, roleTypeOf} from './core/routes.js';
 import {ensureTarget, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
 import {searchStoryMessages} from './host-tt.js';
 import {buildMallRestockRequest, parseSkinSuitApparel} from './core/xeno-restock.js';
-import {organRecordText} from './core/character-status.js';
+import {englishPhotoTags} from './core/photo-tags.js';
+import {organRecordText, STATUS_OUTFIT_FIELDS} from './core/character-status.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
 
 export function createXenoHost({context, settings, backend, notice = () => {}}) {
@@ -32,6 +34,41 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
 
   async function generateRestockText(ctx, messages, responseLength = 1800) {
     return String(await backend.generateText(ctx, {prompt: messages, responseLength, trimNames: false}) || '');
+  }
+
+  async function readWornClothes(entityId) {
+    const ctx = context(), chatKey = backend.activeChatKey, epoch = backend.xenoChatEpoch;
+    const assertCurrent = () => {
+      if (!chatKey || backend.closed || backend.soulNavigating || backend.activeChatKey !== chatKey || backend.xenoChatEpoch !== epoch)
+        throw Error('请在原正文聊天中重新读取衣物');
+    };
+    assertCurrent();
+    const xeno = settings().xeno;
+    const entity = [xeno.protagonist, ...xeno.targets].find(person => person.id === entityId);
+    if (!entity) throw Error('找不到所选角色，请重新打开角色面板');
+    const name = entity.name || userName();
+    const lines = storyLines(ctx.chat, 16, userName(), {each: 3500, total: 18000, keepEnd: true});
+    const dm = currentDm(await backend.threads(), name);
+    const thread = dm && await backend.chats.get(dm.id);
+    assertCurrent();
+    const phone = thread?.storyChatKey === chatKey ? thread.messages.filter(row => ['text', 'voice', 'photo'].includes(row.kind))
+      .slice(-12).map(row => ({from: row.from === 'me' ? userName() : row.from, text: String(row.translation || row.text || '').slice(-500)})) : [];
+    const system = [xenoPromptEntryText(xeno, 'apparelWorkbench'),
+      '只把工作台用作字段模板。依据正文、与该角色的私聊及当前衣物栏，提取指定角色当前实际穿戴、且目录里尚未收录的衣物或饰品。最近明确穿脱优先；转述、愿望、其他角色的衣物、已经脱下或记录冲突且无法确认的衣物均略过。不得扩写或改款，不清楚的细节留空。没有可确认的新衣物时只输出 NONE。',
+      '每件独立输出 <apparel_design name="名称"> 块。块内用单独的行填写 [服饰槽位]：outerwear、underwear、privacyCover 或 accessories，[款式与定位]、[材质与色彩]、[生图提示词]（仅本件衣物的英文逗号分隔短标签）以及价格（整数，未提到填0）。']
+      .filter(Boolean).join('\n');
+    const outfit = Object.fromEntries(STATUS_OUTFIT_FIELDS.map(slot => [slot, entity.outfit[slot]]));
+    const data = {role: name, outfit, phone, story: lines.map(row => row.name + '：' + row.text),
+      catalog: xeno.items.filter(item => item.owned || item.listed).map(item => [item.name, item.shortName])};
+    const raw = cleanTagged(await generateRestockText(ctx, [{role:'system', content:system},
+      {role:'user', content:JSON.stringify(data)}], 3000), ['think', 'thinking', 'reasoning']);
+    assertCurrent();
+    if (raw.trim() === 'NONE') return [];
+    const items = parseSkinSuitApparel(raw);
+    if (!items.length || items.some(item => !englishPhotoTags(item.drawPrompt))) throw Error('未读到完整服装档案及绘图标签，请重新读取');
+    const known = new Set(settings().xeno.items.filter(item => item.owned || item.listed).flatMap(item => [item.name, item.shortName])
+      .filter(Boolean).map(name => name.trim().toLowerCase()));
+    return items.filter(item => ![item.name, item.shortName].some(name => known.has(name?.trim().toLowerCase()))).map(item => ({name:item.name, text:item.rawDesign, slot:item.slot}));
   }
 
   async function recentStoryText(ctx, extraNames = '') {
@@ -400,6 +437,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
   }
 
   return {
+    readWornClothes,
     insightRecommend,
     syncFromStory,
     syncCardProtagonist,
