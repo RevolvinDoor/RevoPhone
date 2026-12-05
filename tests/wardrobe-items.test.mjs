@@ -162,16 +162,44 @@ test('衣柜和商城初始商品均有删除入口；取消不改数据，确�
       await new Promise(resolve => setImmediate(resolve));
     };
     await click(); assert.ok(b.settings.xeno.items.some(i => i.id === item.id));
-    confirmed = true; await click(); assert.equal(b.settings.xeno.items.some(i => i.id === item.id), false);
+    assert.equal(b.settings.xeno.items.find(i => i.id === item.id).owned, true);
+    confirmed = true; await click();
+    const listing = b.settings.xeno.items.find(i => i.id === item.id);
+    if (app === wardrobeApp) {
+      assert.equal(listing.listed, true);
+      assert.equal(listing.owned, false);
+    } else assert.equal(listing, undefined);
     view.dispose();
   }
+});
+
+test('购买后丢弃只解除持有和穿戴，商品与预览保留，旧快照不再穿戴，可按原价重购', () => {
+  const b = backendFixture(), images = [];
+  b.persistXenoImage = async (...args) => images.push(args);
+  b.settings.chat.wallet.balance = 5000;
+  b.settings.xeno.freeShop = false;
+  b.xenoAct('stockItem', {id:'stock:coat', name:'红外套', category:'apparel', slot:'outerwear', price:300});
+  b.buyXenoItem('stock:coat', {equipTargetKey:'__protagonist__'});
+  const snapshot = extractXenoSession(b.settings.xeno);
+  const previous = structuredClone(b.settings.xeno.items.find(i => i.id === 'stock:coat'));
+  images.length = 0;
+  b.xenoAct('discardWardrobeItem', {itemId:'stock:coat'});
+  const reloaded = normalizeXeno(JSON.parse(JSON.stringify(b.settings.xeno)));
+  assert.deepEqual(reloaded.items.find(i => i.id === previous.id), {...previous, owned:false});
+  assert.equal(reloaded.deletedItemIds.includes(previous.id), false);
+  assert.deepEqual(images, []);
+  assert.equal(b.settings.chat.wallet.balance, 4700);
+  assert.equal(mergeXenoSession(reloaded, snapshot).protagonist.outfit.outerwearItemId, '');
+  b.buyXenoItem(previous.id);
+  assert.equal(b.settings.chat.wallet.balance, 4400);
+  assert.equal(b.settings.xeno.items.find(i => i.id === previous.id).owned, true);
 });
 
 test('删除自制服饰后清理穿戴；已删除的剧情制作记录不重复入柜', () => {
   const b = backendFixture();
   b.xenoAct('registerItem', {name: '旅行外套', id: 'coat:delete', category: 'apparel', slot: 'outerwear'});
   b.settings.xeno = xenoEquipItem(b.settings.xeno, {itemId: 'coat:delete'});
-  b.xenoAct('deleteItem', {itemId: 'coat:delete'});
+  b.xenoAct('discardWardrobeItem', {itemId: 'coat:delete'});
   assert.equal(b.settings.xeno.protagonist.outfit.outerwearItemId, '');
   assert.equal(b.settings.xeno.protagonist.outfit.outerwear, '无');
   const first = applyWardrobeReply(b.settings.xeno, command(), {operationId: 'deleted:craft'});

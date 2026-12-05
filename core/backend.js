@@ -1280,11 +1280,20 @@ export class TTSBackend {
                     }
                     return xeno;
                 }
+                case 'discardWardrobeItem':
                 case 'deleteItem': {
                     const item = xeno.items.find(i => i.id === p.itemId);
                     if (!item) throw Error('找不到该单品');
-                    xeno.deletedItemIds = [...new Set([...(xeno.deletedItemIds || []), item.id])];
-                    xeno.items = xeno.items.filter(i => i.id !== p.itemId);
+                    const discard = action === 'discardWardrobeItem';
+                    if (discard && !item.owned) return xeno;
+                    const keepListing = discard && item.listed !== false;
+                    if (keepListing) {
+                        item.owned = false;
+                        item.storyPurchaseId = '';
+                    } else {
+                        xeno.deletedItemIds = [...new Set([...(xeno.deletedItemIds || []), item.id])];
+                        xeno.items = xeno.items.filter(i => i.id !== item.id);
+                    }
                     for (const ent of [xeno.protagonist, ...(xeno.targets || []), ...(xeno.targetPool || []), ...Object.values(xeno.cardProtagonists || {})]) {
                         if (ent?.livingMount) {
                             ent.livingMount.layers = ent.livingMount.layers.filter(layer => layer.itemId !== item.id);
@@ -1298,6 +1307,10 @@ export class TTSBackend {
                         }
                     }
                     if (xeno.wardrobePending?.itemId === item.id) xeno.wardrobePending = null;
+                    if (keepListing) {
+                        xeno.pendingActionNote = `【衣柜移除】已从衣柜移除「${item.name}」并解除穿戴，可在商城重新购买。`;
+                        return xeno;
+                    }
                     if (xeno.itemVoiceBindings && p.itemId) delete xeno.itemVoiceBindings[p.itemId];
                     xeno.pendingActionNote = `【衣柜／商城删除】已移除「${item.name}」，对应穿戴已解除；不退还购买费用。`;
                     if (p.itemId) this.persistXenoImage(`item:${p.itemId}`, '').catch(() => {});

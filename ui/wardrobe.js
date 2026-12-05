@@ -229,8 +229,8 @@ export function wardrobeApp(ctx) {
     if (act === 'go-mall') { ctx.open('mall'); return; }
     if (act === 'delete-wardrobe-item') {
       const item = xeno.items.find(i => i.id === el.dataset.id);
-      if (item && await ctx.confirm(`删除「${item.name}」？`, '将从衣柜与商城永久移除，同时解除对应穿戴；不退还购买费用。')) {
-        api.xenoAct('deleteItem', {itemId: item.id});
+      if (item && await ctx.confirm(`删除「${item.name}」？`, item.listed === false ? '将删除这件衣柜单品，并解除对应穿戴。' : '将从衣柜移除并解除穿戴。商城保留此商品，可重新购买。购买费用不退还。')) {
+        api.xenoAct('discardWardrobeItem', {itemId: item.id});
         ctx.notify('单品已删除');
       }
       return;

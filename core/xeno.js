@@ -401,7 +401,7 @@ export function normalizeXeno(raw) {
   for (const ent of [protagonist, ...targets]) {
     ent.livingMount.layers = ent.livingMount.layers.filter(layer => {
       const item = byId.get(layer.itemId);
-      if (!item || item.category !== layer.kind || occupied.has(layer.itemId)) return false;
+      if (!item?.owned || item.category !== layer.kind || occupied.has(layer.itemId)) return false;
       occupied.add(layer.itemId);
       return true;
     });
@@ -409,7 +409,7 @@ export function normalizeXeno(raw) {
     for (const slot of ['outerwear', 'underwear', 'privacyCover', 'accessories']) {
       const itemId = ent.outfit[slot + 'ItemId'];
       if (!itemId) continue;
-      if (occupied.has(itemId) || !byId.has(itemId)) {
+      if (occupied.has(itemId) || !byId.get(itemId)?.owned) {
         ent.outfit[slot + 'ItemId'] = '';
         ent.outfit[slot] = '';
       } else occupied.add(itemId);
@@ -418,9 +418,9 @@ export function normalizeXeno(raw) {
   for (const ent of [protagonist, ...targets, ...poolMap.values(), ...Object.values(cardProtagonists)]) {
     if (!ent?.livingMount) continue;
     for (const source of Object.keys(ent.lowerBodyRecords)) if (!byId.has(source.slice(5))) delete ent.lowerBodyRecords[source];
-    ent.livingMount.layers = ent.livingMount.layers.filter(layer => byId.has(layer.itemId));
+    ent.livingMount.layers = ent.livingMount.layers.filter(layer => byId.get(layer.itemId)?.owned);
     for (const slot of ['outerwear', 'underwear', 'privacyCover', 'accessories']) {
-      if (ent.outfit[slot + 'ItemId'] && !byId.has(ent.outfit[slot + 'ItemId'])) {
+      if (ent.outfit[slot + 'ItemId'] && !byId.get(ent.outfit[slot + 'ItemId'])?.owned) {
         ent.outfit[slot + 'ItemId'] = '';
         ent.outfit[slot] = '无';
       }
