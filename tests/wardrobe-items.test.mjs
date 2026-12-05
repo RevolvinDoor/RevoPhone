@@ -659,3 +659,20 @@ test('购物商城悬轨陈列选购提示词（mallShop）在商城购买或剧
   const buyRules = buyPlan.find(p => p.key === 'sttts.entry.xeno-rules')?.text || '';
   assert.match(buyRules, /自动化机械传输滑轨/);
 });
+
+test('自动穿戴按转折分句同步披衣，同时保护否定、计划和假设', () => {
+  const b = backendFixture();
+  b.xenoAct('registerItem', {name:'红外套', id:'coat:clause', category:'apparel', slot:'outerwear'});
+  const state = b.settings.xeno;
+  const outfit = (text, evidence) => {
+    const block = evidence ? '<xeno_action>' + JSON.stringify([{action:'equip', target:'主角',
+      itemId:'coat:clause', evidence}]) + '</xeno_action>' : '';
+    return applyWardrobeReply(state, text + block).state.protagonist.outfit.outerwearItemId;
+  };
+  for (const evidence of ['', '你披上了红外套']) {
+    assert.equal(outfit('你披上了红外套，却没有戴帽子。', evidence), 'coat:clause');
+    assert.notEqual(outfit('如果你披上了红外套，却没有戴帽子。', evidence), 'coat:clause');
+  }
+  assert.notEqual(outfit('你准备披上红外套。', '披上红外套'), 'coat:clause');
+  assert.notEqual(outfit('你没有披上红外套。', '披上红外套'), 'coat:clause');
+});

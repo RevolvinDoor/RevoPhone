@@ -6,13 +6,19 @@ const plain = value => stripXenoUpdate(value)
   .replace(/<img\b(?![^>]*\bsrc\s*=)[^>]*>[\s\S]*?(?:<\/img\s*>|$)/gi, '')
   .replace(/<[^>]*>/g, '');
 const wearable = item => ['skin_suit', 'flesh_ring', 'apparel'].includes(item.category);
-const negative = /(?:没有|并未|并没有|尚未|还没|还未|未能|并不|不能|不会|不曾|不再(?:穿|脱|戴|套|换|取)|不要|别再|不想|不打算|未曾|从未|打算|准备|想要|考虑|如果|假如|曾经|昨天|回忆|计划|是否|能否|能不能|可以吗|[？?])/;
+const negative = /(?:没(?:有|穿|戴|披|换|脱|套)|未(?:穿|戴|披|换|脱|套)|并未|并没有|尚未|还没|还未|未能|并不|不能|不会|不曾|不再(?:穿|脱|戴|套|换|取)|不要|别再|不想|不打算|未曾|从未|打算|准备|想要|考虑|如果|假如|曾经|昨天|回忆|计划|是否|能否|能不能|可以吗|[？?])/;
 const verbs = {
-  equip: /穿上|穿进|穿入|套上|套进|套入|戴上|戴好|佩戴|穿戴|装上|装好|装入|安装|扣上|扣好|扣合|套好|穿好/,
+  equip: /披上|披好|穿上|穿进|穿入|套上|套进|套入|戴上|戴好|佩戴|穿戴|装上|装好|装入|安装|扣上|扣好|扣合|套好|穿好/,
   replace: /换上|换成|更换|替换/,
   remove: /脱下|脱掉|脱去|脱出|褪下|取下|卸下|卸掉|摘下/,
   set: /开启|打开|启用|关闭|关掉|关上|停用|取消|停止|收起|展开|切换|覆盖|覆面|褪至|退至|收至|缩回|撤去|收回|显露|露出|静息|延展|延伸|蔓延/
 };
+
+// A contrasting clause can deny a different action ("穿上外套，却没有戴帽子").
+const contrast = /[，,；;]\s*(?=却|但|可是|然而)/;
+function localEvidence(prefix, evidence, suffix) {
+  return prefix.split(contrast).at(-1) + evidence + suffix.split(contrast)[0];
+}
 
 export function matchWardrobeItems(xeno, query, {category = ''} = {}) {
   const needle = clean(query);
@@ -56,7 +62,7 @@ export function wardrobeActionPlan(xeno, {input = '', chat = [], balance = 0} = 
     '主角别名“我/主角”指当前主角，指定角色必须在当前目标名单中。穿上默认叠加到最外层；换成只替换最外层；指定内层脱下时从外往里脱到该层。outermost 只脱一层，all 脱掉全部叠层。',
     '各层主体形态独立，外层覆盖内层；头部由外向内找到仍覆面的有效层，音色跟随头部；收起外层头部露出下一层头部。独立外观字段由外向内找到启用的对应来源。不要把穿戴后的外观写回角色本体的 xeno_update。',
     '商店物品先报名称、价格并询问“是否购买并穿戴”，附 offer；用户明确要求购买，或紧接上次报价明确确认且价格未变，才允许 purchase。余额不足不能买，不能把未确认的商店物品写成穿上了。',
-    '正文中实际完成的穿脱与设置变更（不限定用户直接命令）均须同步。询问、计划、否定、回忆、假设不执行。没有变化不输出操作块。',
+    '衣柜同步独立于配图和外貌开关。穿脱的 evidence 请逐字引用最短的已完成动作分句，例如“你披上了红外套，却没有戴帽子”只引用“你披上了红外套”。角色代词只在上下文能唯一确定已登记角色时解析。正文中实际完成的穿脱与设置变更（不限定用户直接命令）均须同步。询问、计划、否定、回忆、假设不执行。没有变化不输出操作块。',
     '自制装备登记：只有正文明确完成制作且写明名称、分类时才输出 action:"register"，target:"主角"，item:{name,category:"skin_suit"|"flesh_ring"|"apparel",gender:"女"|"男"|"扶她"|"",appearance?,bodyBuild?,physiology?,abilities?,abilityConditions?,lowerBodyMode:"replace"|"preserve",lowerBodyType:"auto"|"female"|"male"|"dual"|"none"|"custom",lowerBodyDescription?,forwardExtension?,backwardExtension?,drawPrompt?,organDrawPrompt?}，evidence 必须逐字引用已完成制作的原句且包含装备名及分类。只填写正文确立的内容；未提及能力不编造。登记直接入柜、不扣钱包、不上架商店，不等于已经穿戴。道具尚未制成、仅讨论制作、仅见到他人装备、商店商品不能登记。不能把“买下”伪装成“自制”。',
     '同轮先 register 再穿戴新装备时，后续 equip 可不填 itemId，改用 query:"刚登记装备的完整名称"，evidence 引用实际穿戴原句。没有同轮成功登记时不能用此方式创建或猜测编号。身体类型和下体结构独立：女性结构不会自动生成男性部位；preserve 保留内层或本体，replace 按该件结构覆盖；肉躯前方延展按结构设定处理。',
     '正文完成后输出一个隐藏 JSON 数组块 <xeno_action>[...]</xeno_action>（思考过程/思维链中严禁写出 xeno_action 标签或半截尖括号标签）。每项字段：action 为 register/equip/replace/remove/set/offer/purchase/cancel；target 为“主角”或已登记姓名；除新装备登记外 itemId 必须来自下方清单或同轮登记结果；evidence 是正文中实际完成动作的原句，必须逐字一致，offer 则引用购买询问原句。query 保留用户对物品的原始描述。',
@@ -187,68 +193,77 @@ function narrationActions(state, source, userText) {
     ...state.targets.map(target => ({key: target.name, names: [target.name]}))
   ];
   for (const sentence of narration.match(/[^。！？!?\n]+[。！？!?]?/g) || []) {
-    if (negative.test(sentence) || /(?:说道|说[：:]|问道|命令道|例如|示例|举例|教程|曾|回想|将要|即将|试图|试着|想穿|想脱)/.test(sentence)) continue;
+    if (/(?:如果|假如|假设|要是|[？?])/.test(sentence) || /(?:说道|说[：:]|问道|命令道|例如|示例|举例|教程|曾|回想|将要|即将|试图|试着|想穿|想脱)/.test(sentence)) continue;
     let lastTarget = '';
-    for (const clause of sentence.split(/[，,；;]|并且|并|同时(?!延展|延伸|蔓延)|然后|随后|接着|而且|但是|但|却|和(?=开启|打开|关闭|收起|收回)/)) {
-      const operation = Object.entries(verbs)
-        .map(([kind, pattern]) => ({kind, match: pattern.exec(clause)}))
-        .filter(entry => entry.match).sort((left, right) => left.match.index - right.match.index)[0];
-      if (!operation) continue;
-      const prefix = clause.slice(0, operation.match.index);
-      const subject = prefix.split(/[把将]/)[0];
-      const named = actors.flatMap(actor => actor.names.map(name => ({key: actor.key, name, index: subject.lastIndexOf(name)})))
-        .filter(actor => actor.index >= 0).sort((left, right) => right.index - left.index || right.name.length - left.name.length);
-      const contextualSubject = /^(?:随后|接着|同时|于是|并|又|已|其|它|这件|那件|身上|最外层|肉躯|皮躯|头部|下体|前方|后方|向前|向后|前后|第|把|将)/;
-      if (!named.length && prefix.trim() && !contextualSubject.test(prefix.trim())
-        && !matchWardrobeItems(current, subject).some(result => result.score >= 10000)) continue;
-      let target = named[0]?.key || lastTarget;
-      if (operation.kind === 'set' && !target) {
-        const namedItem = matchWardrobeItems(current, clause).find(result => result.score >= 10000);
-        if (namedItem) target = namedItem.occupant?.targetKey || '';
-        else if (contextualSubject.test(clause.trim())) {
-          target = previousTarget || '__protagonist__';
+    for (const passage of sentence.split(contrast)) {
+      if (negative.test(passage)) continue;
+      for (const clause of passage.split(/[，,；;]|并且|并|同时(?!延展|延伸|蔓延)|然后|随后|接着|而且|但是|但|却|和(?=开启|打开|关闭|收起|收回)/)) {
+        const operation = Object.entries(verbs)
+          .map(([kind, pattern]) => ({kind, match: pattern.exec(clause)}))
+          .filter(entry => entry.match).sort((left, right) => left.match.index - right.match.index)[0];
+        if (!operation) continue;
+        const prefix = clause.slice(0, operation.match.index);
+        const subject = prefix.split(/[把将]/)[0];
+        const named = actors.flatMap(actor => actor.names.map(name => ({key: actor.key, name, index: subject.lastIndexOf(name)})))
+          .filter(actor => actor.index >= 0).sort((left, right) => right.index - left.index || right.name.length - left.name.length);
+        const contextualSubject = /^(?:随后|接着|同时|于是|并|又|已|其|它|这件|那件|身上|最外层|肉躯|皮躯|头部|下体|前方|后方|向前|向后|前后|第|把|将)/;
+        if (!named.length && /^[她他]$/.test(subject.trim()) && operation.kind !== 'set') {
+          if (matchWardrobeItems(current, clause).some(result => result.score >= 10000)) {
+            messages.push('衣柜未同步：无法确定“' + subject.trim() + '”指哪位角色，可在衣柜中手动选择穿戴者');
+          }
+          continue;
         }
-      }
-      const instructed = operation.kind === 'set' ? /(?:叫|请|要求|命令|帮|替|给|为)[^，,；;]*$/ : /(?:让|叫|请|要求|命令|帮|替|给|为)[^，,；;]*$/;
-      if (!target || instructed.test(prefix)) continue;
-      lastTarget = target;
-      if (operation.kind === 'set') {
-        const category = /皮躯/.test(clause) ? 'skin_suit' : /肉躯|前方|后方|向前|向后|前后|静息/.test(clause) ? 'flesh_ring' : '';
-        const layer = settingLayer(current, target, clause, userText, category, previousItem);
-        if (!layer) continue;
-        const patch = settingPatch(clause, layer.kind);
-        if (Object.keys(patch).length) record({action: 'set', target, itemId: layer.itemId, patch, evidence: clause.trim()});
-        continue;
-      }
-      let query = clause.slice(operation.match.index + operation.match[0].length).replace(/^(?:了|着|的|那件|这件|一件|那套|这套|一套|\s)+/, '');
-      if (/^[。！!\s]*$/.test(query)) {
-        query = prefix.replace(/^(?:你|您|我|主角)/, '').replace(/^(?:将|把)/, '');
-      }
-      const category = /皮躯/.test(clause) ? 'skin_suit' : /肉躯/.test(clause) ? 'flesh_ring' : '';
-      if (operation.kind === 'remove' && /^(?:了|身上|的|最外层|外面一层|全部|所有|皮躯|肉躯|。|！|!|\s)+$/.test(query)) {
-        record({action: 'remove', target, slot: /全部|所有/.test(query) ? 'all' : 'outermost', evidence: clause.trim()});
-        continue;
-      }
-      let ranked = matchWardrobeItems(current, query, {category});
-      const before = matchWardrobeItems(current, prefix, {category}).filter(result => result.score >= 10000);
-      if (before.length) ranked = before;
-      if (!ranked.length && /^(?:它|这件|那件|这个|那个|这套|那套|身上|最外层|外面|全部|所有|皮躯|肉躯|。|！|!|\s)*$/.test(query)) {
-        ranked = matchWardrobeItems(current, userText, {category});
-      }
-      const best = ranked[0];
-      if (!best || best.score < 4) continue;
-      if (ranked[1]?.score === best.score) {
-        messages.push('有多件同样接近的物品，请明确选择后再穿戴');
-        continue;
-      }
-      const mode = /肉躯/.test(clause) || best.item.category === 'flesh_ring'
-        ? /前后/.test(clause) ? 'both' : /前方|向前/.test(clause) ? 'forward' : /静息/.test(clause) ? 'idle' : 'backward'
-        : /收起.*头|颈部|不.*覆面/.test(clause) ? 'neck' : 'full';
-      record({action: operation.kind, target, itemId: best.item.id, mode, evidence: clause.trim()});
-      const layer = wearLayers(getEntity(current, target)).find(layer => layer.itemId === best.item.id);
-      if (layer) {
-        const patch = settingPatch(clause, layer.kind);
-        if (Object.keys(patch).length) record({action: 'set', target, itemId: layer.itemId, patch, evidence: clause.trim()});
+        if (!named.length && prefix.trim() && !contextualSubject.test(prefix.trim())
+          && !matchWardrobeItems(current, subject).some(result => result.score >= 10000)) continue;
+        let target = named[0]?.key || lastTarget;
+        if (operation.kind === 'set' && !target) {
+          const namedItem = matchWardrobeItems(current, clause).find(result => result.score >= 10000);
+          if (namedItem) target = namedItem.occupant?.targetKey || '';
+          else if (contextualSubject.test(clause.trim())) {
+            target = previousTarget || '__protagonist__';
+          }
+        }
+        const instructed = operation.kind === 'set' ? /(?:叫|请|要求|命令|帮|替|给|为)[^，,；;]*$/ : /(?:让|叫|请|要求|命令|帮|替|给|为)[^，,；;]*$/;
+        if (!target || instructed.test(prefix)) continue;
+        lastTarget = target;
+        if (operation.kind === 'set') {
+          const category = /皮躯/.test(clause) ? 'skin_suit' : /肉躯|前方|后方|向前|向后|前后|静息/.test(clause) ? 'flesh_ring' : '';
+          const layer = settingLayer(current, target, clause, userText, category, previousItem);
+          if (!layer) continue;
+          const patch = settingPatch(clause, layer.kind);
+          if (Object.keys(patch).length) record({action: 'set', target, itemId: layer.itemId, patch, evidence: clause.trim()});
+          continue;
+        }
+        let query = clause.slice(operation.match.index + operation.match[0].length).replace(/^(?:了|着|的|那件|这件|一件|那套|这套|一套|\s)+/, '');
+        if (/^[。！!\s]*$/.test(query)) {
+          query = prefix.replace(/^(?:你|您|我|主角)/, '').replace(/^(?:将|把)/, '');
+        }
+        const category = /皮躯/.test(clause) ? 'skin_suit' : /肉躯/.test(clause) ? 'flesh_ring' : '';
+        if (operation.kind === 'remove' && /^(?:了|身上|的|最外层|外面一层|全部|所有|皮躯|肉躯|。|！|!|\s)+$/.test(query)) {
+          record({action: 'remove', target, slot: /全部|所有/.test(query) ? 'all' : 'outermost', evidence: clause.trim()});
+          continue;
+        }
+        let ranked = matchWardrobeItems(current, query, {category});
+        const before = matchWardrobeItems(current, prefix, {category}).filter(result => result.score >= 10000);
+        if (before.length) ranked = before;
+        if (!ranked.length && /^(?:它|这件|那件|这个|那个|这套|那套|身上|最外层|外面|全部|所有|皮躯|肉躯|。|！|!|\s)*$/.test(query)) {
+          ranked = matchWardrobeItems(current, userText, {category});
+        }
+        const best = ranked[0];
+        if (!best || best.score < 4) continue;
+        if (ranked[1]?.score === best.score) {
+          messages.push('有多件同样接近的物品，请明确选择后再穿戴');
+          continue;
+        }
+        const mode = /肉躯/.test(clause) || best.item.category === 'flesh_ring'
+          ? /前后/.test(clause) ? 'both' : /前方|向前/.test(clause) ? 'forward' : /静息/.test(clause) ? 'idle' : 'backward'
+          : /收起.*头|颈部|不.*覆面/.test(clause) ? 'neck' : 'full';
+        record({action: operation.kind, target, itemId: best.item.id, mode, evidence: clause.trim()});
+        const layer = wearLayers(getEntity(current, target)).find(layer => layer.itemId === best.item.id);
+        if (layer) {
+          const patch = settingPatch(clause, layer.kind);
+          if (Object.keys(patch).length) record({action: 'set', target, itemId: layer.itemId, patch, evidence: clause.trim()});
+        }
       }
     }
   }
@@ -267,7 +282,7 @@ export function applyWardrobeReply(state, reply, {userText = '', previousReply =
   const inferred = narrationActions(state, source, userText);
   if (!blocks.length && !inferred.actions.length) return {state, messages: inferred.messages};
   let next = normalizeXeno(state), remaining = balance;
-  const messages = [...inferred.messages], affectedKeys = new Set(), visible = plain(source);
+  const messages = hasOperations ? [] : [...inferred.messages], affectedKeys = new Set(), visible = plain(source);
   const positions = new Map();
   let cursor = 0;
   for (const action of inferred.actions) {
@@ -335,7 +350,9 @@ export function applyWardrobeReply(state, reply, {userText = '', previousReply =
       const suffix = start >= 0 && !/[。！？!?\n]$/.test(evidence)
         ? visible.slice(start + evidence.length).match(/^[^。！？!?\n]*[。！？!?]?/)?.[0] || '' : '';
       if (!evidence || evidence.length > 1000 || !visible.includes(evidence)
-        || (!['offer', 'cancel'].includes(kind) && (negative.test(prefix + evidence + suffix)
+        || (!['offer', 'cancel'].includes(kind) && ((negative.test(['equip', 'replace', 'remove', 'set'].includes(kind)
+            ? localEvidence(prefix, evidence, suffix) : prefix + evidence + suffix)
+            || /如果|假如|假设|要是|[？?]/.test(prefix + evidence + suffix))
           || /(?:说道|说[：:]|问[：:]|问道|命令[：:]|命令道|“|「)/.test(prefix)))) throw Error('未找到已完成动作的正文依据，保留原穿戴');
       if (verbs[kind] && !verbs[kind].test(evidence)) throw Error('正文未明确完成对应穿脱动作');
       if (kind === 'register') {
