@@ -50,3 +50,9 @@
 .soul-main-actions button:focus-visible,.soul-card button:focus-visible,.soul-sections button:focus-visible{outline:2px solid #a795dc;outline-offset:3px}
 @media(max-width:340px){.soul-main-actions{grid-template-columns:1fr}.soul-card-body{padding:12px}.soul-card-body h2 small{display:block;margin-top:5px}}
 @media(prefers-reduced-motion:reduce){.soul-card,.soul-photo{animation:none;transition:none}}
+
+.soul-filter-title { display:flex; align-items:center; justify-content:space-between; }
+.soul-filter-group { border:0; margin:0; padding:0; min-width:0; }
+.soul-filter-group legend { font-weight:600; margin-bottom:.25rem; }
+.soul-filter-group button { color:inherit; background:transparent; border:1px solid currentColor; border-radius:1rem; padding:.35rem .7rem; margin:0 .35rem .35rem 0; }
+.soul-filter-group button[aria-pressed="true"] { background:#34415b; color:white; }

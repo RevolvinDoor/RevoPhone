@@ -6,6 +6,28 @@ const text = (v, max = 300) => typeof v === 'string' ? v.trim().slice(0, max) : 
 const list = (v, max = 8) => [...new Set((Array.isArray(v) ? v : String(v || '').split(/[,，、]/))
   .map(x => text(x, 40)).filter(Boolean))].slice(0, max);
 export const SOUL_LIMIT = 60;
+export const SOUL_FILTER_GROUPS = {
+  性别: ['男', '女', '扶她'],
+  性格: ['开朗', '慢热', '温柔', '直率', '沉稳'],
+  兴趣: ['旅行', '阅读', '音乐', '料理', '运动', '游戏'],
+  交友目的: ['日常聊天', '寻找同好', '结伴冒险', '约会']
+};
+export function soulFilters(raw) {
+  const selected = new Set(Array.isArray(raw) ? raw : []);
+  return Object.values(SOUL_FILTER_GROUPS).flat().filter(tag => selected.has(tag));
+}
+export function soulRequirements(filters, query) {
+  const selected = soulFilters(filters);
+  const groups = Object.entries(SOUL_FILTER_GROUPS).flatMap(([name, tags]) => {
+    const active = tags.filter(tag => selected.includes(tag));
+    return active.length ? [name + '：' + active.join(' 或 ')] : [];
+  });
+  const note = text(query, 1000);
+  if (!groups.length) return note;
+  const criteria = '每位候选须符合以下各组，每组至少一项：' + groups.join('；');
+  if (criteria.length + note.length + 1 > 1000) throw Error('标签与补充要求合计超过 1000 字，请缩短补充要求');
+  return [criteria, note].filter(Boolean).join('\n');
+}
 export const SOUL_PROFILE_FIELDS = Object.freeze({nickname: '网名', signature: '个性签名', age: '公开年龄', gender: '性别',
   identity: '公开身份', region: '所在地区', interests: '兴趣', intro: '自我介绍', purpose: '交友目的', preferences: '择友偏好'});
 export const SOUL_STRANGER_RULE = '你与玩家最初是陌生人，只知道玩家公开主页及双方自己的聊天。'
@@ -38,7 +60,7 @@ export function publicSoulProfile(profile) {
 export function newSoulSession(chatKey, settings) {
   const config = normalizeSoulSettings(settings);
   return {version: 1, chatKey, profile: structuredClone(config.templates.find(t => t.id === config.defaultTemplate).profile),
-    nsfw: false, query: '', candidates: [], batch: []};
+    nsfw: false, query: '', filters: [], candidates: [], batch: []};
 }
 export function normalizeSoulCandidate(raw = {}) {
   return {id: text(raw.id, 100), name: text(raw.name, 24), nickname: text(raw.nickname, 40), age: Number(raw.age) || 0,
@@ -59,7 +81,7 @@ export function normalizeSoulSession(raw, chatKey, settings) {
   if (!raw || raw.chatKey !== chatKey) return fresh;
   const candidates = (Array.isArray(raw.candidates) ? raw.candidates : []).slice(0, SOUL_LIMIT).map(normalizeSoulCandidate)
     .filter(c => c.id && isValidRoleName(c.name) && Number.isInteger(c.age) && c.age >= 18 && c.age <= 100000);
-  return {...fresh, profile: normalizeSoulProfile(raw.profile), nsfw: raw.nsfw === true, query: text(raw.query, 1000),
+  return {...fresh, profile: normalizeSoulProfile(raw.profile), nsfw: raw.nsfw === true, query: text(raw.query, 1000), filters: soulFilters(raw.filters),
     candidates: [...new Map(candidates.map(c => [c.id, c])).values()],
     batch: (Array.isArray(raw.batch) ? raw.batch : []).filter(id => candidates.some(c => c.id === id)).slice(0, 3)};
 }

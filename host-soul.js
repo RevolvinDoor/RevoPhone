@@ -1,7 +1,7 @@
 import {worldInfoFor} from './host-lore.js';
 import {blobToDataUrl} from './xeno-images.js';
 import {isValidRoleName} from './core/routes.js';
-import {SOUL_LIMIT, normalizeSoulCandidate, parseSoulJson, soulDiscoveryRequest,
+import {SOUL_LIMIT, soulFilters, soulRequirements, normalizeSoulCandidate, parseSoulJson, soulDiscoveryRequest,
   soulExpansionRequest, expandedSoulPersona} from './core/soul.js';
 import {stripQualityDrawTags} from './core/xeno-wear.js';
 
@@ -70,12 +70,14 @@ export function createSoulHost({context, backend, thumbnail = blob => blobToData
       } finally {signal.removeEventListener('abort', stop);}
     });
   }
-  function discover({query, incoming = false} = {}) {
+  function discover({query, filters, incoming = false} = {}) {
     return run(incoming ? 'incoming' : 'discovery', async (scope, signal) => {
       const state = backend.getSoul(), count = incoming ? 1 : 3;
       if (state.candidates.length + count > SOUL_LIMIT) throw Error('发现记录已满，请先清理未认识的历史记录');
-      const requirements = typeof query === 'string' ? query.trim().slice(0, 1000) : state.query;
-      await backend.saveSoul({query: requirements}, scope);
+      const note = typeof query === 'string' ? query.trim().slice(0, 1000) : state.query;
+      const selected = soulFilters(filters ?? state.filters);
+      const requirements = soulRequirements(selected, note);
+      await backend.saveSoul({query: note, filters: selected}, scope);
       const world = await worldBackground(scope, requirements);
       const excluded = [...new Set([...state.candidates.map(c => c.name), ...backend.contacts().map(c => c.name),
         ...backend.routesHere().map(r => r.name), context()?.characters?.[context()?.characterId]?.name].filter(Boolean))];

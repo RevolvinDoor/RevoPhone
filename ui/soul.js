@@ -1,11 +1,11 @@
 import {esc} from './common.js';
 import {icon} from './icons.js';
-import {SOUL_PROFILE_FIELDS, soulIdentity} from '../core/soul.js';
+import {SOUL_PROFILE_FIELDS, SOUL_FILTER_GROUPS, soulFilters, soulIdentity} from '../core/soul.js';
 
 // A panel inside the existing chat view. The chat store and conversation UI remain shared.
 export function soulPanel(ctx, {v, frame, render, open}) {
   const {api} = ctx, urls = new Map();
-  let section = 'batch', query = null, disposed = false, ticket = 0;
+  let section = 'batch', query = null, filters = null, disposed = false, ticket = 0;
   const state = () => api.getSoul();
   const busy = () => !!api.soulBusy?.();
   const photoUrl = async id => {
@@ -57,18 +57,21 @@ export function soulPanel(ctx, {v, frame, render, open}) {
   function draw() {
     const soul = state(), working = busy(), current = ++ticket;
     if (query === null) query = soul.query;
+    if (filters === null) filters = soulFilters(soul.filters);
     const incoming = soul.candidates.filter(c => c.incoming && !c.accepted && !c.ignored);
     const rows = section === 'incoming' ? incoming : section === 'history' ? soul.candidates
       : soul.batch.map(id => soul.candidates.find(c => c.id === id)).filter(c => c && !c.ignored);
     v.draw(frame(`<header class="soul-heading"><div><p>MEET SOMEONE NEW</p><h1>Soul · 发现</h1></div>
       <button type="button" class="round-button" data-soul="profile" aria-label="编辑我的公开主页">${icon('person')}</button></header>
       <section class="soul-discover-controls">
-        <label class="soul-query"><span>这次想认识什么样的人？</span><textarea id="soul-query" rows="2" maxlength="1000" placeholder="例如：同城、爱旅行、开朗的药剂师；留空随机发现" ${working ? 'disabled' : ''}>${esc(query)}</textarea></label>
+        <div class="soul-filter-title"><strong>发现偏好</strong>${filters.length ? `<button type="button" class="text-button" data-soul="reset-filters" ${working ? 'disabled' : ''}>清空标签</button>` : ''}</div>
+        ${Object.entries(SOUL_FILTER_GROUPS).map(([name, tags]) => `<fieldset class="soul-filter-group"><legend>${esc(name)}</legend>${tags.map(tag => `<button type="button" data-soul="filter" data-tag="${esc(tag)}" aria-pressed="${filters.includes(tag)}" ${working ? 'disabled' : ''}>${esc(tag)}</button>`).join('')}</fieldset>`).join('')}
+        <label class="soul-query"><span>补充要求（可选）</span><textarea id="soul-query" rows="2" maxlength="1000" placeholder="例如：同城、爱旅行、开朗的药剂师；留空随机发现" ${working ? 'disabled' : ''}>${esc(query)}</textarea></label>
         <div class="soul-control-row"><label class="soul-nsfw"><input type="checkbox" data-soul-nsfw ${soul.nsfw ? 'checked' : ''} ${working ? 'disabled' : ''}> NSFW · 成人写真</label>
           <button type="button" class="text-button" data-soul="profile">${esc(soul.profile.nickname || '填写一次公开主页')}</button></div>
         <div class="soul-main-actions"><button type="button" class="primary" data-soul="discover" ${working ? 'disabled' : ''}>${working ? '正在寻找新朋友…' : '刷新发现 · 3 人'}</button>
           <button type="button" class="secondary" data-soul="incoming" ${working ? 'disabled' : ''}>陌生人来信 · 1 人</button></div>
-        <p class="hint">上方要求应用于每一位新人物，留空随机。${soul.nsfw ? '当前为成年写真创作者风格：性感穿搭、暧昧签名与粉丝互动。' : '当前为日常交友与生活照。'}刷新后生效，已有资料和照片保留。来信按钮一次带来一位热情的新朋友。</p>
+        <p class="hint">同组多选时符合任一项即可，不同组同时生效。不选标签也可以随机发现。${soul.nsfw ? '当前为成年写真创作者风格：性感穿搭、暧昧签名与粉丝互动。' : '当前为日常交友与生活照。'}刷新后生效，已有资料和照片保留。来信按钮一次带来一位热情的新朋友。</p>
       </section>
       <nav class="soul-sections" aria-label="发现记录">${[['batch', '本次发现'], ['incoming', `新的朋友${incoming.length ? ` · ${incoming.length}` : ''}`], ['history', '浏览记录']].map(([key, label]) => `<button type="button" data-soul="section" data-section="${key}" aria-pressed="${section === key}">${label}</button>`).join('')}</nav>
       ${rows.length ? `<div class="soul-cards">${rows.map(card).join('')}</div>` : `<div class="soul-empty">${icon('person')}<h2>${section === 'incoming' ? '还没有陌生人来信' : '下一位朋友，会是谁？'}</h2><p>可以写下要求，也可以留空，遇见这个世界里的新面孔。</p></div>`}
@@ -148,9 +151,15 @@ export function soulPanel(ctx, {v, frame, render, open}) {
       if (action === 'section') {section = el.dataset.section; return render();}
       if (action === 'profile') return await profileDialog();
       if (busy()) return;
+      if (action === 'filter') {
+        const tag = el.dataset.tag;
+        filters = soulFilters(filters.includes(tag) ? filters.filter(value => value !== tag) : [...filters, tag]);
+        return render();
+      }
+      if (action === 'reset-filters') {filters = []; return render();}
       if (action === 'discover' || action === 'incoming') {
         section = action === 'incoming' ? 'incoming' : 'batch';
-        await api.soulDiscover({query: query ?? state().query, incoming: action === 'incoming'});
+        await api.soulDiscover({query: query ?? state().query, filters: filters ?? [], incoming: action === 'incoming'});
       } else if (action === 'accept') {
         const thread = await api.soulAccept(el.dataset.id); return await open(thread.id);
       } else if (action === 'picture') {
@@ -166,7 +175,7 @@ export function soulPanel(ctx, {v, frame, render, open}) {
       render();
     } catch (error) {ctx.notify(error.message, {error: true}); render();}
   });
-  return {render: draw, profile: profileDialog, reset() {query = null; section = 'batch';}, dispose() {
+  return {render: draw, profile: profileDialog, reset() {query = null; filters = null; section = 'batch';}, dispose() {
     disposed = true; ++ticket;
     for (const url of urls.values()) if (url) ctx.win.URL.revokeObjectURL(url);
     urls.clear();

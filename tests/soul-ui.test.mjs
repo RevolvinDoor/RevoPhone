@@ -44,7 +44,7 @@ test('发现页渲染公开资料并转义模型文字；按钮正确调用三�
   f.handlers.get('input:#soul-query')({value: '爱旅行的药剂师'});
   await f.click('discover'); await f.click('incoming');
   assert.deepEqual(f.calls.filter(c => c[0] === 'discover'), [
-    ['discover', {query: '爱旅行的药剂师', incoming: false}], ['discover', {query: '爱旅行的药剂师', incoming: true}]]);
+    ['discover', {query: '爱旅行的药剂师', filters: [], incoming: false}], ['discover', {query: '爱旅行的药剂师', filters: [], incoming: true}]]);
   await f.handlers.get('change:[data-soul-nsfw]')({checked: true});
   assert.ok(f.calls.some(c => c[0] === 'saveSoul' && c[1].nsfw));
   assert.match(f.v.html, /NSFW · 成人写真/);
@@ -78,4 +78,16 @@ test('公开主页可以只保存当前副本或另存默认模板，并携带�
   await f.click('profile'); await save(f.dialogs[1], 'template');
   assert.deepEqual(f.calls[1][2], {expectedChatKey: 'story:a', templateId: '', templateName: '旅行者', makeDefault: true});
   assert.deepEqual(f.errors, []); f.panel.dispose();
+});
+
+test('选择标签后可多选、取消和清空，仅点击发现或来信时请求', async () => {
+  const f = fixture(); await f.panel.render();
+  await f.click('filter', {tag:'旅行'}); await f.click('filter', {tag:'温柔'});
+  assert.match(f.v.html, /data-tag="旅行" aria-pressed="true"/);
+  assert.equal(f.calls.length, 0);
+  await f.click('discover'); assert.deepEqual(f.calls.at(-1)[1].filters, ['温柔','旅行']);
+  await f.click('filter', {tag:'旅行'}); await f.click('incoming');
+  assert.deepEqual(f.calls.at(-1)[1].filters, ['温柔']);
+  await f.click('reset-filters'); await f.click('discover');
+  assert.deepEqual(f.calls.at(-1)[1].filters, []);
 });
