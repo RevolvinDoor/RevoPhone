@@ -183,3 +183,25 @@ test('后端正常入口通过路由保存、重新打开角色并切回本地',
   await switchCharacterDatabase(b,false);
   assert.equal(b.cardState().xeno.targets.find(e=>e.name==='林遥').identity,'作家');
 });
+
+test('普通搭配整套写入三表，槽位锁定和失效引用时保留当前穿戴',async t=>{
+  const {b,db}=fixture(t);
+  const {wardrobePreview}=await import('../core/wardrobe-sets.js');
+  await switchCharacterDatabase(b,true);
+  await b.xenoAct('registerItem',{id:'test-hat',name:'软帽',category:'apparel',slot:'accessories'});
+  await b.xenoAct('editCharacterStatus',{field:'underwear',value:'白衬衫'});
+  const pieces = {outerwear:'coat',accessories:'test-hat'};
+  await b.xenoAct('saveWardrobeSet',{name:'通勤',pieces});
+  const view = () => b.cardState().xeno;
+  const targetKey = '__protagonist__';
+  const plan = wardrobePreview(view(),targetKey,view().wardrobeSets[0].pieces);
+  await b.xenoAct('editCharacterStatus',{field:'accessories',locked:true});
+  await assert.rejects(b.xenoAct('wearWardrobeSet',{targetKey,chatKey:'A',pieces,signature:plan.signature}),/锁定/);
+  const read = () => db.prepare('select outerwearItemId, accessoriesItemId, underwear from rp_bodies').get();
+  assert.equal(read().outerwearItemId,'');
+  await b.xenoAct('editCharacterStatus',{field:'accessories',locked:false});
+  await b.xenoAct('wearWardrobeSet',{targetKey,chatKey:'A',pieces,signature:wardrobePreview(view(),targetKey,pieces).signature});
+  assert.deepEqual({...read()},{outerwearItemId:'coat',accessoriesItemId:'test-hat',underwear:'白衬衫'});
+  await b.xenoAct('discardWardrobeItem',{itemId:'coat'});
+  assert.match(wardrobePreview(view(),targetKey,pieces).errors[0],/已移出衣柜/);
+});

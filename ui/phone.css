@@ -2932,3 +2932,5 @@ summary:has(.fold-note):after{margin-left:8px;flex-shrink:0}
 .role-type-chip[data-role-type="protagonist"]{background:rgba(120,90,255,.15);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 35%,transparent)}
 .role-type-chip[data-role-type="narrator"]{background:rgba(140,145,160,.15);color:var(--ink2)}
 .role-type-chip[data-role-type="normal"]{background:rgba(224,79,139,.13);color:#e04f8b;border-color:rgba(224,79,139,.28)}
+
+[data-outfit-preview] { white-space: pre-line; overflow-wrap: anywhere; padding-block: .65rem; }

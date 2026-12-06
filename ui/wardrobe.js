@@ -7,6 +7,7 @@ import {createView, esc, heading} from './common.js';
 import {icon} from './icons.js';
 import {getEntity, effectiveEntityView, formatVoiceRoleLabel, resolveWear, itemOccupant, wearLayers, itemVoiceRef} from '../core/xeno.js';
 import {extensionEnabled} from '../core/xeno-wear.js';
+import {clothingItems, OUTFIT_LABELS, wardrobePreview} from '../core/wardrobe-sets.js';
 import {openItemEditor} from './xeno-item-editor.js';
 import {blobToDataUrl, generateItemPreview, openVoicePoolPickerDialog, openItemVoiceListPicker, generateEntityPortrait, openEntityPortraitDialog} from './xeno-media.js';
 
@@ -23,6 +24,7 @@ export function wardrobeApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'wardrobe');
   let activeTab = 'skin_suit'; // 'skin_suit' | 'flesh_ring' | 'apparel'
   let apparelFilter = 'all'; // 'all' | 'outerwear' | 'underwear' | 'privacyCover' | 'accessories'
+  let search = '', tag = '';
   let uploadTargetItemId = '';
   const drawingIds = new Set();
 
@@ -105,6 +107,7 @@ export function wardrobeApp(ctx) {
                 <span class="slot-tag">${idx + 3}. ${esc(SLOT_NAMES[slot])}槽</span>
                 <strong>${esc(entity.outfit[slot] || '无')}</strong>
                 <div class="slot-btns">
+                  <button type="button" class="xeno-mini-btn primary" data-action="pick-slot" data-slot="${esc(slot)}">换装</button>
                   <button type="button" class="xeno-mini-btn" data-action="edit-slot-text" data-slot="${esc(slot)}">改写</button>
                   <button type="button" class="xeno-mini-btn danger" data-action="unequip-slot" data-slot="${esc(slot)}">脱下</button>
                 </div>
@@ -123,7 +126,13 @@ export function wardrobeApp(ctx) {
   }
 
   function renderLibrary(xeno, entity) {
-    const owned = (xeno.items || []).filter(i => i.owned && i.category === activeTab && (activeTab !== 'apparel' || apparelFilter === 'all' || i.slot === apparelFilter));
+    const category = (xeno.items || []).filter(i => i.owned && i.category === activeTab);
+    const labels = [...new Set(category.flatMap(item=>item.wardrobeTags || []))].sort();
+    const query = search.trim().toLowerCase();
+    const owned = category.filter(item =>
+      (activeTab !== 'apparel' || apparelFilter === 'all' || item.slot === apparelFilter)
+      && (!tag || !labels.includes(tag) || item.wardrobeTags?.includes(tag))
+      && (!query || [item.name,item.shortName,item.summary,...(item.wardrobeTags || [])].join(' ').toLowerCase().includes(query)));
     return `
       <section class="xeno-module-card">
         <div class="xeno-sec-title">
@@ -131,6 +140,12 @@ export function wardrobeApp(ctx) {
           <small>共 ${owned.length} 件</small>
         </div>
         <div class="xeno-row-controls"><button type="button" class="xeno-btn primary" data-action="register-crafted">＋ 登记自制装备</button><span class="xeno-hint">已制作或已获得的装备可直接入柜。</span></div>
+        <div class="xeno-row-controls">
+          <input type="search" class="xeno-input" data-field="wardrobe-search" aria-label="搜索衣柜" placeholder="搜索名称、描述或标签" value="${esc(search)}">
+          <select class="xeno-select" data-change="wardrobe-tag" aria-label="风格标签"><option value="">全部标签</option>
+            ${labels.map(label=>`<option value="${esc(label)}" ${label===tag?'selected':''}>${esc(label)}</option>`).join('')}
+          </select>
+        </div>
         ${activeTab === 'apparel' ? `
           <div class="xeno-chip-group">
             ${[['all', '全部服饰'], ['outerwear', '外搭衣物'], ['underwear', '内衣裤装'], ['privacyCover', '隐私遮挡'], ['accessories', '附加饰品']].map(([k, label]) => `
@@ -165,6 +180,7 @@ export function wardrobeApp(ctx) {
                       <button type="button" class="tb-del-btn" data-action="delete-wardrobe-item" data-id="${esc(item.id)}" title="删除单品" aria-label="删除 ${esc(item.name)}">×</button>
                     </div>
                     <p class="tb-desc">${esc(item.summary)}</p>
+                    <button type="button" class="xeno-mini-btn" data-action="item-tags" data-id="${esc(item.id)}">${item.wardrobeTags?.length ? esc(item.wardrobeTags.join('、')) : '添加标签'}</button>
                     ${occupied ? `<p class="tb-spec">使用中：${esc(occupied.entity.name || '主角')}${occupied.layer ? ` · 第 ${occupied.layer} 层` : ''}</p>` : ''}
                     ${item.bodyBuild ? `<p class="tb-spec"><b>体态：</b>${esc(item.bodyBuild)}</p>` : ''}
                     ${item.gender ? `<p class="tb-spec"><b>身体类型：</b>${esc(item.gender)}${item.source === 'crafted' ? ' · 自制／已获得' : ''}</p>` : ''}
@@ -188,7 +204,7 @@ export function wardrobeApp(ctx) {
           </div>
         ` : `
           <div class="xeno-reserved-box">
-            <p>衣柜的「${activeTab === 'skin_suit' ? '皮躯库' : activeTab === 'flesh_ring' ? '肉躯库' : '服饰与饰品库'}」目前为空</p>
+            <p>${category.length ? '没有符合筛选条件的单品' : `衣柜的「${activeTab === 'skin_suit' ? '皮躯库' : activeTab === 'flesh_ring' ? '肉躯库' : '服饰与饰品库'}」目前为空`}</p>
             <p class="sub">可以直接登记自制装备，也可前往商城购买，或通过异构终端的转化功能获得。</p>
             <div class="xeno-row-controls" style="justify-content:center;margin-top:10px">
               <button type="button" class="xeno-btn primary" data-action="go-mall">🛒 前往购物商城选购</button>
@@ -197,6 +213,63 @@ export function wardrobeApp(ctx) {
         `}
       </section>
     `;
+  }
+
+  function renderSets(xeno) {
+    const sets = xeno.wardrobeSets || [];
+    return `<section class="xeno-module-card"><div class="xeno-sec-title"><strong>常用搭配</strong>
+      <button class="xeno-mini-btn primary" data-action="save-current-set">存一套</button></div>
+      ${sets.map(set=>`<div class="xeno-row-controls">
+        <button class="xeno-mini-btn" data-action="apply-set" data-id="${esc(set.id)}">${esc(set.name)} · 预览穿戴</button>
+        <button class="xeno-mini-btn" data-action="delete-set" data-id="${esc(set.id)}" aria-label="删除搭配 ${esc(set.name)}">删除</button>
+      </div>`).join('')}
+    </section>`;
+  }
+
+  function outfitSheet(targetKey,{slot, set, save = false}) {
+    const xeno = xenoState(), wearer = getEntity(xeno,targetKey);
+    const chatKey = api.statusChatKey?.();
+    const items = clothingItems(xeno);
+    const slots = slot ? [slot] : Object.keys(OUTFIT_LABELS);
+    const fields = set ? '' : slots.map(field=>{
+      const linked = save ? wearer.outfit[field+'ItemId'] : '';
+      return `<label class="field"><span>${OUTFIT_LABELS[field]}</span><select class="xeno-select" data-wardrobe-piece="${field}">
+        <option value="">${save ? '不加入搭配' : '请选择衣柜单品'}</option>
+        ${items.filter(item=>item.slot===field).map(item=>`<option value="${esc(item.id)}" ${item.id===linked?'selected':''}>${esc(item.name)}</option>`).join('')}
+      </select></label>`;
+    }).join('');
+    const d = ctx.dialog(save ? '保存搭配' : set ? set.name : '更换'+OUTFIT_LABELS[slot],
+      `${save ? '<label class="field"><span>搭配名称</span><input class="xeno-input" data-set-name maxlength="60"></label>' : ''}
+      ${fields}<div data-outfit-preview aria-live="polite"></div>
+      <div class="actions"><button class="primary" type="button" data-outfit-confirm>${save?'保存':'确认穿戴'}</button></div>`);
+    const submit = d.body.querySelector('[data-outfit-confirm]');
+    const pieces = () => set?.pieces || Object.fromEntries([...d.body.querySelectorAll('[data-wardrobe-piece]')]
+      .map(node=>[node.dataset.wardrobePiece,node.value]).filter(([,id])=>id));
+    let plan;
+    function preview() {
+      if (save) return;
+      plan = wardrobePreview(xenoState(),targetKey,pieces());
+      submit.disabled = !!plan.errors.length || !plan.changes.length;
+      d.body.querySelector('[data-outfit-preview]').textContent = [
+        plan.wearer,...plan.changes.map(change=>OUTFIT_LABELS[change.slot]+'：'+change.before+' → '+change.after),
+        ...plan.errors, ...(!plan.changes.length && !plan.errors.length ? ['当前无穿戴变化'] : [])
+      ].join('\n');
+    }
+    preview();
+    d.body.addEventListener('change',preview);
+    submit.addEventListener('click',async()=>{
+      submit.disabled = true;
+      try {
+        if (chatKey !== api.statusChatKey?.()) throw Error('聊天已切换，请重新打开衣柜');
+        if (save) await api.xenoAct('saveWardrobeSet',{name:d.body.querySelector('[data-set-name]').value,pieces:pieces()});
+        else await api.xenoAct('wearWardrobeSet',{targetKey,chatKey,pieces:pieces(),signature:plan.signature});
+        d.close(true);
+        ctx.notify(save?'已保存搭配':'已更新穿戴');
+      } catch (error) {
+        submit.disabled = false;
+        ctx.notify(error.message,{error:true});
+      }
+    });
   }
 
   function openDesignSheet(item) {
@@ -216,6 +289,7 @@ export function wardrobeApp(ctx) {
         'Living Wardrobe'
       )}
       ${renderOverview(xeno, entity, targetKey)}
+      ${renderSets(xeno)}
       <nav class="xeno-module-tabs cols-3" aria-label="衣柜分类">
         <button type="button" class="xeno-tab ${activeTab === 'skin_suit' ? 'active' : ''}" data-action="wardrobe-tab" data-tab="skin_suit">皮躯库</button>
         <button type="button" class="xeno-tab ${activeTab === 'flesh_ring' ? 'active' : ''}" data-action="wardrobe-tab" data-tab="flesh_ring">肉躯库</button>
@@ -233,6 +307,31 @@ export function wardrobeApp(ctx) {
 
     if (act === 'go-xeno') { ctx.open('xeno'); return; }
     if (act === 'go-mall') { ctx.open('mall'); return; }
+    if (act === 'pick-slot') { outfitSheet(targetKey,{slot:el.dataset.slot}); return; }
+    if (act === 'save-current-set') { outfitSheet(targetKey,{save:true}); return; }
+    if (act === 'apply-set' || act === 'delete-set') {
+      const set = xeno.wardrobeSets?.find(row=>row.id===el.dataset.id);
+      if (!set) return;
+      if (act === 'apply-set') outfitSheet(targetKey,{set});
+      else if (await ctx.confirm('删除搭配',set.name)) await api.xenoAct('deleteWardrobeSet',{id:set.id});
+      return;
+    }
+    if (act === 'item-tags') {
+      const item = xeno.items.find(row=>row.id===el.dataset.id && row.owned);
+      if (!item) return;
+      const d = ctx.dialog('编辑标签',`<label class="field"><span>标签（用逗号或顿号分隔）</span>
+        <input class="xeno-input" aria-label="标签" value="${esc((item.wardrobeTags || []).join('、'))}"></label>
+        <div class="actions"><button class="primary" type="button" data-save-tags>保存</button></div>`);
+      const save = d.body.querySelector('[data-save-tags]');
+      save.addEventListener('click',async()=>{
+        save.disabled = true;
+        try {
+          await api.xenoAct('tagWardrobeItem',{id:item.id,tags:d.body.querySelector('input').value});
+          d.close(true);
+        } catch (error) {save.disabled = false; ctx.notify(error.message,{error:true});}
+      });
+      return;
+    }
     if (act === 'delete-wardrobe-item') {
       const item = xeno.items.find(i => i.id === el.dataset.id);
       if (item && await ctx.confirm(`删除「${item.name}」？`, item.listed === false ? '将删除这件衣柜单品，并解除对应穿戴。' : '将从衣柜移除并解除穿戴。商城保留此商品，可重新购买。购买费用不退还。')) {
@@ -257,7 +356,7 @@ export function wardrobeApp(ctx) {
       });
       return;
     }
-    if (act === 'wardrobe-tab') { activeTab = el.dataset.tab; v.refresh(); return; }
+    if (act === 'wardrobe-tab') { activeTab = el.dataset.tab; tag = ''; v.refresh(); return; }
     if (act === 'filter-apparel') { apparelFilter = el.dataset.filter; v.refresh(); return; }
     if (act === 'skin-face') {
       await api.xenoAct('updateMountOption', {targetKey, itemId: el.dataset.id, patch: {skinFaceMode: el.dataset.mode}});
@@ -373,7 +472,18 @@ export function wardrobeApp(ctx) {
     }
   });
 
+  const searchChanged = (el,event) => {
+    if (event.isComposing || search === el.value) return;
+    const start = el.selectionStart, end = el.selectionEnd;
+    search = el.value;
+    v.refresh();
+    v.root.querySelector('[data-field="wardrobe-search"]')?.setSelectionRange(start,end);
+  };
+  v.on('input', '[data-field="wardrobe-search"]', searchChanged);
+  v.on('compositionend', '[data-field="wardrobe-search"]', searchChanged);
+
   v.on('change', '[data-change]', async el => {
+    if (el.dataset.change === 'wardrobe-tag') { tag = el.value; v.refresh(); return; }
     if (el.dataset.change === 'select-wardrobe-person') {
       await api.xenoAct('selectWardrobeTarget', {key: el.value});
       return;

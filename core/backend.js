@@ -2,7 +2,8 @@ import {databaseOn, databaseView, switchCharacterDatabase, changeCharacterDataba
 import {selectableModel} from './voice-models.js';
 import {withProxyHeaders} from './proxy-url.js';
 import {editCharacterStatus} from './character-status.js';
-import {getEntity, effectiveEntityView} from './xeno.js';
+import {clothingItems, wardrobePreview} from './wardrobe-sets.js';
+import {getEntity, effectiveEntityView, normalizeWardrobeSet, normalizeWardrobeTags} from './xeno.js';
 import { normalizeNarration, NARRATOR } from './narration.js';
 import {RequestLog} from './request-log.js';
 import {PROMPT_BLOCKS, normalizePromptRules, withXiaoci, isXiaociRequest} from './prompt-rules.js';
@@ -1251,6 +1252,42 @@ export class TTSBackend {
                     editCharacterStatus(entity, p, effectiveEntityView(xeno, entity));
                     return xeno;
                 }
+                case 'wearWardrobeSet': {
+                    if (p.chatKey !== undefined && p.chatKey !== (this.activeChatKey || '')) throw Error('聊天已切换，请重新预览');
+                    const plan = wardrobePreview(xeno,p.targetKey,p.pieces);
+                    if (plan.errors.length) throw Error(plan.errors.join('；'));
+                    if (p.signature !== plan.signature || !plan.changes.length) throw Error('穿戴状态已变化，请重新预览');
+                    plan.next.pendingActionNote = `【本轮衣柜操作】「${plan.wearer}」换上 ${plan.changes.map(change=>change.after).join('、')}。`;
+                    return plan.next;
+                }
+                case 'saveWardrobeSet': {
+                    const set = normalizeWardrobeSet({...p,id:crypto.randomUUID()});
+                    if (!set) throw Error('请填写搭配名称并选择衣柜单品');
+                    const items = clothingItems(xeno);
+                    if (Object.entries(set.pieces).some(([slot,id])=>!items.some(item=>item.id===id && item.slot===slot))) {
+                        throw Error('有单品已移出衣柜或更换了槽位');
+                    }
+                    if ((xeno.wardrobeSets || []).length >= 100) throw Error('搭配已满，请先删除一套');
+                    xeno.wardrobeSets = [set,...(xeno.wardrobeSets || [])];
+                    return xeno;
+                }
+                case 'tagWardrobeItem': {
+                    const item = xeno.items.find(row=>row.id===p.id && row.owned);
+                    if (!item) throw Error('单品已移出衣柜');
+                    item.wardrobeTags = normalizeWardrobeTags(p.tags);
+                    return xeno;
+                }
+                case 'deleteWardrobeSet':
+                    xeno.wardrobeSets = (xeno.wardrobeSets || []).filter(set=>set.id!==p.id);
+                    return xeno;
+                case 'setVnSprite': {
+                    if (p.cardKey !== cardKey || p.chatKey !== (this.activeChatKey || '')) throw Error('聊天或角色卡已切换');
+                    const name = String(p.name || '').trim().slice(0,80);
+                    if (!name) throw Error('请选择立绘角色');
+                    const others = (xeno.vnSprites || []).filter(row=>row.card!==cardKey || row.name!==name);
+                    xeno.vnSprites = p.photo ? [{card:cardKey,name,photo:p.photo},...others].slice(0,150) : others;
+                    return xeno;
+                }
                 case 'startPossession': return xenoStartPossession(xeno, p);
                 case 'setPossessionMode': return xenoSetPossessionMode(xeno, p.mode);
                 case 'toggleOrganSync': return xenoToggleOrganSync(xeno, p.force);
@@ -1403,7 +1440,7 @@ export class TTSBackend {
                 case 'clearPendingNote': xeno.pendingActionNote = ''; return xeno;
                 default: throw Error('未知的异构终端指令：' + action);
             }
-        }, {localOnly:['stockItem','registerItem','importItems','saveItem','selectTarget','selectWardrobeTarget',
+        }, {localOnly:['saveWardrobeSet','deleteWardrobeSet','tagWardrobeItem','setVnSprite','stockItem','registerItem','importItems','saveItem','selectTarget','selectWardrobeTarget',
             'selectBodyModTarget','selectModTarget','selectCogModTarget','clearPendingNote','deleteAnchor'].includes(action)});
     }
     buyXenoItem(itemId, { equipTargetKey = '', equipMode = '' } = {}) {
@@ -2948,6 +2985,11 @@ export class TTSBackend {
         let changed = false;
         for (const [key, a] of Object.entries(avatars)) if (a.kind === 'photo' && gone.has(a.photoId)) { delete avatars[key]; changed = true; }
         if (gone.has(next.chat.profile.backgroundPhoto)) { next.chat.profile = { ...next.chat.profile, backgroundPhoto: '' }; changed = true; }
+        const sprites = (next.xeno.vnSprites || []).filter(row=>!gone.has(row.photo));
+        if (sprites.length !== (next.xeno.vnSprites || []).length) {
+            next.xeno.vnSprites = sprites;
+            changed = true;
+        }
         if (changed) { next.chat.avatars = avatars; this.save(next); }
     }
     /** The shared cloud queue from the drawing settings, or null when it is off or incomplete. */

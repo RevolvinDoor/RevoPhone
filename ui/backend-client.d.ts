@@ -471,7 +471,7 @@ export interface VoiceList {
     note: string;
 }
 
-export type PhoneApp = 'roles' | 'engines' | 'presets' | 'library' | 'gallery' | 'notes' | 'listen' | 'settings' | 'draw' | 'chat';
+export type PhoneApp = 'vn' | 'roles' | 'engines' | 'presets' | 'library' | 'gallery' | 'notes' | 'listen' | 'settings' | 'draw' | 'chat';
 export type BuiltinWallpaper = 'sky' | 'silver' | 'midnight' | 'rose' | 'sand' | 'aero';
 /** Look of the whole phone: colours, cards, buttons and icons. Each skin also has a matching wallpaper of the same key. */
 export type PhoneSkin = 'sky' | 'aero';
@@ -554,6 +554,9 @@ export interface BackendFacade {
     characterStorage(): {database: boolean; error: string};
     switchCharacterStorage(enabled: boolean): Promise<void>;
     statusChatKey(): string;
+    vnCardKey(): string;
+    vnChoices(): Array<{id: number; name: string}>;
+    openVn(from: 'first' | 'latest' | number): void;
     readWornClothes(entityId: string): Promise<Array<{name: string; category: 'skin_suit' | 'flesh_ring' | 'apparel' | 'consumable'; text: string; slot: string}>>;
     getRequestLogs(): Array<{id: string; at: number; source: string; level: 'info' | 'warn' | 'error'; state: string; duration?: number; request: unknown; response?: unknown}>;
     clearRequestLogs(): void;

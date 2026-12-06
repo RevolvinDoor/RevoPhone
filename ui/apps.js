@@ -3,6 +3,7 @@
 //   colors: [tile top, tile bottom / glyph shade, glyph accent]
 export const APPS = {
   'character-status': {name: '角色状态', eyebrow: 'Character Status', colors: ['#b9ece2', '#438b85', '#ffe1ac']},
+  vn: {name:'视觉小说', eyebrow:'Story Playback', colors:['#e2d4fa','#67508b','#efe0b0']},
   xeno: {name: '异构终端', eyebrow: 'Xeno Terminal', colors: ['#ffb2e6', '#8b3dff', '#7ef9ff']},
   wardrobe: {name: '衣柜', eyebrow: 'Living Wardrobe', colors: ['#ffd1e8', '#e04f8b', '#fff29c']},
   mall: {name: '购物商城', eyebrow: 'Xeno Boutique', colors: ['#ffe2a8', '#f07b3f', '#a8f5d2']},
@@ -30,7 +31,7 @@ export const SLOT = null;
 export const HOME = {
   pages: [
     ['character-status', 'xeno', 'wardrobe', 'mall', 'roles', 'engines', 'presets', 'forum'],
-    ['peek', 'library', 'gallery', 'notes', 'sounds', 'assistant', 'logs']
+    ['peek', 'library', 'gallery', 'notes', 'sounds', 'assistant', 'logs', 'vn']
   ],
   dock: ['chat', 'draw', 'listen', 'settings']
 };

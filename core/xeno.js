@@ -7,7 +7,7 @@ import {roleTypeOf, isValidRoleName, findRoute} from './routes.js';
 import {encodeBoundVoiceRef, parseBoundVoiceRef} from './xeno-voice.js';
 import {lineEffect} from './voice-fx.js';
 import {normalizeCosplayCharacter, applyLowerBodyDrawState} from './xeno-wear.js';
-import {enforceStatusLocks, normalizeStatusLocks, statusLockText, normalizeOrgans, organRecordText, applyOrganUpdates, migrateLowerBody, normalizeLowerBodyRecords, effectiveLowerBodyStatus, LEGACY_ORGAN_SYNC_RULE, ORGAN_SYNC_RULE} from './character-status.js';
+import {STATUS_OUTFIT_FIELDS, enforceStatusLocks, normalizeStatusLocks, statusLockText, normalizeOrgans, organRecordText, applyOrganUpdates, migrateLowerBody, normalizeLowerBodyRecords, effectiveLowerBodyStatus, LEGACY_ORGAN_SYNC_RULE, ORGAN_SYNC_RULE} from './character-status.js';
 import {normalizeWearMount, syncWearMount, wearLayers, resolveWear, itemOccupant, wearDrawingTags, wearDrawingAppearance, itemVoiceRef, extensionEnabled, extensionMode, normalizeCharacterDrawPrompt, normalizeOrganDrawPrompt, splitItemDrawPrompts, parseItemTextBlock} from './xeno-wear.js';
 export {wearLayers, resolveWear, itemOccupant, itemVoiceRef, normalizeCharacterDrawPrompt, normalizeOrganDrawPrompt, splitItemDrawPrompts, parseItemTextBlock};
 export {XENO_PROMPT_DEFAULTS, DEFAULT_XENO_ENTRIES, defaultXenoPreset};
@@ -237,6 +237,17 @@ export function normalizeEntity(raw = {}, isProtagonist = false) {
   });
 }
 
+export function normalizeWardrobeTags(value) {
+  const labels = Array.isArray(value) ? value : String(value || '').split(/[,，、]/);
+  return [...new Set(labels.map(label=>clip(label,24)).filter(Boolean))].slice(0,12);
+}
+
+export function normalizeWardrobeSet(row) {
+  const id = clip(row?.id,120), name = clip(row?.name,60);
+  const pieces = Object.fromEntries(STATUS_OUTFIT_FIELDS.map(slot=>[slot,clip(row?.pieces?.[slot],120)]).filter(([,id])=>id));
+  return id && name && Object.keys(pieces).length ? {id,name,pieces} : null;
+}
+
 export function normalizeCatalogItem(raw = {}) {
   const category = ['skin_suit', 'flesh_ring', 'apparel', 'consumable'].includes(raw?.category) ? raw.category : 'apparel';
   const defaultSlot = category === 'skin_suit' ? 'skin_suit' : category === 'flesh_ring' ? 'flesh_ring' : category === 'consumable' ? 'consumable' : 'outerwear';
@@ -265,6 +276,7 @@ export function normalizeCatalogItem(raw = {}) {
     name: clip(raw?.name, 160) || '未命名单品',
     shortName: clip(raw?.shortName || raw?.name, 80) || '未命名',
     category,
+    wardrobeTags:normalizeWardrobeTags(raw?.wardrobeTags),
     fanwork,
     cosplayCharacter,
     slot,
@@ -313,6 +325,8 @@ export function defaultXeno() {
     presets: [defaultXenoPreset()],
     selectedTarget: '',
     wardrobeTarget: '__protagonist__',
+    wardrobeSets: [],
+    vnSprites: [],
     bodyModTarget: '__protagonist__',
     cogModTarget: '',
     cardKey: '',
@@ -480,6 +494,12 @@ export function normalizeXeno(raw) {
     activePreset,
     presets: rawPresets,
     selectedTarget,
+    wardrobeSets: [...new Map((Array.isArray(raw.wardrobeSets) ? raw.wardrobeSets : [])
+      .map(normalizeWardrobeSet).filter(Boolean).map(row=>[row.id,row])).values()].slice(0,100),
+    vnSprites: (Array.isArray(raw.vnSprites) ? raw.vnSprites : []).flatMap(row => {
+      const card = clip(row?.card,300), name = clip(row?.name,80), photo = clip(row?.photo,512);
+      return name && photo ? [{card,name,photo}] : [];
+    }).slice(0,150),
     wardrobeTarget: raw.wardrobeTarget === '__protagonist__' || targets.some(t => t.name === raw.wardrobeTarget) ? raw.wardrobeTarget : '__protagonist__',
     bodyModTarget,
     cogModTarget,
