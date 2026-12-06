@@ -15,7 +15,7 @@
  * getPhoto/getReference/getFavorite return null for missing IDs; deletes return
  * whether an owned row existed. Every write resolves only after transaction commit.
  */
-import {connectionLost, lostError} from './idb.js';
+import {connectionLost, lostError, openSharedDb} from './idb.js';
 import {normalizeWidgets} from './widgets.js';
 export const LIBRARY_LIMITS = Object.freeze({total:256*1024*1024,photo:12*1024*1024,reference:20*1024*1024,vibe:40*1024*1024});
 export const PHONE_APPS = Object.freeze(['xeno','wardrobe','mall','roles','engines','presets','library','gallery','notes','listen','settings','draw','chat','forum','peek','sounds','assistant']);
@@ -24,6 +24,7 @@ export const PHONE_SKINS = Object.freeze(['sky','aero','fresh']);
 export const PHONE_GLYPHS = Object.freeze([...new Set(['default',...PHONE_APPS,'wave','book','music','camera','sliders','note','person','microphone','star','headphones'])]);
 const STORES = ['notes','photos','favorites','phone','references','vibes'];
 const sizeText=n=>n>=1024**3?`${(n/1024**3).toFixed(1).replace(/\.0$/,'')} GB`:`${Math.round(n/1024**2)} MB`;
+const MEDIA_STORES = new Set(['photos','favorites','references','vibes']);
 const IMAGE_TYPES = new Set(['image/jpeg','image/png','image/webp','image/avif','image/gif']);
 const encoder = new TextEncoder();
 const defaults = () => ({wallpaper:{kind:'builtin',key:'sky'},icons:{},iconStyle:'color',skin:'sky',lockOnOpen:false,volume:1});
@@ -79,24 +80,14 @@ export class LocalLibrary {
   if(this.#closed)throw fail('本地资料已关闭','CLOSED');
   if(this.#db)return this.#db;
   if(!this.#factory?.open)throw fail('浏览器不支持本地资料保存，请检查存储权限','STORAGE_UNAVAILABLE');
-  if(!this.#opening)this.#opening=new Promise((resolve,reject)=>{
-   let req,settled=false;
-   const rejectOnce=e=>{if(!settled){settled=true;reject(friendly(e));}};
-   // Version 2 added the vibes store, 3 the books (绘本): an upgrade only creates the stores that are missing, the others keep their rows.
-   try{req=this.#factory.open('st-tts-library-v1',3);}catch(e){rejectOnce(e);return;}
-   req.onupgradeneeded=()=>{
-    const db=req.result;
+  this.#opening ||= openSharedDb(this.#factory,'st-tts-library-v1',3,STORES,db=>{
     for(const name of STORES){if(db.objectStoreNames.contains(name))continue;const store=db.createObjectStore(name,{keyPath:['scope','id']});store.createIndex('scope','scope');}
-   };
-   req.onerror=()=>rejectOnce(req.error);
-   req.onblocked=()=>rejectOnce(fail('另一个页面占用了本地资料，请关闭旧页面后重试','STORAGE_BLOCKED'));
-   req.onsuccess=()=>{
-    if(settled||this.#closed){req.result.close();rejectOnce(fail('本地资料已关闭','CLOSED'));return;}
-    settled=true;this.#db=req.result;
-    const db=this.#db;db.onversionchange=()=>{db.close();if(this.#db===db)this.#db=null;};db.onclose=()=>{if(this.#db===db)this.#db=null;};
-    resolve(db);
-   };
-  }).finally(()=>{this.#opening=null;});
+  },'另一个页面占用了本地资料，请关闭旧页面后重试').then(db=>{
+    if(this.#closed){db.close();throw fail('本地资料已关闭','CLOSED');}
+    this.#db=db;
+    db.onversionchange=()=>{db.close();if(this.#db===db)this.#db=null;};db.onclose=()=>{if(this.#db===db)this.#db=null;};
+    return db;
+  }).catch(error=>{throw friendly(error);}).finally(()=>{this.#opening=null;});
   return this.#opening;
  }
  // A dropped connection (iPhone Safari after the page sat in the background) is reopened once; nothing was written.
@@ -118,7 +109,8 @@ export class LocalLibrary {
   const limit=await this.#room();this.#keep();
   return this.#run(db=>new Promise((resolve,reject)=>{
    let tx,result,ownError,remaining=STORES.length;const rows={},puts=[],deletes=[];
-   try{tx=db.transaction(STORES,'readwrite');}catch(e){reject(friendly(e));return;}
+   const extra = ['sizes','meta','thumbs','previews'].filter(name=>db.objectStoreNames.contains(name));
+   try{tx=db.transaction([...STORES,...extra],'readwrite');}catch(e){reject(friendly(e));return;}
    tx.oncomplete=()=>resolve(structuredClone(result));
    tx.onabort=()=>reject(ownError||friendly(tx.error));tx.onerror=()=>{};
    const apply=()=>{
@@ -128,8 +120,24 @@ export class LocalLibrary {
      result=change({rows,put,remove});
      const total=STORES.reduce((sum,name)=>sum+[...rows[name].values()].reduce((n,row)=>n+bytes(row),0),0);
      if(total>limit)throw fail(`本地资料已达到 ${sizeText(limit)} 上限（这个浏览器给小手机的空间），请删除不需要的内容后再保存`,'LIBRARY_FULL');
-     for(const [name,id] of deletes)tx.objectStore(name).delete([this.#scope,id]);
-     for(const [name,row] of puts)tx.objectStore(name).put(row);
+     const auxiliary = Object.fromEntries(extra.map(name=>[name,tx.objectStore(name)]));
+     const invalidate = (name,id) => {
+      if(name!=='photos')return;
+      auxiliary.thumbs?.delete([this.#scope,id]);
+      auxiliary.previews?.delete([this.#scope,id]);
+     };
+     for(const [name,id] of deletes){
+      tx.objectStore(name).delete([this.#scope,id]);
+      auxiliary.sizes?.delete([this.#scope,name,id]);
+      if(MEDIA_STORES.has(name))auxiliary.meta?.delete([this.#scope,name,id]);
+      invalidate(name,id);
+     }
+     for(const [name,row] of puts){
+      tx.objectStore(name).put(row);
+      auxiliary.sizes?.put({scope:this.#scope,store:name,id:row.id,bytes:row._bytes});
+      if(MEDIA_STORES.has(name))auxiliary.meta?.put({scope:this.#scope,store:name,id:row.id,data:publicRow(row,true)});
+      invalidate(name,row.id);
+     }
     }catch(e){ownError=friendly(e);tx.abort();}
    };
    for(const name of STORES){

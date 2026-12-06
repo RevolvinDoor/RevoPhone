@@ -1,5 +1,5 @@
 import {sha256Hex} from './hash.js';
-import {connectionLost} from './idb.js';
+import {connectionLost, openSharedDb} from './idb.js';
 
 // The most it keeps (the oldest go first) when not told: core/storage-budget.js gives the share of this browser.
 const MAX_BYTES = 200 * 1024 * 1024;
@@ -13,17 +13,12 @@ export class AudioCache {
  async room() { try { const n = await this.limit(); return Number.isFinite(n) && n > 0 ? n : MAX_BYTES; } catch { return MAX_BYTES; } }
  async open() {
   if (this.failed || this.closed) return null;
-  if (!this.db) this.db = new Promise((resolve, reject) => {
-   const request = this.factory.open('st-tts-audio-v1', 1);
-   let settled = false;
-   const fail = error => { if (!settled) { settled = true; reject(error); } };
-   request.onupgradeneeded = () => request.result.createObjectStore('audio', { keyPath: 'id' });
-   request.onsuccess = () => {
-    if (settled || this.closed) { request.result.close(); if (!settled) { settled = true; resolve(null); } return; }
-    settled = true; const db = request.result; db.onversionchange = () => db.close(); db.onclose = () => { this.db = null; }; resolve(db);
-   };
-   request.onerror = () => fail(request.error);
-   request.onblocked = () => fail(Error('缓存正在被另一个页面使用'));
+  if (!this.db) this.db = openSharedDb(this.factory,'st-tts-audio-v1',1,['audio'],
+   db => db.createObjectStore('audio',{keyPath:'id'}),'缓存正在被另一个页面使用').then(db => {
+   if (this.closed) { db.close(); return null; }
+   const invalidate = () => { this.db = null; };
+   db.onversionchange = () => { db.close(); invalidate(); }; db.onclose = invalidate;
+   return db;
   }).catch(() => { this.failed = true; if (!this.closed) this.notify('本机无法保存语音缓存；仍可生成和播放'); return null; });
   return this.db;
  }
@@ -32,8 +27,12 @@ export class AudioCache {
   const db = await this.open(); if (!db) return null;
   try {
    return await new Promise((resolve, reject) => {
-    const tx = db.transaction('audio', mode); let value;
-    try { value = action(tx.objectStore('audio')); } catch (error) { tx.abort(); reject(error); return; }
+    const track = mode === 'readwrite' && db.objectStoreNames.contains('meta') && db.objectStoreNames.contains('sums');
+    const tx = db.transaction(track ? ['audio','meta','sums'] : 'audio', mode); let value;
+    try {
+     const ledger = track ? {meta:tx.objectStore('meta'),sums:tx.objectStore('sums')} : null;
+     value = action(tx.objectStore('audio'),ledger);
+    } catch (error) { tx.abort(); reject(error); return; }
     tx.oncomplete = () => resolve(value && typeof value === 'object' && 'onsuccess' in value ? value.result : value);
     tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error || Error('缓存操作中止'));
    });
@@ -51,14 +50,21 @@ export class AudioCache {
   if (epoch !== this.epoch || !(blob instanceof Blob) || !blob.size) return;
   const max = await this.room(); this.keep();
   if (blob.size > max) return;
-  try { await this.transaction('readwrite', store => {
+  try { await this.transaction('readwrite', (store,ledger) => {
    if (epoch !== this.epoch) return;
    const request = store.getAll(); request.onsuccess = () => {
     if (epoch !== this.epoch) return;
     const own = request.result.filter(row => row.scope === this.scope && row.id !== this.id(key)).sort((a,b) => a.at-b.at);
     let total = own.reduce((sum,row) => sum + row.size,0) + blob.size;
-    for (const row of own) { if (total <= max) break; total -= row.size; store.delete(row.id); }
-    store.put({ id: this.id(key), key, scope:this.scope, at:Date.now(), size:blob.size, blob, metadata:structuredClone(metadata) });
+    let count = own.length+1;
+    for (const row of own) {
+     if (total <= max) break;
+     total -= row.size; count--; store.delete(row.id); ledger?.meta.delete(row.id);
+    }
+    const row = {id:this.id(key),key,scope:this.scope,at:Date.now(),size:blob.size,metadata:structuredClone(metadata)};
+    store.put({...row,blob});
+    ledger?.meta.put(row);
+    ledger?.sums.put({scope:this.scope,bytes:total,count});
    };
   }); } catch { this.notify('语音已生成，但本机缓存未能保存'); }
  }
@@ -67,10 +73,31 @@ export class AudioCache {
   return (rows || []).filter(row => row.scope===this.scope).sort((a,b) => b.at-a.at).map(row => ({key:row.key || row.id.slice(this.scope.length+1),at:row.at,bytes:row.size,metadata:structuredClone(row.metadata || {})}));
  }
  async stats() { const rows=await this.list(); return {count:rows.length,bytes:rows.reduce((sum,row)=>sum+row.bytes,0),limit:await this.room(),available:!this.failed&&!this.closed}; }
- async remove(key) { this.epoch++; if(!await this.open()) throw Error('无法访问本机语音缓存'); await this.transaction('readwrite',store=>store.delete(this.id(key))); }
+ async remove(key) {
+  this.epoch++; if(!await this.open()) throw Error('无法访问本机语音缓存');
+  await this.transaction('readwrite',(store,ledger)=>{
+   const id = this.id(key);
+   store.delete(id);
+   if (!ledger) return;
+   ledger.meta.delete(id);
+   const request = ledger.meta.index('scope').getAll(this.scope);
+   request.onsuccess = () => {
+    const rows = request.result;
+    ledger.sums.put({scope:this.scope,bytes:rows.reduce((sum,row)=>sum+row.size,0),count:rows.length});
+   };
+  });
+ }
  async clear() {
   this.epoch++; if(!await this.open()) throw Error('无法访问本机语音缓存');
-  await this.transaction('readwrite',store=>{const cursor=store.openCursor();cursor.onsuccess=()=>{const row=cursor.result;if(!row)return;if(row.value.scope===this.scope)row.delete();row.continue();};});
+  await this.transaction('readwrite',(store,ledger)=>{
+   const cursor=store.openCursor();
+   cursor.onsuccess=()=>{
+    const row=cursor.result;
+    if(!row){ledger?.sums.put({scope:this.scope,bytes:0,count:0});return;}
+    if(row.value.scope===this.scope){ledger?.meta.delete(row.value.id);row.delete();}
+    row.continue();
+   };
+  });
  }
  async close() {
   if (this.closed) return this.closing;

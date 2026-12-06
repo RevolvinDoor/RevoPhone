@@ -15,7 +15,7 @@
 // (the chat is put away; what the contact sends meanwhile waits as 好友申请 in requests); by 'them': the contact deleted
 // the user (the user's messages are refused until a 好友申请 is accepted).
 // streak (聊天火花): days in a row, up to today or yesterday, on which both the user and the other side wrote.
-import {connectionLost, lostError} from './idb.js';
+import {connectionLost, lostError, openSharedDb} from './idb.js';
 
 export const CHAT_STORE_LIMITS = Object.freeze({messages: 1000, text: 4000, members: 20, fileText: 30000});
 const KINDS = ['text', 'voice', 'photo', 'sticker', 'system', 'redpacket', 'transfer', 'location', 'pat', 'dice', 'notice', 'recall', 'call', 'gift', 'song', 'file'];
@@ -89,6 +89,25 @@ function cleanMessage(m, id, at) {
   return out;
 }
 
+// ST-iPhonie v3 uses these indexes to find images and story-linked messages.
+function putThread(store, row) {
+  if (store.indexNames?.contains('photo-refs')) {
+    const photos = new Set();
+    const lists = [row.messages, ...(Array.isArray(row.alts?.versions) ? row.alts.versions : [])];
+    for (const list of lists) for (const message of Array.isArray(list) ? list : []) {
+      const ids = message?.kind === 'web' ? [message.page?.coverId, message.page?.screenshotId]
+        : message?.kind === 'photo' ? [message.photoId, ...(Array.isArray(message.imageVersions) ? message.imageVersions : [])] : [];
+      for (const id of ids) if (typeof id === 'string' && id) photos.add(id);
+    }
+    row._photoRefs = [...photos].map(id => JSON.stringify([row.scope, id]));
+  }
+  if (store.indexNames?.contains('story-refs')) {
+    const stories = new Set(row.messages.map(message => message?.story).filter(story => typeof story === 'string' && story));
+    row._storyRefs = [...stories].map(id => JSON.stringify([row.scope, id]));
+  }
+  store.put(row);
+}
+
 export class ChatStore {
   #scope; #factory; #now; #id; #db = null; #opening = null; #closed = false;
   constructor(scope, {indexedDB = globalThis.indexedDB, now = Date.now, id = () => globalThis.crypto.randomUUID()} = {}) {
@@ -98,19 +117,18 @@ export class ChatStore {
     if (this.#closed) throw fail('聊天记录已关闭', 'CLOSED');
     if (this.#db) return this.#db;
     if (!this.#factory?.open) throw fail('浏览器不支持本地保存聊天记录，请检查存储权限', 'STORAGE_UNAVAILABLE');
-    this.#opening ||= new Promise((resolve, reject) => {
-      const req = this.#factory.open('st-iphonie-chats-v1', 1);
-      req.onupgradeneeded = () => { const store = req.result.createObjectStore('threads', {keyPath: ['scope', 'id']}); store.createIndex('scope', 'scope'); };
-      req.onerror = () => reject(fail('无法打开聊天记录，请检查浏览器的存储权限', 'STORAGE_UNAVAILABLE'));
-      req.onblocked = () => reject(fail('另一个页面占用了聊天记录，请关闭旧页面后重试', 'STORAGE_BLOCKED'));
-      req.onsuccess = () => {
-        if (this.#closed) { req.result.close(); reject(fail('聊天记录已关闭', 'CLOSED')); return; }
-        this.#db = req.result;
-        const db = this.#db;
-        db.onversionchange = () => { db.close(); if (this.#db === db) this.#db = null; };
-        db.onclose = () => { if (this.#db === db) this.#db = null; };
-        resolve(db);
-      };
+    this.#opening ||= openSharedDb(this.#factory,'st-iphonie-chats-v1',1,['threads'],db=>{
+      const store = db.createObjectStore('threads', {keyPath: ['scope', 'id']});
+      store.createIndex('scope', 'scope');
+    },'另一个页面占用了聊天记录，请关闭旧页面后重试').then(db=>{
+      if (this.#closed) { db.close(); throw fail('聊天记录已关闭', 'CLOSED'); }
+      this.#db = db;
+      db.onversionchange = () => { db.close(); if (this.#db === db) this.#db = null; };
+      db.onclose = () => { if (this.#db === db) this.#db = null; };
+      return db;
+    },error=>{
+      if (typeof error?.code === 'string') throw error;
+      throw fail('无法打开聊天记录，请检查浏览器的存储权限', 'STORAGE_UNAVAILABLE');
     }).finally(() => { this.#opening = null; });
     return this.#opening;
   }
@@ -139,7 +157,7 @@ export class ChatStore {
   }
   #public(row, full = true) {
     if (!row) return null;
-    const {scope, messages, ...rest} = row;
+    const {scope, _photoRefs, _storyRefs, messages, ...rest} = row;
     const base = {pinned: false, muted: false, ...rest};
     return full ? structuredClone({...base, messages}) : structuredClone({...base, count: messages.length, last: messages.filter(m => m.kind !== 'system').at(-1) || null, streak: this.#streak(messages)});
   }
@@ -168,7 +186,7 @@ export class ChatStore {
     if (list.length > CHAT_STORE_LIMITS.members) throw fail('群聊最多 20 人');
     if (type === 'group' && list.length < 2) throw fail('群聊至少要选两个人');
     const now = this.#now(), row = {scope: this.#scope, id: this.#id(), type: type === 'group' ? 'group' : 'dm', name: clip(name, 40).trim() || (type === 'group' ? list.join('、').slice(0, 40) : list[0]), members: type === 'group' ? list : [list[0]], unread: 0, createdAt: now, updatedAt: now, messages: [], ...(space ? {space: clip(space, 300)} : {}), ...(storyChatKey ? {storyChatKey: clip(storyChatKey, 1024)} : {}), ...(type === 'group' && windowOf ? {windowOf: clip(windowOf, 512)} : {})};
-    await this.#tx('readwrite', (store, done) => { store.put(row); done(); });
+    await this.#tx('readwrite', (store, done) => { putThread(store,row); done(); });
     return this.#public(row);
   }
   async #change(id, change) {
@@ -176,7 +194,7 @@ export class ChatStore {
       if (!row) { abort(fail('这段聊天已不存在', 'MISSING')); return; }
       try { change(row); } catch (error) { abort(error); return; }
       if (row.messages.length > CHAT_STORE_LIMITS.messages) row.messages = row.messages.slice(-CHAT_STORE_LIMITS.messages);
-      store.put(row);
+      putThread(store,row);
       done(this.#public(row));
     }));
   }
@@ -281,7 +299,7 @@ export class ChatStore {
     });
     const rows = prepare(threads);
     return this.#tx('readwrite', (store, done, abort) => {
-      const write = incoming => { for (const row of incoming) store.put(row); done(incoming.length); };
+      const write = incoming => { for (const row of incoming) putThread(store,row); done(incoming.length); };
       if (!replace) { write(rows); return; }
       const req = store.index('scope').getAll(this.#scope);
       req.onsuccess = () => {
