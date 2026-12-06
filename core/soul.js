@@ -108,12 +108,17 @@ export function parseSoulJson(raw) {
   const source = String(raw || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   try { return JSON.parse(source); } catch { throw Error('Soul 返回的资料格式不完整，本次未加入人物；可重试'); }
 }
+// Discovery needs geography and daily life, not equipment templates from the active card.
+export function soulWorldBackground(raw) {
+  return String(raw || '').replace(/<(xeno_[\w-]+|(?:skin_suit|flesh_ring|apparel)_design(?:_workbench)?)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .split(/\n|(?<=[。！？])/u).filter(line => !/皮躯|肉躯|肉环|活体皮衣|附身|夺舍|性转|异构终端|\b(?:tsf|skinsuits?|skin[ _-]suits?|flesh[ _-]rings?|body[ _-]swap(?:ping)?)\b/i.test(line)).join('\n').trim();
+}
 export function soulDiscoveryRequest({world, profile, query = '', nsfw = false, incoming = false, excluded = [], recentShots = []}) {
   return [{role: 'system', content: '为当前世界观设计原创、明确成年的陌生交友角色。只输出 JSON：{"people":[...]}。'
     + `people 必须恰好 ${incoming ? 1 : 3} 人；姓名彼此不同且不在排除名单中。`
-    + '每人字段：name(实际姓名，24字内)、nickname、age(整数，至少18)、gender(男/女/扶她)、species、region、occupation、interests(数组)、signature、intro(简短公开介绍)、purpose、preferences、appearance(固定外貌)、bodyBuild、outfit(照片中的具体穿搭)、drawPrompt(英文逗号分隔人物全身照片Tag)、greeting(一句初见招呼)。'
+    + '每人字段：name(人物平时使用的简短姓名，不能附带称号、职业、装备型号或括号说明，24字内)、nickname、age(整数，至少18)、gender(男/女/扶她)、species、region、occupation、interests(数组)、signature、intro(简短公开介绍)、purpose、preferences、appearance(固定外貌)、bodyBuild、outfit(照片中的具体穿搭)、drawPrompt(英文逗号分隔人物全身照片Tag)、greeting(一句初见招呼)。'
     + '每一位人物都必须满足 requirements 的明确条件与排除条件，包括性别、年龄、种族、职业、性格、外貌、穿搭和交友目的；不得分摊给三人或只满足其中一个关键词。'
-    + '人物多样性只用于用户未指定的部分；未填要求才随机发现。world 仅提供地区和社会背景，不得拿角色卡主角的身份外貌替换筛选条件；publicProfile 是玩家资料，不是待生成角色的要求。'
+    + '默认生成在当地生活的普通居民。特殊身体变化、换身经历或装备身份只有 requirements 明确要求时才纳入；性别、职业与写真模式本身均不表示这些经历。人物多样性只用于用户未指定的部分；未填要求才随机发现。world 仅提供地区和社会背景，不得拿角色卡主角的身份外貌替换筛选条件；publicProfile 是玩家资料，不是待生成角色的要求。'
     + '为每人设计一个与其职业、兴趣、穿搭或当地生活有具体联系的拍摄瞬间，把地点、正在做的动作、构图或光线写成 drawPrompt 中的英文短标签。同批角色在至少两项拍摄细节上有明显区别，也避开 recentShots 已经用过的组合。用户指定的拍法、外貌和穿搭始终优先，不要靠换人设来制造差异。'
     + '这里只设计简单资料，不扩写完整背景。地区与生活背景符合世界观；不生成既有角色或同人角色。'
     + SOUL_STRANGER_RULE

@@ -3243,6 +3243,7 @@ export class TTSBackend {
             shopCatalog: () => clone({ premium: PREMIUM, kinds: DECOR_KINDS, gifts: shopGifts(this.settings.chat.wallet), ledgerKinds: LEDGER_KINDS }), saveContact: contact => this.saveContact(contact), deleteContact: id => this.deleteContact(id), chatContacts: all => clone(all ? chatContacts(this.cardState()) : this.contacts()), addRoleContact: name => this.addRoleContact(name),
             listThreads: () => this.threads(), getThread: id => this.soulThread(id), chatUnread: async () => (await this.threads()).reduce((n, t) => n + (t.muted ? 0 : t.unread), 0),
             createThread: value => this.chatMutate(null, () => this.chats.create({ ...clone(value), space: this.cardKey(), storyChatKey: this.activeChatKey })),
+            soulWardrobeNames: () => this.soulSession?.chatKey === this.activeChatKey ? (this.soulSession?.candidates || []).filter(p => p.accepted).map(p => [p.name, p.nickname]) : [],
             getSoul: () => this.getSoul(), saveSoul: patch => this.saveSoul(clone(patch || {})),
             saveSoulProfile: (profile, options) => this.saveSoulProfile(clone(profile), clone(options || {})),
             soulClearHistory: () => this.soulClearHistory(), legacySoulThreads: () => this.legacySoulThreads(),

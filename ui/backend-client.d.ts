@@ -550,6 +550,7 @@ export type BackendEvent =
 /** Framework-independent facade. Methods may throw validation/lifecycle errors. */
 export interface BackendFacade {
     /** Current chat identity for rejecting stale character-status edit dialogs. */
+    soulWardrobeNames(): Array<[string, string]>;
     statusChatKey(): string;
     readWornClothes(entityId: string): Promise<Array<{name: string; category: 'skin_suit' | 'flesh_ring' | 'apparel' | 'consumable'; text: string; slot: string}>>;
     getRequestLogs(): Array<{id: string; at: number; source: string; level: 'info' | 'warn' | 'error'; state: string; duration?: number; request: unknown; response?: unknown}>;

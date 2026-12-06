@@ -2,7 +2,7 @@ import {worldInfoFor} from './host-lore.js';
 import {blobToDataUrl} from './xeno-images.js';
 import {isValidRoleName} from './core/routes.js';
 import {SOUL_LIMIT, soulFilters, soulRequirements, normalizeSoulCandidate, parseSoulJson, soulDiscoveryRequest,
-  soulExpansionRequest, expandedSoulPersona} from './core/soul.js';
+  soulWorldBackground, soulExpansionRequest, expandedSoulPersona} from './core/soul.js';
 import {stripQualityDrawTags} from './core/xeno-wear.js';
 
 export function createSoulHost({context, backend, thumbnail = blob => blobToDataUrl(globalThis.window, blob)}) {
@@ -29,10 +29,11 @@ export function createSoulHost({context, backend, thumbnail = blob => blobToData
     const ctx = context(), card = ctx?.characters?.[ctx?.characterId];
     const scenario = String(card?.scenario || card?.data?.scenario || '');
     const description = String(card?.description || card?.data?.description || '');
-    const lore = await worldInfoFor(() => ctx, {texts: [scenario, card?.name || '', query], max: 9000,
+    const lore = await worldInfoFor(() => ctx, {texts: [soulWorldBackground(scenario), card?.name || '', query], max: 9000,
       report: (...args) => backend.reportDiagnostic?.(...args)});
     backend.assertSoulScope(scope);
-    const world = [scenario, description, lore].filter(Boolean).join('\n\n').slice(0, 18000);
+    const world = [scenario, description, lore].map(soulWorldBackground).filter(Boolean).join('\n\n').slice(0, 18000);
+    if (!world && [scenario, description, lore].some(part => part.trim())) return '按筛选条件设计当地居民的日常生活';
     if (!world.trim()) throw Error('未读取到当前世界观，请先在角色卡或世界书中提供背景设定');
     return world;
   }
@@ -82,7 +83,7 @@ export function createSoulHost({context, backend, thumbnail = blob => blobToData
       const excluded = [...new Set([...state.candidates.map(c => c.name), ...backend.contacts().map(c => c.name),
         ...backend.routesHere().map(r => r.name), context()?.characters?.[context()?.characterId]?.name].filter(Boolean))];
       const prompt = soulDiscoveryRequest({world, profile: state.profile, query: requirements, nsfw: state.nsfw, incoming, excluded,
-        recentShots: state.candidates.slice(0, 4).map(person => person.drawPrompt)});
+        recentShots: state.candidates.slice(0, 4).map(person => person.drawPrompt.split(',').filter(tag => /light|view|angle|shot|perspective|composition|framing|silhouette|backlit|close.up/i.test(tag) && soulWorldBackground(tag)).join(',').trim()).filter(Boolean)});
       const output = parseSoulJson(await backend.generateText(context(), {prompt, responseLength: incoming ? 1600 : 3800, trimNames: false, signal}));
       backend.assertSoulScope(scope);
       if (!Array.isArray(output.people) || output.people.length !== count) throw Error(`发现回复应包含 ${count} 人，本次未添加，请重试`);

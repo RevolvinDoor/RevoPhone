@@ -41,7 +41,7 @@ export function soulPanel(ctx, {v, frame, render, open}) {
         <p class="soul-signature">${esc(person.signature || person.intro)}</p>
         <div class="soul-tags">${person.interests.map(tag => `<span>${esc(tag)}</span>`).join('')}</div>
         <details><summary>查看公开资料</summary><dl>
-          ${[['自我介绍', person.intro], ['交友目的', person.purpose], ['择友偏好', person.preferences],
+          ${[['姓名', person.name], ['自我介绍', person.intro], ['交友目的', person.purpose], ['择友偏好', person.preferences],
             ['公开身份', soulIdentity(person)]].filter(([, value]) => value).map(([label, value]) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}
         </dl></details>
         ${person.incoming && person.greeting ? `<blockquote><span>TA 发来招呼</span>${esc(person.greeting)}</blockquote>` : ''}

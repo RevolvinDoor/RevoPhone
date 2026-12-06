@@ -67,7 +67,7 @@ function fixture() {
     return JSON.stringify({people: Array.from({length: count}, () => ({name: `新朋友${++serial}`, nickname: `夜归人${serial}`, age: 26,
       gender: '女', species: '人类', region: '王都', occupation: '药剂师', interests: ['旅行'], signature: '收工后一起喝茶', intro: '在工会附近工作',
       purpose: '认识新朋友', preferences: '爱聊天的人', appearance: '银发绿瞳', bodyBuild: '高挑', outfit: '蓝色长裙与旅行外套',
-      drawPrompt: 'masterpiece, silver hair, green eyes, blue dress', greeting: '你好，你的旅行介绍很有趣。'}))});
+      drawPrompt: 'masterpiece, silver hair, green eyes, blue dress, side view', greeting: '你好，你的旅行介绍很有趣。'}))});
   };
   const host = createSoulHost({context: () => ctx, backend: b, thumbnail: async () => 'data:image/jpeg;base64,QQ=='});
   return {b, ctx, requests, images, host};
@@ -241,9 +241,11 @@ test('发现要求逐人优先，按原文扫描世界书，保存后在喜欢�
   const {b, host, ctx, requests} = fixture(), file = storage('a'); await open(b, 'a', file);
   const query = '王都的成年精灵女药剂师，银发，性格安静，不要旅行者';
   let scanned;
-  ctx.getWorldInfoPrompt = async scan => {scanned = scan; return {worldInfoBefore: '王都精灵药剂师协会'};};
+  ctx.getWorldInfoPrompt = async scan => {scanned = scan; return {worldInfoBefore: '王都精灵药剂师协会。每位居民都是皮躯商人。<xeno_update>PRIVATE_TEMPLATE</xeno_update>'};};
   await host.discover({query});
   assert.ok(scanned.includes(query));
+  assert.match(requests[0].prompt[1].content, /药剂师协会/);
+  assert.doesNotMatch(requests[0].prompt[1].content, /皮躯商人|PRIVATE_TEMPLATE/);
   const prompt = requests[0].prompt;
   assert.equal(JSON.parse(prompt[1].content).requirements, query);
   assert.match(prompt[0].content, /每一位.*必须.*requirements/);
@@ -309,10 +311,9 @@ test('发现失败也保留要求，重开后可用于来信；主动清空输�
 test('写真以本聊天最近的公开照片为构图参考，补画不强加固定姿势', async () => {
   const {b, host, requests, images} = fixture();
   await open(b, 'a', storage('a')); await host.discover({query:'统一在湖边'});
-  const candidates = b.getSoul().candidates;
   await host.discover({query:'统一在湖边'});
   const data = JSON.parse(requests.at(-1).prompt[1].content);
-  assert.deepEqual(data.recentShots, candidates.map(person => person.drawPrompt));
+  assert.deepEqual(data.recentShots, ['side view', 'side view', 'side view']);
   assert.match(data.requirements, /湖边/);
   assert.doesNotMatch(JSON.stringify(data.recentShots), /PRIVATE_STORY_SECRET|PRIVATE_PERSONA/);
   assert.doesNotMatch(images.at(-1).prompt, /standing|everyday scene|confident pose/);

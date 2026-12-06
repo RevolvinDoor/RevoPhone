@@ -34,9 +34,15 @@ export function wardrobeApp(ctx) {
   v.dispose = () => { unsubscribe?.(); origDispose(); };
 
   function renderOverview(xeno, entity, targetKey) {
+    const nicknames = new Map(api.soulWardrobeNames?.() || []);
     const allPeople = [
       ['__protagonist__', `👤 主角${xeno.protagonist.name ? '：' + xeno.protagonist.name : ''}${xeno.protagonist.gender ? `（${xeno.protagonist.gender}）` : ''}`],
-      ...xeno.targets.map(t => [t.name, `🎯 目标：${t.name}${t.identity || t.gender ? `（${[t.identity, t.gender].filter(Boolean).join(' · ')}）` : ''}`])
+      ...xeno.targets.map(t => {
+        const nickname = nicknames.get(t.name);
+        if (nicknames.has(t.name)) return [t.name, nickname && nickname !== t.name ? `${nickname}（${t.name}）` : t.name];
+        const details = [t.identity, t.gender].filter(Boolean).join(' · ');
+        return [t.name, `🎯 目标：${t.name}${details ? `（${details}）` : ''}`];
+      })
     ];
     const layers = resolveWear(xeno, entity).layers;
     const state = api.getState();
