@@ -1,7 +1,7 @@
 import {worldInfoFor} from './host-lore.js';
 import {blobToDataUrl} from './xeno-images.js';
 import {isValidRoleName} from './core/routes.js';
-import {SOUL_LIMIT, soulFilters, soulRequirements, normalizeSoulCandidate, parseSoulJson, soulDiscoveryRequest,
+import {SOUL_LIMIT, portraitBriefs, soulFilters, soulRequirements, normalizeSoulCandidate, parseSoulJson, soulDiscoveryRequest,
   soulWorldBackground, soulExpansionRequest, expandedSoulPersona} from './core/soul.js';
 import {stripQualityDrawTags} from './core/xeno-wear.js';
 
@@ -53,7 +53,7 @@ export function createSoulHost({context, backend, thumbnail = blob => blobToData
         if (!backend.drawReady()) throw Error('请先在「引擎／绘图」配置绘图连接，再点击补画');
         const draw = backend.cardState().draw;
         const style = draw.styles.find(s => s.id === draw.activeStyle) || draw.styles[0] || {};
-        const prompt = stripQualityDrawTags([style.artist, style.positive, person.drawPrompt, 'adult, solo, full body',
+        const prompt = stripQualityDrawTags([style.artist, style.positive, person.drawPrompt, person.nsfw ? 'adult, solo' : 'adult, solo, full body',
           person.nsfw ? 'glamour portrait'
             : 'fully clothed, casual portrait'].filter(Boolean).join(', '));
         const made = await backend.generateImage({prompt, negative: style.negative || '',
@@ -82,12 +82,13 @@ export function createSoulHost({context, backend, thumbnail = blob => blobToData
       const world = await worldBackground(scope, requirements);
       const excluded = [...new Set([...state.candidates.map(c => c.name), ...backend.contacts().map(c => c.name),
         ...backend.routesHere().map(r => r.name), context()?.characters?.[context()?.characterId]?.name].filter(Boolean))];
-      const prompt = soulDiscoveryRequest({world, profile: state.profile, query: requirements, nsfw: state.nsfw, incoming, excluded,
+      const briefs = state.nsfw ? portraitBriefs(state.candidates.filter(c => c.nsfw).length, count) : [];
+      const prompt = soulDiscoveryRequest({briefs, world, profile: state.profile, query: requirements, nsfw: state.nsfw, incoming, excluded,
         recentShots: state.candidates.slice(0, 4).map(person => person.drawPrompt.split(',').filter(tag => /light|view|angle|shot|perspective|composition|framing|silhouette|backlit|close.up/i.test(tag) && soulWorldBackground(tag)).join(',').trim()).filter(Boolean)});
       const output = parseSoulJson(await backend.generateText(context(), {prompt, responseLength: incoming ? 1600 : 3800, trimNames: false, signal}));
       backend.assertSoulScope(scope);
       if (!Array.isArray(output.people) || output.people.length !== count) throw Error(`发现回复应包含 ${count} 人，本次未添加，请重试`);
-      const candidates = output.people.map(raw => {
+      const candidates = output.people.map((raw, index) => {
         const person = normalizeSoulCandidate({...raw, id: crypto.randomUUID(), incoming, nsfw: state.nsfw, requirements, at: Date.now(),
           accepted: false, ignored: false, persona: '', threadId: '', photoId: '', imageData: '', imageState: 'waiting'});
         if (!isValidRoleName(person.name) || !Number.isInteger(person.age) || person.age < 18 || person.age > 100000
@@ -96,6 +97,10 @@ export function createSoulHost({context, backend, thumbnail = blob => blobToData
           || !person.signature || !person.intro || !person.purpose || !person.preferences
           || person.name === context()?.name1
           || incoming && !person.greeting || excluded.includes(person.name)) throw Error('发现资料缺少成年身份、公开资料、外貌、服装或包含已知角色，本次未添加');
+        // Supply a missing crop once, so a retry reuses the saved composition.
+        if (state.nsfw && !note && !/close.up|head.?shot|portrait shot|upper body|bust shot|cowboy shot|full.body|wide shot|medium shot|waist.up|three.quarter|from (?:waist|chest|shoulders)/i.test(person.drawPrompt)) {
+          person.drawPrompt = briefs[index][0] + ', ' + person.drawPrompt;
+        }
         return person;
       });
       await backend.soulAddCandidates(candidates, {incoming, scope});

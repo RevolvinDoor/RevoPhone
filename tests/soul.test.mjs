@@ -277,6 +277,7 @@ test('NSFW 使用成人写真创作者风格，日常模式不同；模式随人
   b.generateImage = async input => {images.push(input); return {photoId: 'retry-photo'};};
   await host.picture(person.id);
   assert.match(images.at(-1).prompt, /glamour portrait/);
+  assert.equal(images.at(-1).prompt, images[0].prompt);
   await host.accept(person.id);
   assert.match(requests.at(-1).prompt[0].content, /成人.*创作者/);
   assert.match(b.soulPersonaFor(person.name), /成人.*创作者/);
@@ -348,4 +349,14 @@ test('角色聊天照片保留合格的英文标签，修复混写草稿，失�
   assert.equal(images.length, 2);
   const prompt = buildChatRequest({preset:activeChatPreset(b.settings.chat), thread:await b.chats.get(thread.id), members:[{name:'遥'}], images:true});
   assert.match(JSON.stringify(prompt), /本聊天最近的照片/); assert.match(JSON.stringify(prompt), /windowsill/);
+});
+
+test('写真三人得到不同景别，补画复用已保存的构图', async () => {
+  const {b, host, images, requests} = fixture(); await open(b, 'a', storage('a'));
+  await b.saveSoul({nsfw:true});
+  await host.discover({query:''});
+  const plans = JSON.parse(requests[0].prompt[1].content).portraitBriefs;
+  assert.equal(new Set(plans.map(([crop]) => crop)).size, 3);
+  assert.equal(new Set(images.map(image => image.prompt)).size, 3);
+  images.forEach((image, index) => {assert.ok(image.prompt.includes(plans[index][0])); assert.doesNotMatch(image.prompt, /full body/);});
 });

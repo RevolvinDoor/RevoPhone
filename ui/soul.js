@@ -30,7 +30,7 @@ export function soulPanel(ctx, {v, frame, render, open}) {
     const label = person.accepted ? '继续聊天' : person.incoming ? '认识 TA' : '喜欢，打个招呼';
     return `<article class="soul-card" data-soul-person="${esc(person.id)}">
       <div class="soul-photo">
-        ${person.imageData ? `<img src="${esc(person.imageData)}" alt="${esc(person.nickname || person.name)}的全身${photo}">`
+        ${person.imageData ? `<img src="${esc(person.imageData)}" alt="${esc(person.nickname || person.name)}的${photo}">`
           : person.photoId ? `<img data-soul-photo="${esc(person.photoId)}" alt="${esc(person.nickname || person.name)}的${photo}" hidden>`
           : `<div class="soul-photo-empty">${icon('person')}<span>${working ? `正在准备${photo}…` : `${photo}尚未完成`}</span></div>`}
         <div class="soul-photo-label"><span>${esc(person.region || '同一片世界')}</span><span>${person.incoming ? '陌生人来信' : person.accepted ? '已经认识' : '初次遇见'}</span></div>
