@@ -1,3 +1,4 @@
+import {normalizeVnPortrait} from './vn-portraits.js';
 import {databaseOn, databaseView, switchCharacterDatabase, changeCharacterDatabase, queueCharacterChange, stripCurrentCharacterFacts} from './character-database.js';
 import {selectableModel} from './voice-models.js';
 import {withProxyHeaders} from './proxy-url.js';
@@ -1280,12 +1281,24 @@ export class TTSBackend {
                 case 'deleteWardrobeSet':
                     xeno.wardrobeSets = (xeno.wardrobeSets || []).filter(set=>set.id!==p.id);
                     return xeno;
+                case 'setVnBase':
                 case 'setVnSprite': {
                     if (p.cardKey !== cardKey || p.chatKey !== (this.activeChatKey || '')) throw Error('聊天或角色卡已切换');
                     const name = String(p.name || '').trim().slice(0,80);
                     if (!name) throw Error('请选择立绘角色');
-                    const others = (xeno.vnSprites || []).filter(row=>row.card!==cardKey || row.name!==name);
-                    xeno.vnSprites = p.photo ? [{card:cardKey,name,photo:p.photo},...others].slice(0,150) : others;
+                    const current = (xeno.vnSprites || []).find(row=>row.card===cardKey && row.name===name);
+                    const draft = {card:cardKey,name,...current};
+                    if (action==='setVnBase') draft.base = p.base;
+                    else if (p.variant?.id) {
+                        const variants = (draft.variants || []).filter(row=>row.id!==p.variant.id);
+                        if (p.photo && variants.length>=24) throw Error('该角色最多保存 24 个立绘变体');
+                        draft.variants = p.photo ? [{...p.variant,photo:p.photo},...variants] : variants;
+                    } else {
+                        Object.assign(draft,{photo:p.photo,seed:p.seed,engine:p.engine,model:p.model,style:p.style});
+                    }
+                    const portrait = normalizeVnPortrait(draft);
+                    const others = (xeno.vnSprites || []).filter(row=>row!==current);
+                    xeno.vnSprites = portrait ? [portrait,...others].slice(0,150) : others;
                     return xeno;
                 }
                 case 'startPossession': return xenoStartPossession(xeno, p);
@@ -1440,7 +1453,7 @@ export class TTSBackend {
                 case 'clearPendingNote': xeno.pendingActionNote = ''; return xeno;
                 default: throw Error('未知的异构终端指令：' + action);
             }
-        }, {localOnly:['saveWardrobeSet','deleteWardrobeSet','tagWardrobeItem','setVnSprite','stockItem','registerItem','importItems','saveItem','selectTarget','selectWardrobeTarget',
+        }, {localOnly:['saveWardrobeSet','deleteWardrobeSet','tagWardrobeItem','setVnBase','setVnSprite','stockItem','registerItem','importItems','saveItem','selectTarget','selectWardrobeTarget',
             'selectBodyModTarget','selectModTarget','selectCogModTarget','clearPendingNote','deleteAnchor'].includes(action)});
     }
     buyXenoItem(itemId, { equipTargetKey = '', equipMode = '' } = {}) {
@@ -2985,8 +2998,10 @@ export class TTSBackend {
         let changed = false;
         for (const [key, a] of Object.entries(avatars)) if (a.kind === 'photo' && gone.has(a.photoId)) { delete avatars[key]; changed = true; }
         if (gone.has(next.chat.profile.backgroundPhoto)) { next.chat.profile = { ...next.chat.profile, backgroundPhoto: '' }; changed = true; }
-        const sprites = (next.xeno.vnSprites || []).filter(row=>!gone.has(row.photo));
-        if (sprites.length !== (next.xeno.vnSprites || []).length) {
+        const sprites = (next.xeno.vnSprites || []).map(row=>normalizeVnPortrait({...row,
+            photo:gone.has(row.photo) ? '' : row.photo,
+            variants:row.variants.filter(variant=>!gone.has(variant.photo))})).filter(Boolean);
+        if (JSON.stringify(sprites)!==JSON.stringify(next.xeno.vnSprites || [])) {
             next.xeno.vnSprites = sprites;
             changed = true;
         }

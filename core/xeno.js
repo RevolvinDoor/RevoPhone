@@ -1,3 +1,4 @@
+import {normalizeVnPortrait} from './vn-portraits.js';
 // Core state, status-bar engine, wardrobe/mall catalog logic, and SillyTavern prompt injection for RevoPhone's
 // three new apps: 1. 异构终端 (xeno), 2. 衣柜 (wardrobe), 3. 购物商城 (mall).
 // Replaces TavernDB with zero-latency local actions, on-demand rule injection, and automatic story state sync.
@@ -496,10 +497,7 @@ export function normalizeXeno(raw) {
     selectedTarget,
     wardrobeSets: [...new Map((Array.isArray(raw.wardrobeSets) ? raw.wardrobeSets : [])
       .map(normalizeWardrobeSet).filter(Boolean).map(row=>[row.id,row])).values()].slice(0,100),
-    vnSprites: (Array.isArray(raw.vnSprites) ? raw.vnSprites : []).flatMap(row => {
-      const card = clip(row?.card,300), name = clip(row?.name,80), photo = clip(row?.photo,512);
-      return name && photo ? [{card,name,photo}] : [];
-    }).slice(0,150),
+    vnSprites: (Array.isArray(raw.vnSprites) ? raw.vnSprites : []).map(normalizeVnPortrait).filter(Boolean).slice(0,150),
     wardrobeTarget: raw.wardrobeTarget === '__protagonist__' || targets.some(t => t.name === raw.wardrobeTarget) ? raw.wardrobeTarget : '__protagonist__',
     bodyModTarget,
     cogModTarget,

@@ -1,0 +1,43 @@
+const trim = (value,limit) => typeof value==='string' ? value.trim().slice(0,limit) : '';
+const seedOf = value => Number.isSafeInteger(value) && value>=0 ? value : -1;
+const parts = values => values.map(value=>String(value || '').trim()).filter(Boolean).join(', ');
+const FRAME = 'solo, cowboy shot, simple background, solid color background';
+export const VN_DEFAULT_POSE = 'standing, facing viewer, arms at sides';
+const NEGATIVE = 'multiple views, cropped head, scenery, text, watermark';
+
+export function normalizeVnPortrait(row) {
+  const name = trim(row?.name,80), card = trim(row?.card,300);
+  if (!name) return null;
+  const photo = trim(row.photo,512), base = trim(row.base,1800);
+  const variants = [...new Map((Array.isArray(row.variants) ? row.variants : []).flatMap(variant=>{
+    const id = trim(variant?.id,100), label = trim(variant?.label,60), photo = trim(variant?.photo,512);
+    if (!id || !label || !photo) return [];
+    return [[id,{id,label,photo,action:trim(variant.action,600),clothes:trim(variant.clothes,1000),
+      triggers:trim(variant.triggers,300)}]];
+  })).values()].slice(0,24);
+  if (!photo && !base && !variants.length) return null;
+  const style = photo && row.style ? {
+    artist:trim(row.style.artist,2500),positive:trim(row.style.positive,2500),negative:trim(row.style.negative,2500)
+  } : null;
+  return {card,name,photo,base,seed:photo ? seedOf(row.seed) : -1,engine:photo ? trim(row.engine,20) : '',
+    model:photo ? trim(row.model,100) : '',style,variants};
+}
+
+export function vnPortraitRequest({base,clothes,action,style,portrait,variant,engine,model,reuseSeed=true}) {
+  return {
+    prompt:parts([style?.artist,style?.positive,base,clothes,FRAME,action || (!variant ? VN_DEFAULT_POSE : '')]),
+    negative:parts([style?.negative,NEGATIVE]),
+    seed:variant && reuseSeed && portrait?.engine===engine && (!portrait.model || portrait.model===model) ? seedOf(portrait.seed) : -1
+  };
+}
+
+export function pickVnPortrait(portrait,text) {
+  let best = '', length = 0;
+  const line = String(text || '').toLowerCase();
+  for (const variant of portrait?.variants || []) {
+    for (const word of variant.triggers.split(/[,，、\n]/).map(value=>value.trim().toLowerCase())) {
+      if (word.length>length && line.includes(word)) {best=variant.photo;length=word.length;}
+    }
+  }
+  return best || portrait?.photo || '';
+}

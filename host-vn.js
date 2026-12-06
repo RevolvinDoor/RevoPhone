@@ -1,3 +1,4 @@
+import {pickVnPortrait} from './core/vn-portraits.js';
 // Read the host's rendered message, after regex filters and markdown processing.
 const IGNORE = 'button,input,textarea,select,script,style,template,iframe,pre,[data-sttts-owned="lint"],[role="button"],[data-sttts-wave]';
 const BLOCK = new Set(['P','DIV','LI','BLOCKQUOTE','SECTION','H1','H2','H3','H4','HR']);
@@ -90,7 +91,7 @@ export function createVisualNovel({doc = document, context, backend, messageLine
     const pages = entries.slice(index).flatMap(row=>row.pages);
     const state = backend.cardState();
     const card = backend.cardKey();
-    const sprites = new Map((state.xeno.vnSprites || []).filter(row=>row.card===card).map(row=>[row.name,row.photo]));
+    const sprites = new Map((state.xeno.vnSprites || []).filter(row=>row.card===card).map(row=>[row.name,row]));
     const portraits = new Map([state.xeno.protagonist,...state.xeno.targets].filter(row=>row.name && row.portraitData)
       .map(row=>[row.name,row.portraitData]));
     const dialog = doc.createElement('dialog');
@@ -138,12 +139,16 @@ export function createVisualNovel({doc = document, context, backend, messageLine
       const sprite = find('sprite');
       sprite.hidden = true; sprite.removeAttribute('src');
       if (!page.speaker) return;
-      const id = sprites.get(page.speaker);
-      let url = urls.get(id);
-      if (id && !url) {
-        const photo = await backend.library.getPhoto(id).catch(()=>null);
-        if (closeStage !== close || aim !== ticket) return;
-        if (photo?.blob) { url = URL.createObjectURL(photo.blob); urls.set(id,url); }
+      const portrait = sprites.get(page.speaker);
+      let url;
+      for (const id of new Set([pickVnPortrait(portrait,page.text),portrait?.photo].filter(Boolean))) {
+        url = urls.get(id);
+        if (!url) {
+          const photo = await backend.library.getPhoto(id).catch(()=>null);
+          if (closeStage !== close || aim !== ticket) return;
+          if (photo?.blob) { url = URL.createObjectURL(photo.blob); urls.set(id,url); }
+        }
+        if (url) break;
       }
       url ||= portraits.get(page.speaker);
       const face = context()?.characters?.find(row=>row.name===page.speaker)?.avatar;
