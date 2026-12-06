@@ -35,6 +35,8 @@ test('三表迁移、换装读回、正文、断连和按聊天切回',async t=>
     db.exec("update rp_bodies set outerwear='红色风衣'");
     assert.equal(b.cardState().xeno.protagonist.outfit.outerwear,'红色风衣');
     assert.match(TTSBackend.prototype.characterStoryEntries.call(b,b.cardState().xeno)[0].text,/外搭：红色风衣/);
+    globalThis.AutoCardUpdaterAPI = {executeSqlBatch:api.executeSqlBatch};
+    await assert.rejects(b.xenoAct('unequipSlot',{slot:'outerwear'}),/SQLite 查询尚未就绪/);
     delete globalThis.AutoCardUpdaterAPI;
     await assert.rejects(b.xenoAct('unequipSlot',{slot:'outerwear'}),/未连接/);
     assert.equal(b.cardState().xeno.protagonist.outfit.outerwear,'红色风衣');
@@ -103,6 +105,28 @@ test('本地库存独立、当前事实剥离、重复切换与跨窗口冲突',
   };
   await assert.rejects(b.xenoAct('editCharacterStatus',{field:'appearance',value:'覆盖'}));
   assert.equal(db.prepare('select appearance from rp_bodies').get().appearance,'外部改动');
+  assert.equal(db.prepare('select visibleAppearance from rp_links').get().visibleAppearance,'金发');
+});
+
+test('聊天检查点已包含这次更新时，重复回放 SQL 不会破坏三表',async t=>{
+  const {b,db,api}=fixture(t);
+  const batch = api.executeSqlBatch;
+  const journal = [];
+  api.executeSqlBatch = async sql => {
+    const result = await batch(sql);
+    journal.push(sql);
+    return result;
+  };
+  await switchCharacterDatabase(b,true);
+  await batch(journal.at(-1));
+  await b.xenoAct('editCharacterStatus',{field:'appearance',value:'金发'});
+  await batch(journal.at(-1));
+  await b.xenoAct('addTarget',{name:'方晴',appearance:'黑发'});
+  await b.xenoAct('deleteTarget',{name:'方晴'});
+  const latest = journal.at(-1);
+  await batch(latest);
+  assert.equal(db.prepare('SELECT appearance FROM rp_bodies').get().appearance,'金发');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM rp_people').get().n,1);
 });
 
 test('融合与解除保留双方基础外观',async t=>{

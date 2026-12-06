@@ -36,24 +36,29 @@ function fingerprint(rows) {
 }
 function api() {
   const plugin = globalThis.AutoCardUpdaterAPI;
-  if (!plugin?.executeSqlQuery) throw Error('数据库未连接，请启用龙血玄黄数据库');
+  if (!plugin) throw Error('数据库未连接，请启用龙血玄黄数据库');
+  if (typeof plugin.executeSqlQuery !== 'function') {
+    throw Error('龙血玄黄的 SQLite 查询尚未就绪，请确认存储模式为 SQLite。若当前聊天反复加载失败，请打开「数据管理 → 诊断 V2 数据恢复」。');
+  }
   return plugin;
 }
-function read(scope) {
+function readRows(scope) {
   const legacyColumns = [['person_id','name','identity'], ['body_id',...bodyFields.slice(0,6)], ['person_id','body_id','state']];
-  const rows = tables.map((table,i) => {
+  return tables.map((table,i) => {
     const query = fields => {
       const projection = fields.map((k,n)=>k+' AS rp_value_'+n).join(',');
-      const result = api().executeSqlQuery('SELECT '+projection+' FROM '+table+' WHERE scope = ?', [scope], {limit:1000});
+      const result = api().executeSqlQuery('SELECT row_id AS rp_row_id,'+projection+' FROM '+table+' WHERE scope = ?', [scope], {limit:1000});
       if (!Array.isArray(result?.rows) || result.errors?.length) return null;
       if (result.rows.length >= 1000) throw Error('角色三表超出单次读取上限');
-      return result.rows.map(r=>({scope,...Object.fromEntries(fields.map((k,n)=>[k,r['rp_value_'+n]]))}));
+      return result.rows.map(r=>({row_id:r.rp_row_id,...Object.fromEntries(fields.map((k,n)=>[k,r['rp_value_'+n]]))}));
     };
     // A 1.4.17 chat can still be read and switched back before template upgrade.
     const group = query(columns[i]) || query(legacyColumns[i]);
     if (!group) throw Error('角色三表读取失败，请检查模板与聊天');
     return group;
   });
+}
+function validateRows(rows) {
   if (rows[2].some(link=>!rows[0].some(p=>p.person_id===link.person_id))) throw Error('肉体关系表包含未登记角色');
   for (const p of rows[0]) {
     if (p.home_body && !rows[1].some(body=>body.body_id===p.home_body)) throw Error('角色本体缺失，请检查肉体表');
@@ -62,6 +67,7 @@ function read(scope) {
   }
   return rows;
 }
+const read = scope => validateRows(readRows(scope));
 function project(x, rows) {
   const known = new Set(rows[0].map(p=>p.person_id));
   const names = new Set(rows[0].map(p=>p.name));
@@ -169,43 +175,67 @@ function literal(value) {
   return "CAST(X'" + hex + "' AS TEXT)";
 }
 const matches = (a,b) => Object.keys(b).every(k => String(a?.[k] ?? '') === String(b[k] ?? ''));
-function statements(scope, old, next) {
-  const sql = [];
-  function previousValues(row,i) {
-    return ['scope',...columns[i]].filter(k=>k in row).map(k=>k+'='+literal(row[k])).join(' AND ');
-  }
-  // A failed optimistic update makes the following insert violate NOT NULL.
-  // The plugin executes both in the same SQLite transaction.
-  const requireChange = table => 'INSERT INTO '+table+' (scope) SELECT '+literal(scope)+' WHERE changes() <> 1';
-  for (const [i,table] of tables.entries()) {
+const businessData = (i,row) => Object.fromEntries(Object.entries(row).filter(([key])=>columns[i].includes(key)));
+function rowChanges(old,next) {
+  const changes = [];
+  for (const i of tables.keys()) {
     const id = ids[i];
-    for (const row of next[i]) {
-      const previous = old[i].find(r=>r[id]===row[id]);
-      const data = Object.fromEntries(Object.entries(row).filter(([k])=>columns[i].includes(k)));
-      if (previous && matches(previous,data)) continue;
-      if (!previous) {
-        const insert = {scope,...data};
-        sql.push('INSERT INTO '+table+' ('+Object.keys(insert).join(',')+') VALUES ('+Object.values(insert).map(literal).join(',')+')');
-      } else {
-        const keys = Object.keys(data).filter(k=>k!==id && previous[k]!==data[k]);
-        sql.push('UPDATE '+table+' SET '+keys.map(k=>k+'='+literal(data[k])).join(',')+' WHERE '+previousValues(previous,i),requireChange(table));
-      }
+    const oldById = new Map(old[i].map(row=>[row[id],row]));
+    for (const after of next[i]) {
+      const before = oldById.get(after[id]);
+      oldById.delete(after[id]);
+      if (!before || !matches(before,businessData(i,after))) changes.push({i,before,after});
     }
-    for (const row of old[i]) if (!next[i].some(r=>r[id]===row[id])) sql.push('DELETE FROM '+table+' WHERE '+previousValues(row,i),requireChange(table));
+    for (const before of oldById.values()) changes.push({i,before,after:null});
   }
-  return sql;
+  return changes;
 }
-async function flush(scope,old,next,check) {
-  const sql = statements(scope,old,next);
-  if (!sql.length) return old;
-  if (!api().executeSqlBatch) throw Error('当前数据库缺少批量写入接口，请更新龙血玄黄数据库');
+function mutationSql(scope,{i,before,after}) {
+  const table = tables[i];
+  const id = ids[i];
+  const equals = ([key,value]) => key+'='+literal(value);
+  if (!before) {
+    const data = {scope,...businessData(i,after)};
+    if (after.row_id != null) data.row_id = after.row_id;
+    return 'INSERT INTO '+table+' ('+Object.keys(data).join(',')+') VALUES ('+Object.values(data).map(literal).join(',')
+      +') ON CONFLICT(scope,'+id+') DO NOTHING';
+  }
+  const where = Object.entries({scope,...businessData(i,before)}).map(equals).join(' AND ');
+  if (!after) return 'DELETE FROM '+table+' WHERE '+where;
+  const updated = Object.entries(businessData(i,after)).filter(([key,value])=>key!==id && !matches(before,{[key]:value}));
+  return 'UPDATE '+table+' SET '+updated.map(equals).join(',')+' WHERE '+where;
+}
+function changeMatches(rows,{i,before,after}) {
+  const id = ids[i];
+  const row = rows[i].find(candidate=>candidate[id]===(after || before)[id]);
+  return after ? !!row && matches(row,businessData(i,after)) : !row;
+}
+async function writeBatch(scope,changes,check) {
+  const plugin = api();
+  if (typeof plugin.executeSqlBatch !== 'function') throw Error('当前数据库缺少批量写入接口，请更新龙血玄黄数据库');
   check();
-  const result = await api().executeSqlBatch(sql.join(';\n'));
+  const result = await plugin.executeSqlBatch(changes.map(change=>mutationSql(scope,change)).join(';\n'));
   if (!result?.success || result.saved === false || result.errors?.length) throw Error(result?.errors?.join('；') || '角色三表保存失败，请检查模板版本');
   check();
-  const fresh = read(scope);
-  if (statements(scope,fresh,next).length) throw Error('角色三表读回不一致，请重新读取');
-  return fresh;
+}
+async function flush(scope,old,next,check) {
+  const changes = rowChanges(old,next);
+  if (!changes.length) return old;
+  // The plugin persists these statements and replays them against checkpoints.
+  // A write can already be reflected in a checkpoint, so a no-op is valid SQL.
+  await writeBatch(scope,changes,check);
+  const fresh = readRows(scope);
+  if (!rowChanges(fresh,next).length) return validateRows(fresh);
+  // If only some rows passed their optimistic predicates, undo only rows still
+  // matching this batch's result. Leave conflicting external edits in place.
+  const undo = changes.filter(change=>changeMatches(fresh,change))
+    .reverse().map(({i,before,after})=>({i,before:after,after:before}));
+  if (undo.length) {
+    await writeBatch(scope,undo,check);
+    const restored = readRows(scope);
+    if (!undo.every(change=>changeMatches(restored,change))) throw Error('角色三表有保存冲突，部分记录需核对');
+  }
+  throw Error('角色三表在保存期间已有变动，请重新读取后再试');
 }
 export function queueCharacterChange(b,fn) {
   const scope = b.activeChatKey, epoch = b.xenoChatEpoch;
