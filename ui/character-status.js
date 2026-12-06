@@ -46,7 +46,7 @@ export function characterStatusApp(ctx) {
       </section>
       <nav class="status-toolbar" aria-label="状态操作"><button type="button" class="status-sync" data-action="sync" aria-busy="${syncing}" ${syncing ? 'disabled' : ''}>${icon('refresh')}<span>${syncing ? '同步中…' : '从剧情同步'}</span></button><button type="button" data-action="wardrobe">${icon('layers')}<span>衣柜</span></button><button type="button" data-action="xeno">${icon('sliders')}<span>终端</span></button></nav>
       <section aria-label="当前外观"><div class="status-section-heading"><h2>当前外观</h2><span>APPEARANCE</span></div><div class="status-group">${row('appearance')}${row('bodyBuild')}${row('lowerBodyAppearance')}</div></section>
-      <section aria-label="衣物穿戴"><div class="status-section-heading"><h2>衣物穿戴</h2><button type="button" class="status-edit" data-action="read-clothes" ${reading ? 'disabled' : ''}>${reading ? '正在读取…' : '读取当前衣服'}</button></div><div class="status-group">${STATUS_OUTFIT_FIELDS.map(row).join('')}</div></section>
+      <section aria-label="衣物穿戴"><div class="status-section-heading"><h2>衣物穿戴</h2><button type="button" class="status-edit" data-action="read-clothes" ${reading ? 'disabled' : ''}>${reading ? '正在读取…' : '读取当前装备'}</button></div><div class="status-group">${STATUS_OUTFIT_FIELDS.map(row).join('')}</div></section>
       <details class="status-sources" data-group="status-sources-${esc(entity.id)}"><summary><span class="status-source-icon" aria-hidden="true">${icon('layers')}</span><span><strong>来源与变化</strong><small>身体来源 · 穿戴层次 · 变化原因</small></span><span class="status-chevron" aria-hidden="true">${icon('down')}</span></summary>
         <dl>${[['原始身体', view.originalBody], ['当前身体', view.currentBody], ['身体来源', view.bodySource], ['头部来源', view.headSource], ['下体来源', view.organSource], ['生理特征', view.physiology], ['穿戴层次', view.layerText], ['变化原因', view.changeReason]].map(([label, text]) => `<div><dt>${esc(label)}</dt><dd>${esc(text || '未记录')}</dd></div>`).join('')}</dl>
         <p class="status-note">这里保留当前来源与原因，不是历史日志。</p></details>`);
@@ -86,21 +86,21 @@ export function characterStatusApp(ctx) {
         if (disposed || selected !== id || chat !== api.statusChatKey() || !entities(xeno).some(entity => entity.id === id)) throw Error('聊天或角色已切换，请重新读取');
         const names = [name, shortName].filter(Boolean).map(value => value.trim().toLowerCase());
         if (names.length && xeno.items.some(item => (item.owned || item.listed) && [item.name, item.shortName].some(alias => alias && names.includes(alias.trim().toLowerCase()))))
-          throw Error('衣柜或商城里已有同名衣物，请核对名称');
+          throw Error('衣柜或商城里已有同名物品，请核对名称');
       };
       reading = true; v.refresh();
       try {
         const drafts = await api.readWornClothes(id);
         validateReview();
-        if (!drafts.length) return ctx.notify('当前剧情里没有可确认的新衣物');
+        if (!drafts.length) return ctx.notify('当前剧情里没有可确认的新装备或道具');
         function review(draft) {
           validateReview();
-          openItemEditor(ctx, {destination:'mall', category:'apparel', slot:draft.slot, initialText:draft.text, validateReview,
+          openItemEditor(ctx, {destination:'mall', category:draft.category, slot:draft.slot, initialText:draft.text, validateReview,
             onSaved() {drafts.splice(drafts.indexOf(draft), 1); if (drafts.length) choose();}});
         }
         function choose() {
           if (drafts.length === 1) return review(drafts[0]);
-          const list = ctx.dialog('选择衣物进入文本进货', drafts.map((item, i) =>
+          const list = ctx.dialog('选择物品进入文本进货', drafts.map((item, i) =>
             `<button type="button" class="list-row" data-draft="${i}">${esc(item.name)}</button>`).join(''));
           list.body.addEventListener('click', event => {
             const button = event.target.closest('[data-draft]');

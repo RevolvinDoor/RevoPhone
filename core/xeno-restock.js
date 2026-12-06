@@ -1,4 +1,5 @@
 import {normalizeCatalogItem, GENDERS, xenoPromptEntryText, xenoMallPosePromptText} from './xeno.js';
+import {englishPhotoTags} from './photo-tags.js';
 import {parseItemTextBlock} from './xeno-wear.js';
 
 export function skinSuitIncludesApparel({category, text = ''} = {}) {
@@ -27,6 +28,31 @@ export function parseSkinSuitApparel(raw) {
     throw Error('配套衣物名称重复，未上架任何商品');
   }
   return items;
+}
+
+// Read-only character-panel drafts. Keep each full block for the normal text importer.
+export function readEquipmentDrafts(raw) {
+  const source = raw.replace(/^[ \t]*```(?:xml|text)?[ \t]*\r?$/gim, '').trim();
+  if (source === 'NONE') return [];
+  const design = /<(skin_suit|flesh_ring|apparel|consumable)_design\b([^>]*)>([\s\S]*?)<\/\1_design\s*>/gi;
+  const drafts = [];
+  const names = new Set();
+  let end = 0;
+  for (const match of source.matchAll(design)) {
+    const [block, kind, attrs, body] = match;
+    if (source.slice(end, match.index).trim() || /<\/?[\w-]+_design\b/i.test(body)) throw Error('装备档案有缺失或嵌套，请重新读取');
+    end = match.index + block.length;
+    const category = kind.toLowerCase(), item = parseItemTextBlock(block);
+    const name = attrs.match(/(?:^|\s)name\s*=\s*(["'])(.*?)\1/i)?.[2].trim();
+    if (!name || !body.trim() || item.category !== category || name !== item.name) throw Error('装备档案缺少名称或分类不一致，请重新读取');
+    if (category === 'apparel' && !['outerwear', 'underwear', 'privacyCover', 'accessories'].includes(item.slot)) throw Error('服饰缺少可识别的穿戴槽位，请重新读取');
+    if (!englishPhotoTags(item.drawPrompt)) throw Error('装备档案缺少英文绘图标签，请重新读取');
+    if (names.has(name.toLowerCase())) throw Error('装备档案重名，请重新读取');
+    names.add(name.toLowerCase());
+    drafts.push({category, slot:item.slot, name, shortName:item.shortName, text:block});
+  }
+  if (!drafts.length || source.slice(end).trim()) throw Error('未得到完整的装备档案，请重新读取');
+  return drafts;
 }
 
 // One recipe for actual restocking and previews. Missing built-ins are resolved

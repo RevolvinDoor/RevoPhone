@@ -709,3 +709,40 @@ test('读取衣物审查框只在确认后写入选定目录，手改字段和�
     }
   }
 });
+
+test('角色草稿按类型预选，支持审查改类，道具只在选好效果后上架', () => {
+  for (const [draft, category, destination] of [
+    ['skin_suit','skin_suit','wardrobe'], ['flesh_ring','flesh_ring','wardrobe'],
+    ['apparel','flesh_ring','mall'], ['consumable','consumable','mall']
+  ]) {
+    const b = backendFixture(), count = b.settings.xeno.items.length, handlers = {}, errors = [];
+    const xml = `<${draft}_design name="试验装备">\n[生图提示词]：blue silk\n</${draft}_design>`;
+    const fields = {name:'试验装备', smartInput:xml, rawDesign:xml, price:'7', category:draft, drawPrompt:'blue silk'};
+    const wardrobe = {};
+    const ctx = {api:{getState:() => b.settings, xenoAct:b.xenoAct.bind(b)}, notify(message, options) {if (options?.error) errors.push(message);},
+      dialog(_, html) {
+        const choices = html.match(/<select[^>]*data-item="category"[^>]*>([\s\S]*?)<\/select>/)[1];
+        for (const kind of ['skin_suit','flesh_ring','apparel','consumable']) assert.ok(choices.includes(`value="${kind}"`));
+        assert.ok(choices.includes(`value="${draft}" selected`));
+        return {close() {}, body:{addEventListener(type, handler) {handlers[type] = handler;}, querySelector(selector) {
+          if (selector === '[data-editor-save="wardrobe"]') return wardrobe;
+          return {value: fields[selector.match(/data-item="([^"]+)"/)?.[1]] || ''};
+        }}};
+      }};
+    openItemEditor(ctx, {initialText:xml, category:draft, destination:'mall', validateReview() {}});
+    fields.category = category;
+    handlers.change({target:{dataset:{item:'category'}, value:category}});
+    const save = where => handlers.click({target:{closest:selector => selector === '[data-editor-save]' ? {dataset:{editorSave:where}} : null}});
+    assert.equal(wardrobe.hidden, category === 'consumable');
+    if (category === 'consumable') {
+      save('wardrobe'); save('mall'); assert.equal(b.settings.xeno.items.length, count);
+      assert.deepEqual(errors, ['异构道具请使用「直接上架」','请选择道具效果后上架']);
+      fields.effectKind = 'physiology';
+    }
+    save(destination);
+    const item = b.settings.xeno.items.find(item => item.name === '试验装备');
+    assert.equal(item?.category, category); assert.equal(item.slot, category);
+    assert.equal(item.owned, destination === 'wardrobe'); assert.equal(item.listed, destination === 'mall');
+    if (category === 'consumable') assert.equal(item.effectKind, 'physiology');
+  }
+});

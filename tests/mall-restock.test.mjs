@@ -323,10 +323,22 @@ test('角色读取只返回可解析的独立衣物草稿，排除已收录款�
   const host = createXenoHost({backend, settings: () => state, context: () => ({name1:'玩家', chat:[{name:'旁白', mes:'旧'.repeat(4000) + '遥刚披上墨绿披肩。'}]})});
   const saved = structuredClone(xeno);
   const drafts = await host.readWornClothes(entity.id);
-  assert.deepEqual(drafts, [{name:'墨绿披肩', slot:'outerwear', text:pack('墨绿披肩')}]);
+  assert.deepEqual(drafts, [{name:'墨绿披肩', shortName:'墨绿披肩', category:'apparel', slot:'outerwear', text:pack('墨绿披肩')}]);
   const data = JSON.parse(calls[0].prompt[1].content);
   assert.equal(data.role, '遥'); assert.match(data.story.join(''), /刚披上/);
   assert.equal(data.outfit.outerwear, '墨绿披肩'); assert.match(data.phone[0].text, /胸针/);
+  const design = (category, name, fields) => `<${category}_design name="${name}">\n${fields}\n[生图提示词]：blue ribbon\n</${category}_design>`;
+  const skin = design('skin_suit', '月影皮躯', '[身体类型]：女');
+  const ring = design('flesh_ring', '碧环', '[特殊能力]：夜视');
+  const tool = design('consumable', '迷雾瓶', '[道具效果]：cognition');
+  output = [skin, pack('墨绿披肩'), ring, tool].join('\n');
+  const mixed = await host.readWornClothes(entity.id);
+  assert.deepEqual(mixed.map(draft => [draft.category, draft.slot]), [
+    ['skin_suit','skin_suit'], ['apparel','outerwear'], ['flesh_ring','flesh_ring'], ['consumable','consumable']
+  ]);
+  for (const tag of ['skin_suit_design','flesh_ring_design','consumable_design','apparel_design']) assert.ok(calls[0].prompt[0].content.includes(tag));
+  output = skin + tool.replace('</consumable_design>', '');
+  await assert.rejects(host.readWornClothes(entity.id), /完整/);
   output = 'NONE'; assert.deepEqual(await host.readWornClothes(entity.id), []);
   output = pack('损坏的草稿').replace('green cape', '绿色的披肩');
   await assert.rejects(host.readWornClothes(entity.id), /绘图标签/);

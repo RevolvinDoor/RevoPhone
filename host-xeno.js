@@ -9,8 +9,7 @@ import {activeChatPreset, cleanTagged} from './core/chat.js';
 import {cardRoutes, findRoute, roleTypeOf} from './core/routes.js';
 import {ensureTarget, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
 import {searchStoryMessages} from './host-tt.js';
-import {buildMallRestockRequest, parseSkinSuitApparel} from './core/xeno-restock.js';
-import {englishPhotoTags} from './core/photo-tags.js';
+import {buildMallRestockRequest, parseSkinSuitApparel, readEquipmentDrafts} from './core/xeno-restock.js';
 import {organRecordText, STATUS_OUTFIT_FIELDS} from './core/character-status.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
 
@@ -53,22 +52,26 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     assertCurrent();
     const phone = thread?.storyChatKey === chatKey ? thread.messages.filter(row => ['text', 'voice', 'photo'].includes(row.kind))
       .slice(-12).map(row => ({from: row.from === 'me' ? userName() : row.from, text: String(row.translation || row.text || '').slice(-500)})) : [];
-    const system = [xenoPromptEntryText(xeno, 'apparelWorkbench'),
-      '只把工作台用作字段模板。依据正文、与该角色的私聊及当前衣物栏，提取指定角色当前实际穿戴、且目录里尚未收录的衣物或饰品。最近明确穿脱优先；转述、愿望、其他角色的衣物、已经脱下或记录冲突且无法确认的衣物均略过。不得扩写或改款，不清楚的细节留空。没有可确认的新衣物时只输出 NONE。',
-      '每件独立输出 <apparel_design name="名称"> 块。块内用单独的行填写 [服饰槽位]：outerwear、underwear、privacyCover 或 accessories，[款式与定位]、[材质与色彩]、[生图提示词]（仅本件衣物的英文逗号分隔短标签）以及价格（整数，未提到填0）。']
-      .filter(Boolean).join('\n');
+    const system = [
+      ...['skinWorkbench', 'ringWorkbench', 'apparelWorkbench'].map(id => xenoPromptEntryText(xeno, id)),
+      '本次只用对应工作台的字段格式提取已有物品。以实际记录优先，忽略工作台中的设计要求、示例物品和默认身体设定。',
+      '从正文、所选角色的私聊和穿戴记录中提取该角色正在穿戴的装备，以及明确持有且尚未用完的异构道具。排除目录中已有的物品、他人的物品、已脱下或只打算获取的物品。不能把角色本体、天生特征、附身对象或道具效果当成装备。',
+      '每件按用途独立分类并输出完整 XML，使用 name 属性。可混合分类，皮躯与外套分别出块。没有可确认的新物品时只输出 NONE。',
+      '可穿入并覆盖、替换外形的活体皮躯用 skin_suit_design，可佩戴并前后延展的活体肉躯或肉环用 flesh_ring_design。普通紧身衣或普通戒指仍归服饰。根据原文填写 [外貌特征]、[身体类型]、[特殊能力]、[能力生效条件]；肉躯还可填 [肉躯静息外观]、[前方延展设定]、[后方延展设定]。角色与独立部位的绘图提示词按文本进货字段分开。',
+      '普通衣物及饰品用 apparel_design，另列 [服饰槽位]：outerwear、underwear、privacyCover 或 accessories。异构消耗道具用 consumable_design，填写 [简介]，效果明确时填 [道具效果]：cognition、body 或 physiology。随身的普通物件不猜作异构消耗品。',
+      '每块单独列出 [生图提示词]（英文逗号分隔的可见特征）和价格（没有标价时填0）。只保留能确认的设定，不自行设计。只输出独立档案，例如 <skin_suit_design name="原文名称">…</skin_suit_design>。'
+    ].filter(Boolean).join('\n');
+    const {layerText, currentBody, bodySource} = effectiveEntityView(xeno, entity);
     const outfit = Object.fromEntries(STATUS_OUTFIT_FIELDS.map(slot => [slot, entity.outfit[slot]]));
-    const data = {role: name, outfit, phone, story: lines.map(row => row.name + '：' + row.text),
+    const data = {role: name, outfit, layerText, currentBody, bodySource, phone, story: lines.map(row => row.name + '：' + row.text),
       catalog: xeno.items.filter(item => item.owned || item.listed).map(item => [item.name, item.shortName])};
     const raw = cleanTagged(await generateRestockText(ctx, [{role:'system', content:system},
       {role:'user', content:JSON.stringify(data)}], 3000), ['think', 'thinking', 'reasoning']);
     assertCurrent();
-    if (raw.trim() === 'NONE') return [];
-    const items = parseSkinSuitApparel(raw);
-    if (!items.length || items.some(item => !englishPhotoTags(item.drawPrompt))) throw Error('未读到完整服装档案及绘图标签，请重新读取');
+    const drafts = readEquipmentDrafts(raw);
     const known = new Set(settings().xeno.items.filter(item => item.owned || item.listed).flatMap(item => [item.name, item.shortName])
       .filter(Boolean).map(name => name.trim().toLowerCase()));
-    return items.filter(item => ![item.name, item.shortName].some(name => known.has(name?.trim().toLowerCase()))).map(item => ({name:item.name, text:item.rawDesign, slot:item.slot}));
+    return drafts.filter(item => ![item.name, item.shortName].some(name => known.has(name?.trim().toLowerCase())));
   }
 
   async function recentStoryText(ctx, extraNames = '') {

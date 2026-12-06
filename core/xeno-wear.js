@@ -238,14 +238,15 @@ export function parseItemTextBlock(rawText = '', defaults = {}) {
   };
 
   // 2. Detect XML design wrapper
-  const xmlMatch = unfenced.match(/<(skin_suit_design|flesh_ring_design|apparel_design)\b([^>]*)>([\s\S]*?)(?:<\/\1\s*>|$)/i);
+  const xmlMatch = unfenced.match(/<(skin_suit_design|flesh_ring_design|consumable_design|apparel_design)\b([^>]*)>([\s\S]*?)(?:<\/\1\s*>|$)/i);
   if (xmlMatch) {
     const tag = xmlMatch[1].toLowerCase();
     const attrs = xmlMatch[2] || '';
     out.rawDesign = xmlMatch[0].trim();
     if (tag === 'skin_suit_design') { out.category = 'skin_suit'; out.slot = 'skin_suit'; }
     else if (tag === 'flesh_ring_design') { out.category = 'flesh_ring'; out.slot = 'flesh_ring'; }
-    else if (tag === 'apparel_design') { out.category = 'apparel'; }
+    else if (tag === 'consumable_design') { out.category = 'consumable'; out.slot = 'consumable'; }
+    else { out.category = 'apparel'; }
     const attrName = attrs.match(/\bname\s*=\s*["']([^"']+)["']/i)?.[1]?.trim();
     if (attrName) buckets.name.push(attrName);
     const attrType = attrs.match(/\btype\s*=\s*["']([^"']+)["']/i)?.[1]?.trim() || '';
@@ -270,7 +271,7 @@ export function parseItemTextBlock(rawText = '', defaults = {}) {
   for (const rawLine of rawLines) {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
-    if (/^<\/?(?:skin_suit_design|flesh_ring_design|apparel_design|restock_item)\b[^>]*>$/i.test(trimmed)) continue;
+    if (/^<\/?(?:skin_suit_design|flesh_ring_design|consumable_design|apparel_design|restock_item)\b[^>]*>$/i.test(trimmed)) continue;
     if (/[｜|]/.test(trimmed) && (trimmed.match(/[:：]/g) || []).length >= 2) {
       const parts = trimmed.split(/[｜|]/).map(s => s.trim()).filter(Boolean);
       if (parts.every(p => /^[^:：]{1,18}[:：]/.test(p))) {
