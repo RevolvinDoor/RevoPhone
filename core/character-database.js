@@ -242,7 +242,7 @@ export function switchCharacterDatabase(b, enabled) {
     if (enabled) {
       for (const [i,t] of tables.entries()) {
         const probe = api().executeSqlQuery('SELECT '+columns[i].join(',')+' FROM '+t+' LIMIT 0',[]);
-        if (!Array.isArray(probe?.rows)) throw Error('请导入并应用 1.4.18 角色三表模板');
+        if (!Array.isArray(probe?.rows)) throw Error('请导入并应用 1.5.0 角色三表模板');
       }
       const occupied = new Set([...old[0].map(p=>p.home_body),...old[2].map(l=>l.body_id)]);
       const parked = old[1].filter(body=>!occupied.has(body.body_id));

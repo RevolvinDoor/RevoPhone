@@ -353,7 +353,7 @@ export function settingsApp(ctx) {
     switch (el.dataset.action) {
       case 'character-storage': {
         const enabled = !api.characterStorage().database;
-        const info = enabled ? '请先在当前聊天应用 1.4.18 的 RevoPhone 角色三表模板。手机将迁入角色、本体、当前穿戴和控制关系；库存与商城继续由手机管理。' : '将当前数据库的角色外观和穿戴读回本地。';
+        const info = enabled ? '请先在当前聊天应用 1.5.0 的 RevoPhone 角色三表模板。手机将迁入角色、本体、当前穿戴和控制关系；库存与商城继续由手机管理。' : '将当前数据库的角色外观和穿戴读回本地。';
         if (await ctx.confirm(enabled ? '迁移到数据库' : '切回本地', info)) await v.busy(el, async () => {await api.switchCharacterStorage(enabled); await render();});
         break;
       }
