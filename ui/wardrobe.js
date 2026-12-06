@@ -300,7 +300,7 @@ export function wardrobeApp(ctx) {
       return;
     }
     if (act === 'unequip-slot') {
-      api.xenoAct('unequipSlot', {targetKey, slot: el.dataset.slot, itemId: el.dataset.id || ''});
+      await api.xenoAct('unequipSlot', {targetKey, slot: el.dataset.slot, itemId: el.dataset.id || ''});
       ctx.notify('已按从外到内的顺序脱下');
       return;
     }
@@ -318,18 +318,18 @@ export function wardrobeApp(ctx) {
           </div>
         </div>
       `);
-      d.body.addEventListener('click', e => {
+      d.body.addEventListener('click', async e => {
         if (e.target.closest('[data-sheet-cancel]')) d.close(null);
         if (e.target.closest('[data-sheet-save]')) {
           const val = d.body.querySelector('[data-slot-val]')?.value?.trim() || '无';
-          api.xenoAct('updateMountOption', {targetKey, patch: {[slot]: val}});
+          try {await api.xenoAct('updateMountOption', {targetKey, patch: {[slot]: val}});} catch (error) {return ctx.notify(error.message,{error:true});}
           d.close(true);
         }
       });
       return;
     }
     if (act === 'equip-item') {
-      api.xenoAct('equipItem', {targetKey, itemId: el.dataset.id, mode: el.dataset.mode || '', replace: el.dataset.replace === 'true'});
+      await api.xenoAct('equipItem', {targetKey, itemId: el.dataset.id, mode: el.dataset.mode || '', replace: el.dataset.replace === 'true'});
       ctx.notify(`已为「${entity.name}」穿戴单品`);
       return;
     }

@@ -1,3 +1,4 @@
+import {databaseOn, databaseView, switchCharacterDatabase, databaseAction} from './character-database.js';
 import {selectableModel} from './voice-models.js';
 import {withProxyHeaders} from './proxy-url.js';
 import {editCharacterStatus} from './character-status.js';
@@ -442,7 +443,7 @@ export class TTSBackend {
         return { ...state, routes, chat: {...state.chat,
             contacts: state.chat.contacts.filter(c => c.storyChatKey === this.activeChatKey || !this.activeChatKey && !c.storyChatKey),
             profile: {...state.chat.profile, ...(soul.profile.nickname ? {name: soul.profile.nickname} : {}), signature: soul.profile.signature}, avatars},
-            xeno: this.hydrateXenoImages(syncXenoWithRoutes(state.xeno, routes, this.cardKey())) };
+            xeno: databaseView(this, this.hydrateXenoImages(syncXenoWithRoutes(state.xeno, routes, this.cardKey()))) };
     }
     getSnapshot() { return { state: this.getState(), revision: this.revision }; }
     save(next, expectedRevision) {
@@ -1164,6 +1165,13 @@ export class TTSBackend {
             previousReply: [...previous].reverse().find(message => !message.is_user)?.mes || ''
         };
     }
+    characterStoryEntries(xeno) {
+        if (!databaseOn(this)) return [];
+        const text = [xeno.protagonist,...xeno.targets].map(e => [e.name || '主角', e.identity, e.appearance, e.bodyBuild,
+            ...Object.entries({outerwear:'外搭',underwear:'内衣',privacyCover:'遮挡',accessories:'饰品'}).map(([k,label])=>e.outfit[k] && label+'：'+e.outfit[k])
+        ].filter(Boolean).join(' ｜ ')).join('\n');
+        return [{key:'sttts.entry.characterDatabase',text:'【当前聊天的角色现状】\n'+text,position:1,depth:1,role:0}];
+    }
     xenoGenerationState(type, chat = []) {
         const last = chat.length - 1;
         const before = ['regenerate', 'swipe'].includes(type) && !chat[last]?.is_user
@@ -1192,6 +1200,10 @@ export class TTSBackend {
         return null;
     }
     xenoAct(action, payload = {}) {
+        if (databaseOn(this)) {
+            if (['equipItem','unequipSlot','updateMountOption','editCharacterStatus'].includes(action)) return databaseAction(this,action,payload || {});
+            throw Error('此操作请先切回本地角色存储');
+        }
         const p = payload && typeof payload === 'object' ? clone(payload) : {};
         return this.saveXeno((xeno, nextState, cardKey) => {
             switch (action) {
@@ -3237,6 +3249,8 @@ export class TTSBackend {
             wallet: () => this.wallet(), buyDecoration: (kind, key) => this.buyDecoration(kind, key), saveGift: gift => this.saveGift(gift), deleteGift: id => this.deleteGift(id),
             walletTopup: (amount, note) => this.walletTopup(amount, note),
             statusChatKey: () => this.activeChatKey || '',
+            characterStorage: () => ({database:databaseOn(this), error:this.characterDbError || ''}),
+            switchCharacterStorage: enabled => switchCharacterDatabase(this,enabled),
             saveXeno: patch => this.saveXeno(patch), xenoAct: (action, payload) => this.xenoAct(action, payload), buyXenoItem: (itemId, options) => this.buyXenoItem(itemId, clone(options || {})),
             saveXenoPreset: preset => this.saveXenoPreset(preset), deleteXenoPreset: id => this.deleteXenoPreset(id), selectXenoPreset: id => this.selectXenoPreset(id), previewXenoPrompt: preset => this.previewXenoPrompt(preset),
             sendPaid: (threadId, message) => this.sendPaid(threadId, message), takeSent: (threadId, messageId, accept) => this.takeSent(threadId, messageId, accept !== false),

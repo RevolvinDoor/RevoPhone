@@ -275,6 +275,7 @@ export function settingsApp(ctx) {
       + `<div class="group">${syncRows()}
           <button class="list-row" data-action="backup"><span><strong>备份到文件</strong><small>换设备或误删时能找回</small></span>${icon('next')}</button>
           <label class="list-row file-button"><span><strong>从文件恢复</strong><small>选一个 ST-iPhonie 备份文件</small></span>${icon('next')}<input type="file" data-backup-file accept=".json,application/json" aria-label="选择备份文件"></label>
+          <button class="list-row" data-action="character-storage"><span><strong>角色数据存储（当前聊天）</strong><small>${api.characterStorage?.().database ? esc(api.characterStorage().error || '龙血玄黄数据库 · 普通角色试用') : 'RevoPhone 本地'}</small></span>${icon('next')}</button>
           <button class="list-row" data-action="storage"><span><strong>存储空间</strong><small>${used ? '用了 ' + used + ' · ' : ''}语音缓存、清理</small></span>${icon('next')}</button></div>`
       + groupTitle('帮助')
       + `<div class="group"><button class="list-row" data-action="self-check"><span><strong>自检</strong><small>出问题时看看是哪里不对，可以把报告发给帮你的人</small></span>${icon('next')}</button>
@@ -350,6 +351,12 @@ export function settingsApp(ctx) {
   });
   v.on('click', '[data-action]', async el => {
     switch (el.dataset.action) {
+      case 'character-storage': {
+        const enabled = !api.characterStorage().database;
+        const info = enabled ? '请先在新测试聊天导入 RevoPhone 三表模板。将初始化普通角色，并从数据库读取外观和穿戴。' : '将当前数据库的角色外观和穿戴读回本地。';
+        if (await ctx.confirm(enabled ? '迁移到数据库' : '切回本地', info)) await v.busy(el, async () => {await api.switchCharacterStorage(enabled); await render();});
+        break;
+      }
       case 'theme': await api.savePhone({theme: el.dataset.value}); await render(); break;
       case 'story-rewrite-settings': api.openStoryRewriteSettings(); break;
       case 'draw-mode': api.saveDraw({mode: el.dataset.value}); await render(); ctx.notify(el.dataset.value === 'separate' ? '以后回复写完再单独配图' : '以后模型写正文时顺手写出图块'); break;

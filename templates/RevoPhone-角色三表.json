@@ -1,0 +1,199 @@
+{
+  "mate": {
+    "type": "chatSheets",
+    "version": 1
+  },
+  "sheet_rp_people": {
+    "uid": "sheet_rp_people",
+    "name": "RevoPhone角色",
+    "sourceData": {
+      "note": "由 RevoPhone 管理。角色、肉体、聊天标识用于关联。",
+      "initNode": "保持空表，由手机迁入。",
+      "insertNode": "由手机写入。",
+      "updateNode": "由手机更新；正文摘要由手机生成。",
+      "deleteNode": "不要按剧情清空。",
+      "ddl": "CREATE TABLE rp_people ( -- RevoPhone角色\n  row_id INTEGER PRIMARY KEY, -- 行号\n  scope TEXT NOT NULL, -- 聊天标识\n  person_id TEXT NOT NULL, -- 角色ID\n  name TEXT NOT NULL, -- 姓名\n  identity TEXT NOT NULL, -- 身份\n  UNIQUE(scope, person_id)\n);"
+    },
+    "content": [
+      [
+        "row_id",
+        "聊天标识",
+        "角色ID",
+        "姓名",
+        "身份"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloors": -1
+    },
+    "exportConfig": {
+      "enabled": false,
+      "splitByRow": false,
+      "entryName": "RevoPhone角色",
+      "entryType": "constant",
+      "keywords": "",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "RevoPhone角色索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 0
+  },
+  "sheet_rp_bodies": {
+    "uid": "sheet_rp_bodies",
+    "name": "RevoPhone肉体外观",
+    "sourceData": {
+      "note": "由 RevoPhone 管理。角色、肉体、聊天标识用于关联。",
+      "initNode": "保持空表，由手机迁入。",
+      "insertNode": "由手机写入。",
+      "updateNode": "由手机更新；正文摘要由手机生成。",
+      "deleteNode": "不要按剧情清空。",
+      "ddl": "CREATE TABLE rp_bodies ( -- RevoPhone肉体外观\n  row_id INTEGER PRIMARY KEY, -- 行号\n  scope TEXT NOT NULL, -- 聊天标识\n  body_id TEXT NOT NULL, -- 肉体ID\n  appearance TEXT NOT NULL, -- 外观\n  bodyBuild TEXT NOT NULL, -- 体型\n  outerwear TEXT NOT NULL, -- 外搭\n  underwear TEXT NOT NULL, -- 内衣\n  privacyCover TEXT NOT NULL, -- 遮挡\n  accessories TEXT NOT NULL, -- 饰品\n  UNIQUE(scope, body_id)\n);"
+    },
+    "content": [
+      [
+        "row_id",
+        "聊天标识",
+        "肉体ID",
+        "外观",
+        "体型",
+        "外搭",
+        "内衣",
+        "遮挡",
+        "饰品"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloors": -1
+    },
+    "exportConfig": {
+      "enabled": false,
+      "splitByRow": false,
+      "entryName": "RevoPhone肉体外观",
+      "entryType": "constant",
+      "keywords": "",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "RevoPhone肉体外观索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 1
+  },
+  "sheet_rp_links": {
+    "uid": "sheet_rp_links",
+    "name": "RevoPhone角色肉体关系",
+    "sourceData": {
+      "note": "由 RevoPhone 管理。角色、肉体、聊天标识用于关联。",
+      "initNode": "保持空表，由手机迁入。",
+      "insertNode": "由手机写入。",
+      "updateNode": "由手机更新；正文摘要由手机生成。",
+      "deleteNode": "不要按剧情清空。",
+      "ddl": "CREATE TABLE rp_links ( -- RevoPhone角色肉体关系\n  row_id INTEGER PRIMARY KEY, -- 行号\n  scope TEXT NOT NULL, -- 聊天标识\n  person_id TEXT NOT NULL, -- 角色ID\n  body_id TEXT NOT NULL, -- 肉体ID\n  state TEXT NOT NULL, -- 主控状态\n  UNIQUE(scope, person_id)\n);"
+    },
+    "content": [
+      [
+        "row_id",
+        "聊天标识",
+        "角色ID",
+        "肉体ID",
+        "主控状态"
+      ]
+    ],
+    "updateConfig": {
+      "uiSentinel": -1,
+      "contextDepth": -1,
+      "updateFrequency": -1,
+      "batchSize": -1,
+      "skipFloors": -1
+    },
+    "exportConfig": {
+      "enabled": false,
+      "splitByRow": false,
+      "entryName": "RevoPhone角色肉体关系",
+      "entryType": "constant",
+      "keywords": "",
+      "preventRecursion": true,
+      "injectionTemplate": "",
+      "extraIndexEnabled": false,
+      "extraIndexEntryName": "RevoPhone角色肉体关系索引",
+      "extraIndexColumns": [],
+      "extraIndexColumnModes": {},
+      "extraIndexInjectionTemplate": "",
+      "entryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10000
+      },
+      "extraIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 10010
+      },
+      "fixedEntryPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99990
+      },
+      "fixedIndexPlacement": {
+        "position": "at_depth_as_system",
+        "depth": 2,
+        "order": 99991
+      }
+    },
+    "orderNo": 2
+  }
+}

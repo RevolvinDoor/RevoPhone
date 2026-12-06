@@ -551,6 +551,8 @@ export type BackendEvent =
 export interface BackendFacade {
     /** Current chat identity for rejecting stale character-status edit dialogs. */
     soulWardrobeNames(): Array<[string, string]>;
+    characterStorage(): {database: boolean; error: string};
+    switchCharacterStorage(enabled: boolean): Promise<void>;
     statusChatKey(): string;
     readWornClothes(entityId: string): Promise<Array<{name: string; category: 'skin_suit' | 'flesh_ring' | 'apparel' | 'consumable'; text: string; slot: string}>>;
     getRequestLogs(): Array<{id: string; at: number; source: string; level: 'info' | 'warn' | 'error'; state: string; duration?: number; request: unknown; response?: unknown}>;
