@@ -253,21 +253,21 @@ export function createAssistantTools({backend, hosts = () => ({}), settings}) {
         }
         const item = await hosts().mallRestock(input);
         const patch = {...(price !== undefined ? {price} : {}), ...(name !== undefined ? {name, shortName: name.slice(0, 80)} : {})};
-        if (Object.keys(patch).length) api.xenoAct('saveItem', {id: item.id, ...patch});
+        if (Object.keys(patch).length) await api.xenoAct('saveItem', {id: item.id, ...patch});
         return bounded({...item, ...patch});
       }
       case 'mallCreate':
       case 'wardrobeCreate': {
         if (!record(args[0])) throw Error('请提供商品或装备资料');
         const stocking = call.name === 'mallCreate', id = (stocking ? 'restock_' : 'crafted_') + crypto.randomUUID();
-        api.xenoAct(stocking ? 'stockItem' : 'registerItem', {...args[0], id});
+        await api.xenoAct(stocking ? 'stockItem' : 'registerItem', {...args[0], id});
         return bounded(settings().xeno.items.find(item => item.id === id));
       }
       case 'mallUpdate': {
         const item = settings().xeno.items.find(row => row.id === args[0]);
         if (!item) throw Error('没有这件商品');
         if (!record(args[1]) || own(args[1], 'id')) throw Error('请提供商品的局部修改，不能修改 id');
-        api.xenoAct('saveItem', {...args[1], id: item.id});
+        await api.xenoAct('saveItem', {...args[1], id: item.id});
         return bounded(settings().xeno.items.find(row => row.id === item.id));
       }
       case 'mallPicture': return bounded(await hosts().mallPicture(args[0], {allowPaid, signal}));

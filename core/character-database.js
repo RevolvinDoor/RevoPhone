@@ -1,129 +1,272 @@
-import {effectiveEntityView, getEntity, xenoEquipItem, xenoUnequipSlot, xenoUpdateMountOption} from './xeno.js';
-import {editCharacterStatus, STATUS_OUTFIT_FIELDS} from './character-status.js';
+import {sha256Hex} from './hash.js';
+import {effectiveEntityView, normalizeEntity} from './xeno.js';
+import {STATUS_OUTFIT_FIELDS} from './character-status.js';
 
-const selects = ['rp_people','rp_bodies','rp_links'];
-const attributes = ['appearance','bodyBuild', ...STATUS_OUTFIT_FIELDS];
+const tables = ['rp_people', 'rp_bodies', 'rp_links'];
+const ids = ['person_id', 'body_id', 'person_id'];
+const bodyFields = ['appearance', 'bodyBuild', ...STATUS_OUTFIT_FIELDS, 'gender', 'physiology',
+  'lowerBodyAppearance', 'lowerBodyState', 'coatPose', ...STATUS_OUTFIT_FIELDS.map(k => k + 'ItemId')];
+const outfitFields = new Set([...STATUS_OUTFIT_FIELDS, 'coatPose', ...STATUS_OUTFIT_FIELDS.map(k => k + 'ItemId')]);
+const columns = [['person_id','name','identity','home_body'], ['body_id',...bodyFields], ['person_id','body_id','state','visibleAppearance','visibleBuild','visibleWear']];
 const persons = x => [x.protagonist, ...x.targets];
+const home = e => e.databaseHomeBody || 'body-' + e.id;
 const modeKey = scope => 'RevoPhone.characterDatabase.' + scope;
 export const databaseOn = b => !!b.activeChatKey && globalThis.localStorage?.getItem(modeKey(b.activeChatKey)) === '1';
-function tableApi() {
-  const api = globalThis.AutoCardUpdaterAPI;
-  if (!api?.executeSqlQuery || !api.executeSqlMutation) throw Error('数据库未连接，请启用龙血玄黄数据库并导入三表模板');
-  return api;
+
+// The database owns the current facts. Floor history, route definitions and
+// wardrobe inventory have independent lifetimes and keep their own records.
+export function stripCurrentCharacterFacts(x,b) {
+  // Older templates store only six body fields. Keep everything else on disk
+  // until the upgraded template has actually been verified for this chat.
+  const rows = b?.characterDbCache?.scope === b?.activeChatKey ? b?.characterDbCache?.rows : null;
+  if (b && !rows) return x;
+  const managed = rows ? bodyFields.filter(k=>rows[1].every(body=>k in body)) : bodyFields;
+  const active = new Set(x.targets.map(e=>e.id));
+  const copies = [x.protagonist,...x.targets,...(x.targetPool || []).filter(e=>active.has(e.id))];
+  if (x.cardProtagonists?.[x.cardKey]) copies.push(x.cardProtagonists[x.cardKey]);
+  for (const e of copies) {
+    delete e.identity;
+    for (const k of managed) delete (outfitFields.has(k) ? e.outfit : e)[k];
+  }
+  return x;
+}
+function fingerprint(rows) {
+  return sha256Hex(JSON.stringify(rows.map((group,i)=>group.map(r=>columns[i].map(k=>r[k] ?? ''))
+    .sort((a,b)=>String(a[0]).localeCompare(String(b[0]))))));
+}
+function api() {
+  const plugin = globalThis.AutoCardUpdaterAPI;
+  if (!plugin?.executeSqlQuery) throw Error('数据库未连接，请启用龙血玄黄数据库');
+  return plugin;
 }
 function read(scope) {
-  const api = tableApi();
-  const [people,bodies,links] = selects.map(table => {
-    const result = api.executeSqlQuery('SELECT * FROM '+table+' WHERE scope = ?', [scope], {limit:200});
-    if (!Array.isArray(result?.rows)) throw Error('无法读取角色三表，请检查当前聊天模板');
-    return result.rows;
+  const legacyColumns = [['person_id','name','identity'], ['body_id',...bodyFields.slice(0,6)], ['person_id','body_id','state']];
+  const rows = tables.map((table,i) => {
+    const query = fields => {
+      const projection = fields.map((k,n)=>k+' AS rp_value_'+n).join(',');
+      const result = api().executeSqlQuery('SELECT '+projection+' FROM '+table+' WHERE scope = ?', [scope], {limit:1000});
+      if (!Array.isArray(result?.rows) || result.errors?.length) return null;
+      if (result.rows.length >= 1000) throw Error('角色三表超出单次读取上限');
+      return result.rows.map(r=>({scope,...Object.fromEntries(fields.map((k,n)=>[k,r['rp_value_'+n]]))}));
+    };
+    // A 1.4.17 chat can still be read and switched back before template upgrade.
+    const group = query(columns[i]) || query(legacyColumns[i]);
+    if (!group) throw Error('角色三表读取失败，请检查模板与聊天');
+    return group;
   });
-  return people.map(person => {
-    const relations = links.filter(row => row.person_id === person.person_id);
-    const body = bodies.find(row => row.body_id === relations[0]?.body_id);
-    if (relations.length !== 1 || relations[0].state !== '本人主控' || !body || links.filter(row => row.body_id === body.body_id).length !== 1)
-      throw Error('当前映射不是普通角色的一人一体，试用版无法载入');
-    return {person,body};
-  });
-}
-function apply(xeno, rows) {
-  for (const {person, body} of rows) {
-    const e = persons(xeno).find(p => p.id === person.person_id);
-    if (!e) continue;
-    e.identity = person.identity || '';
-    for (const key of attributes) (STATUS_OUTFIT_FIELDS.includes(key) ? e.outfit : e)[key] = body[key] || '';
+  if (rows[2].some(link=>!rows[0].some(p=>p.person_id===link.person_id))) throw Error('肉体关系表包含未登记角色');
+  for (const p of rows[0]) {
+    if (p.home_body && !rows[1].some(body=>body.body_id===p.home_body)) throw Error('角色本体缺失，请检查肉体表');
+    const link = rows[2].find(r => r.person_id === p.person_id);
+    if (!link || !rows[1].some(r => r.body_id === link.body_id)) throw Error('角色缺少肉体映射，请检查三表');
   }
-  return xeno;
+  return rows;
 }
-export function databaseView(b, xeno) {
-  if (!databaseOn(b)) return xeno;
+function project(x, rows) {
+  const known = new Set(rows[0].map(p=>p.person_id));
+  const names = new Set(rows[0].map(p=>p.name));
+  x.targets = x.targets.filter(e=>known.has(e.id) || names.has(e.name));
+  for (const p of rows[0]) {
+    let e = persons(x).find(e => e.id === p.person_id);
+    if (!e) {
+      e = x.targets.find(e => e.name === p.name);
+      if (!e) { e = normalizeEntity({id:p.person_id, name:p.name}); x.targets.push(e); }
+      e.id = p.person_id;
+    }
+    const link = rows[2].find(r => r.person_id === p.person_id);
+    const body = rows[1].find(r => r.body_id === link.body_id);
+    e.name = p.name; e.identity = p.identity;
+    e.databaseHomeBody = p.home_body || home(e);
+    e.databaseCurrentBody = link.body_id;
+    e.databaseRelation = link.state;
+    for (const k of bodyFields) if (k in body) (outfitFields.has(k) ? e.outfit : e)[k] = body[k] || '';
+  }
+  return x;
+}
+export function databaseView(b, x) {
+  if (!databaseOn(b)) return x;
   try {
     const rows = read(b.activeChatKey);
-    b.characterDbCache = {scope:b.activeChatKey, rows};
-    b.characterDbError = '';
-    return apply(xeno, rows);
+    if (!rows[0].some(p=>p.person_id===x.protagonist.id)) throw Error('数据库缺少当前聊天的主角记录');
+    b.characterDbCache = {scope:b.activeChatKey, rows}; b.characterDbError = '';
+    return project(x, rows);
   } catch (error) {
     b.characterDbError = error.message;
-    return b.characterDbCache?.scope === b.activeChatKey ? apply(xeno,b.characterDbCache.rows) : xeno;
+    return b.characterDbCache?.scope === b.activeChatKey ? project(x, b.characterDbCache.rows) : x;
   }
 }
-async function write(api, sql, params) {
-  const result = await api.executeSqlMutation(sql,params);
-  if (!result || result.saved === false || result.errors?.length || result.changes !== 1) throw Error(result?.errors?.join('；') || '数据库写入失败或记录已变化');
+function bodyOf(e, id) {
+  return {body_id:id, ...Object.fromEntries(bodyFields.map(k => [k,(outfitFields.has(k) ? e.outfit : e)[k] || '']))};
 }
-async function task(b, run) {
-  if (b.characterDbBusy) throw Error('正在保存角色数据');
-  const scope = b.activeChatKey, epoch = b.xenoChatEpoch;
-  const check = () => {if (!scope || b.closed || b.soulNavigating || b.activeChatKey !== scope || b.xenoChatEpoch !== epoch) throw Error('聊天已切换，请重新打开设置');};
-  check(); b.characterDbBusy = true;
-  try {return await run(scope,check,tableApi());} finally {b.characterDbBusy=false;}
-}
-export function switchCharacterDatabase(b, enabled) {
-  return task(b, async (scope,check,api) => {
-    const x = b.cardState().xeno;
-    if (!enabled) {
-      const rows = read(scope);
-      if (rows.length !== persons(x).length || persons(x).some(e=>!rows.some(r=>r.person.person_id === e.id))) throw Error('数据库角色不齐，未切换存储');
-      b.saveXeno(current => apply(current,rows));
-      globalThis.localStorage.removeItem(modeKey(scope));
-    } else {
-      if (x.possession.active || x.fusion.active || x.parasite.active || persons(x).some(e => e.livingMount.layers.length)) throw Error('请使用没有特殊形态的测试聊天');
-      const inserts = [];
-      // Check all existing rows before the first mutation. Retrying fills missing rows only.
-      for (const e of persons(x)) {
-        const bodyId = 'body-'+e.id;
-        const groups = [[selects[0],{person_id:e.id,name:e.name || '主角',identity:e.identity}],
-          [selects[1],{body_id:bodyId,...Object.fromEntries(attributes.map(k=>[k,(STATUS_OUTFIT_FIELDS.includes(k)?e.outfit:e)[k] || '']))}],
-          [selects[2],{person_id:e.id,body_id:bodyId,state:'本人主控'}]];
-        for (const [table,data] of groups) {
-          check();
-          const keys = Object.keys(data), id=keys[0];
-          const found = api.executeSqlQuery('SELECT * FROM '+table+' WHERE scope = ? AND '+id+' = ?', [scope,data[id]]);
-          if (!Array.isArray(found?.rows)) throw Error('请先在当前聊天导入 RevoPhone 三表模板');
-          if (found.rows.length) {
-            if (found.rows.length !== 1 || keys.some(k=>String(found.rows[0][k] ?? '') !== String(data[k] ?? ''))) throw Error('已有不同的数据库记录，未覆盖，请核对后重试');
-            continue;
-          }
-          inserts.push(['INSERT INTO '+table+' (scope,'+keys.join(',')+') VALUES ('+Array(keys.length+1).fill('?').join(',')+')',[scope,...Object.values(data)]]);
-        }
-      }
-      for (const [sql,params] of inserts) {check(); await write(api,sql,params);}
-      check(); const rows = read(scope);
-      if (rows.length !== persons(x).length || persons(x).some(e => {
-        const r = rows.find(row => row.person.person_id === e.id);
-        return !r || r.person.name !== (e.name || '主角') || attributes.some(k=>r.body[k] !== ((STATUS_OUTFIT_FIELDS.includes(k)?e.outfit:e)[k] || ''));
-      })) throw Error('数据库与当前聊天角色数量不同，未切换');
-      globalThis.localStorage.setItem(modeKey(scope),'1');
+function relation(x, e) {
+  for (const kind of ['fusion','possession']) {
+    const op = x[kind];
+    const target = op.active && x.targets.find(t => t.name === op.targetName);
+    if (target && (e === x.protagonist || target === e)) {
+      if (kind === 'fusion') return ['fusion-' + target.id, '融合 · ' + op.controller];
+      return [home(target), (target === e ? '宿主 · ' : '附身 · ') + op.mode];
     }
-    b.emit('settings',{state:b.cardState()});
+  }
+  if (x.parasite.bodyHost?.targetName === e.name) return [home(e), '寄生宿主'];
+  if (x.parasite.bodyHost && e === x.protagonist) return [home(e), '寄生于' + x.parasite.bodyHost.targetName];
+  if (x.parasite.scions.some(sc=>sc.targetName===e.name)) return [home(e),'子体寄生宿主'];
+  return [home(e), e.hostingState || '本人主控'];
+}
+function plan(x, before, rows, restore) {
+  const people = [], links = [];
+  const bodies = new Map(rows[1].map(row => [row.body_id, {...row}]));
+  const previous = new Map((before ? persons(before) : []).map(e => [e.id,e]));
+  // Initialize every home before building shared-body links. An occupant may
+  // precede the owner in the list during migration of an ongoing possession.
+  for (const e of persons(x)) {
+    const id = home(e);
+    if (!bodies.has(id)) {
+      const base = bodyOf(e,id);
+      if (e.baseSnapshot) for (const k of ['appearance','bodyBuild','gender','physiology']) base[k] = e.baseSnapshot[k];
+      bodies.set(id,base);
+    }
+  }
+  for (const e of persons(x)) {
+    const old = previous.get(e.id);
+    const [computed, state] = relation(x,e);
+    const [priorBody,priorState] = old ? relation(before,old) : [];
+    const sameRelation = priorBody === computed && priorState === state;
+    const id = (restore && e.databaseCurrentBody) || (sameRelation && old.databaseCurrentBody) || computed;
+    let description = state;
+    if (restore && e.databaseRelation) description = e.databaseRelation;
+    else if (sameRelation && old.databaseRelation) description = old.databaseRelation;
+    people.push({person_id:e.id, name:e.name || (e === x.protagonist ? '主角' : ''), identity:e.identity, home_body:home(e)});
+    links.push({person_id:e.id, body_id:id, state:description});
+    const values = bodyOf(e,id), existing = bodies.get(id);
+    if (!existing) {
+      bodies.set(id,values);
+      continue;
+    }
+    // A change of occupant leaves the physical body's clothing in place.
+    // Compare individual fields so a passive occupant cannot undo an edit.
+    const prior = old && bodyOf(old,id);
+    for (const k of bodyFields) {
+      if (restore || (old && id === old.databaseCurrentBody && values[k] !== prior[k])) existing[k] = values[k];
+    }
+  }
+  const keep = new Set([...people.map(p=>p.home_body), ...links.map(l=>l.body_id)]);
+  for (const row of rows[1]) {
+    const owner = rows[0].find(p=>'body-'+p.person_id===row.body_id);
+    if (!row.body_id.startsWith('fusion-') && (!owner || people.some(p=>p.person_id===owner.person_id))) keep.add(row.body_id);
+  }
+  const desired = [people,[...bodies.values()].filter(r=>keep.has(r.body_id)),links];
+  const visible = project(structuredClone(x),desired);
+  for (const e of persons(visible)) {
+    const link = links.find(r=>r.person_id===e.id), view = effectiveEntityView(visible,e);
+    Object.assign(link,{visibleAppearance:view.appearance, visibleBuild:view.bodyBuild, visibleWear:[view.outfitText, e.livingMount.layers.length && view.layerText].filter(Boolean).join(' ｜ ')});
+  }
+  return desired;
+}
+// Batch SQL has no parameter binding. Only fixed identifiers occur in SQL;
+// UTF-8 hex also survives the plugin's comment removal and statement splitter.
+function literal(value) {
+  const hex = Array.from(new TextEncoder().encode(String(value ?? '')), b => b.toString(16).padStart(2,'0')).join('');
+  return "CAST(X'" + hex + "' AS TEXT)";
+}
+const matches = (a,b) => Object.keys(b).every(k => String(a?.[k] ?? '') === String(b[k] ?? ''));
+function statements(scope, old, next) {
+  const sql = [];
+  function previousValues(row,i) {
+    return ['scope',...columns[i]].filter(k=>k in row).map(k=>k+'='+literal(row[k])).join(' AND ');
+  }
+  // A failed optimistic update makes the following insert violate NOT NULL.
+  // The plugin executes both in the same SQLite transaction.
+  const requireChange = table => 'INSERT INTO '+table+' (scope) SELECT '+literal(scope)+' WHERE changes() <> 1';
+  for (const [i,table] of tables.entries()) {
+    const id = ids[i];
+    for (const row of next[i]) {
+      const previous = old[i].find(r=>r[id]===row[id]);
+      const data = Object.fromEntries(Object.entries(row).filter(([k])=>columns[i].includes(k)));
+      if (previous && matches(previous,data)) continue;
+      if (!previous) {
+        const insert = {scope,...data};
+        sql.push('INSERT INTO '+table+' ('+Object.keys(insert).join(',')+') VALUES ('+Object.values(insert).map(literal).join(',')+')');
+      } else {
+        const keys = Object.keys(data).filter(k=>k!==id && previous[k]!==data[k]);
+        sql.push('UPDATE '+table+' SET '+keys.map(k=>k+'='+literal(data[k])).join(',')+' WHERE '+previousValues(previous,i),requireChange(table));
+      }
+    }
+    for (const row of old[i]) if (!next[i].some(r=>r[id]===row[id])) sql.push('DELETE FROM '+table+' WHERE '+previousValues(row,i),requireChange(table));
+  }
+  return sql;
+}
+async function flush(scope,old,next,check) {
+  const sql = statements(scope,old,next);
+  if (!sql.length) return old;
+  if (!api().executeSqlBatch) throw Error('当前数据库缺少批量写入接口，请更新龙血玄黄数据库');
+  check();
+  const result = await api().executeSqlBatch(sql.join(';\n'));
+  if (!result?.success || result.saved === false || result.errors?.length) throw Error(result?.errors?.join('；') || '角色三表保存失败，请检查模板版本');
+  check();
+  const fresh = read(scope);
+  if (statements(scope,fresh,next).length) throw Error('角色三表读回不一致，请重新读取');
+  return fresh;
+}
+export function queueCharacterChange(b,fn) {
+  const scope = b.activeChatKey, epoch = b.xenoChatEpoch;
+  const check = () => {
+    if (!scope || b.closed || b.soulNavigating || scope !== b.activeChatKey || epoch !== b.xenoChatEpoch) throw Error('聊天已切换，请重试');
+  };
+  const pending = (b.characterDbPending || Promise.resolve()).catch(()=>{}).then(()=>{check(); return fn(scope,check);});
+  b.characterDbPending = pending;
+  return pending;
+}
+export function changeCharacterDatabase(b,prepare,commit,{restore=false}={}) {
+  return queueCharacterChange(b, async(scope,check)=>{
+    if (!databaseOn(b)) throw Error('存储方式已切换，请重试');
+    const rows = read(scope);
+    if (!rows[0].some(p=>p.person_id==='__protagonist__')) throw Error('数据库缺少当前聊天的主角记录');
+    const before = project(b.cardState().xeno,rows);
+    const change = prepare(structuredClone(before));
+    const desired = plan(change.xeno,before,rows,restore);
+    const fresh = await flush(scope,rows,desired,check);
+    check();
+    try {
+      return commit(project(change.xeno,fresh),change);
+    } catch (error) {
+      check();
+      await flush(scope,fresh,rows,check);
+      throw error;
+    }
   });
 }
-export function databaseAction(b,action,p) {
-  return task(b,async(scope,check,api)=>{
-    const x = apply(b.cardState().xeno,read(scope));
-    let next;
-    if (action === 'equipItem' && x.items.find(i=>i.id===p.itemId)?.category==='apparel') next=xenoEquipItem(x,p);
-    else if (action==='unequipSlot' && STATUS_OUTFIT_FIELDS.includes(p.slot)) next=xenoUnequipSlot(x,p);
-    else if (action==='updateMountOption' && Object.keys(p.patch||{}).every(k=>STATUS_OUTFIT_FIELDS.includes(k))) next=xenoUpdateMountOption(x,p);
-    else if (action==='editCharacterStatus' && attributes.includes(p.field) && !('locked' in p)) {
-      if (p.chatKey && p.chatKey!==scope) throw Error('聊天已切换');
-      next=structuredClone(x);
-      const e=getEntity(next,p.targetKey);
-      editCharacterStatus(e,p,effectiveEntityView(next,e));
-    } else throw Error('数据库试用模式支持普通衣物及外观编辑；其他操作请切回本地');
-    const e=getEntity(next,p.targetKey || '__protagonist__'), old=getEntity(x,p.targetKey || '__protagonist__');
-    const row=read(scope).find(r=>r.person.person_id===e.id);
-    if (!row) throw Error('当前角色未迁入数据库');
-    const value=(entity,k)=>(STATUS_OUTFIT_FIELDS.includes(k)?entity.outfit:entity)[k] || '';
-    const keys=attributes.filter(k=>value(old,k)!==value(e,k));
-    if (keys.length) await write(api,'UPDATE rp_bodies SET '+keys.map(k=>k+' = ?').join(',')+' WHERE scope = ? AND body_id = ? AND '+keys.map(k=>"COALESCE("+k+",'') = ?").join(' AND '),[...keys.map(k=>value(e,k)),scope,row.body.body_id,...keys.map(k=>value(old,k))]);
-    check();
-    const fresh=read(scope);
-    if (!fresh.some(r=>r.body.body_id===row.body.body_id && keys.every(k=>r.body[k]===value(e,k)))) throw Error('数据库读回核对失败');
-    return b.saveXeno(current=>{
-      const target=getEntity(current,p.targetKey || '__protagonist__');
-      target.outfit={...e.outfit}; current.pendingActionNote=next.pendingActionNote;
-      return apply(current,fresh);
-    });
+export function switchCharacterDatabase(b, enabled) {
+  return queueCharacterChange(b, async(scope,check)=>{
+    if (enabled === databaseOn(b)) return;
+    const x = b.cardState().xeno, old = read(scope);
+    if (enabled) {
+      for (const [i,t] of tables.entries()) {
+        const probe = api().executeSqlQuery('SELECT '+columns[i].join(',')+' FROM '+t+' LIMIT 0',[]);
+        if (!Array.isArray(probe?.rows)) throw Error('请导入并应用 1.4.18 角色三表模板');
+      }
+      const occupied = new Set([...old[0].map(p=>p.home_body),...old[2].map(l=>l.body_id)]);
+      const parked = old[1].filter(body=>!occupied.has(body.body_id));
+      const desired = plan(x,null,[[],parked,[]],false);
+      const previous = globalThis.localStorage.getItem(modeKey(scope)+'.baseline');
+      const unchanged = previous && previous === await fingerprint(old);
+      if (!unchanged) for (const [i,group] of old.entries()) for (const row of group) {
+        const proposed = desired[i].find(r=>r[ids[i]]===row[ids[i]]);
+        if (!proposed || !matches(row,proposed)) throw Error('已有不同的数据库记录，未覆盖，请核对后重试');
+      }
+      const rows = await flush(scope,old,desired,check);
+      check(); b.characterDbCache = {scope,rows};
+      globalThis.localStorage.setItem(modeKey(scope),'1');
+      try { await b.persistCharacterStorage?.(); }
+      catch (error) { globalThis.localStorage.removeItem(modeKey(scope)); throw error; }
+    } else {
+      if (!old[0].some(r=>r.person_id===x.protagonist.id)) throw Error('缺少主角记录，未切换');
+      const hydrated = project(x,old);
+      const baseline = await fingerprint(old);
+      check();
+      globalThis.localStorage.setItem(modeKey(scope)+'.baseline',baseline);
+      globalThis.localStorage.removeItem(modeKey(scope));
+      try { b.saveXeno(()=>hydrated); } catch(error) {globalThis.localStorage.setItem(modeKey(scope),'1'); throw error;}
+    }
+    b.emit('settings',{state:b.cardState()});
   });
 }

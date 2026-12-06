@@ -1,5 +1,6 @@
 import {normalizeSoulSettings, normalizeSoulSession, normalizeSoulProfile, normalizeSoulCandidate,
   newSoulSession, soulPerson, soulChatPersona, SOUL_LIMIT} from './soul.js';
+import {databaseOn} from './character-database.js';
 import {normalizeRoute} from './routes.js';
 import {ensureTarget, syncXenoWithRoutes, effectiveEntityView} from './xeno.js';
 
@@ -24,10 +25,11 @@ export function installSoulBackend(Backend) {
     soulPersonaFor(name) {
       const session = this.getSoul(), person = soulPerson(session, name);
       if (!person) return '';
-      const route = this.routesHere().find(r => r.name === name), entity = this.settings.xeno.targets.find(t => t.name === name);
+      const xeno = databaseOn(this) ? this.cardState().xeno : this.settings.xeno;
+      const route = this.routesHere().find(r => r.name === name), entity = xeno.targets.find(t => t.name === name);
       const persona = soulChatPersona({...person, persona: route?.persona || person.persona}, session);
       if (!entity) return persona;
-      const view = effectiveEntityView(this.settings.xeno, entity);
+      const view = effectiveEntityView(xeno, entity);
       return persona + '\n\n【你自己当前的外观与穿着】' + JSON.stringify({appearance: view.appearance, bodyBuild: view.bodyBuild,
         gender: view.gender, outfit: Object.fromEntries(['outerwear', 'underwear', 'privacyCover', 'accessories'].map(key => [key, entity.outfit[key]]))});
     },
@@ -116,17 +118,26 @@ export function installSoulBackend(Backend) {
         this.assertSoulScope(scope);
         thread = await this.chats.append(thread.id, [{kind: 'text', from: person.name, text: person.greeting}]);
         this.assertSoulScope(scope);
-        const next = this.getState(), route = normalizeRoute({id: crypto.randomUUID(), name: person.name, roleType: 'normal',
+        const route = normalizeRoute({id: crypto.randomUUID(), name: person.name, roleType: 'normal',
           card: scope.cardKey, persona: person.persona, appearance: person.appearance, engine: 'fish', voice: ''});
-        next.routes.push(route);
-        next.xeno = syncXenoWithRoutes(next.xeno, next.routes.filter(r => r.card === scope.cardKey), scope.cardKey);
-        const entity = ensureTarget(next.xeno, person.name);
-        Object.assign(entity, {identity: person.occupation, gender: person.gender, appearance: person.appearance,
-          bodyBuild: person.bodyBuild, portraitData: person.imageData || ''});
-        entity.outfit.outerwear = person.outfit;
+        const fill = (xeno,next) => {
+          next.routes.push(route);
+          next.xeno = syncXenoWithRoutes(xeno, next.routes.filter(r => r.card === scope.cardKey), scope.cardKey);
+          const entity = ensureTarget(next.xeno, person.name);
+          Object.assign(entity, {identity: person.occupation, gender: person.gender, appearance: person.appearance,
+            bodyBuild: person.bodyBuild, portraitData: person.imageData || ''});
+          entity.outfit.outerwear = person.outfit;
+          return next.xeno;
+        };
+        if (databaseOn(this)) await this.saveXeno(fill);
+        else {
+          const next = this.getState();
+          fill(next.xeno,next);
+          this.save(next);
+        }
+        this.assertSoulScope(scope);
         person.accepted = true; person.threadId = thread.id;
         this.soulSession = state;
-        this.save(next);
       } catch (error) {
         if (thread?.id) await this.chats.remove(thread.id).catch(() => {});
         if (this.activeChatKey === scope.chatKey) this.soulSession = normalizeSoulSession({...state,

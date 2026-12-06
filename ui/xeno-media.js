@@ -180,7 +180,7 @@ export function openEntityPortraitDialog(ctx, targetKey = '__protagonist__') {
     fileInput.value = '';
     if (!file) return;
     const portraitData = await blobToDataUrl(ctx.win, file);
-    ctx.api.xenoAct('applyBodyMod', {
+    await ctx.api.xenoAct('applyBodyMod', {
       targetKey: isProt ? '__protagonist__' : entity.name,
       patch: {portraitData}
     });

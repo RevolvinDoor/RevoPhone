@@ -1,4 +1,4 @@
-import {databaseOn, databaseView, switchCharacterDatabase, databaseAction} from './character-database.js';
+import {databaseOn, databaseView, switchCharacterDatabase, changeCharacterDatabase, queueCharacterChange, stripCurrentCharacterFacts} from './character-database.js';
 import {selectableModel} from './voice-models.js';
 import {withProxyHeaders} from './proxy-url.js';
 import {editCharacterStatus} from './character-status.js';
@@ -755,11 +755,37 @@ export class TTSBackend {
         return this.wallet();
     }
     // ---------- 异构终端 / 衣柜 / 购物商城 ----------
-    saveXeno(patchOrFn) {
-        const next = this.getState();
+    saveXeno(patchOrFn, options) {
         const key = this.cardKey();
-        const cur = syncXenoWithRoutes(next.xeno, cardRoutes(next.routes, key), key);
-        const updated = typeof patchOrFn === 'function' ? patchOrFn(cur, next, key) || cur : { ...cur, ...(patchOrFn && typeof patchOrFn === 'object' ? clone(patchOrFn) : {}) };
+        const prepare = cur => {
+            const next = this.getState();
+            const routesBefore = next.routes.slice(), walletBefore = clone(next.chat.wallet);
+            const updated = typeof patchOrFn === 'function' ? patchOrFn(cur, next, key) || cur
+                : {...cur, ...clone(patchOrFn || {})};
+            return {xeno:updated, next, routesBefore, walletBefore};
+        };
+        const local = () => {
+            const change = prepare(syncXenoWithRoutes(this.settings.xeno, this.routesHere(), key));
+            return this.commitXeno(change.xeno,change.next,key);
+        };
+        if (!databaseOn(this)) return local();
+        if (options?.localOnly) return queueCharacterChange(this,local);
+        return changeCharacterDatabase(this,prepare,(updated, change)=>{
+            const fresh = this.getState();
+            if (JSON.stringify(change.walletBefore) !== JSON.stringify(change.next.chat.wallet)) {
+                // Preserve independent wallet activity while the database saves.
+                fresh.chat.wallet.balance = cents(fresh.chat.wallet.balance + change.next.chat.wallet.balance - change.walletBefore.balance);
+                if (fresh.chat.wallet.balance < 0) throw Error('余额已变化，请重新购买');
+                const oldIds = new Set(change.walletBefore.ledger.map(r=>r.id));
+                fresh.chat.wallet.ledger = [...change.next.chat.wallet.ledger.filter(r=>!oldIds.has(r.id)), ...fresh.chat.wallet.ledger].slice(0,WALLET_LIMITS.ledger);
+            }
+            const removed = change.routesBefore.filter(r=>!change.next.routes.some(v=>v.id===r.id));
+            fresh.routes = fresh.routes.filter(r=>!removed.some(v=>v.id===r.id));
+            fresh.routes.push(...change.next.routes.filter(r=>!change.routesBefore.some(v=>v.id===r.id) && !fresh.routes.some(v=>v.id===r.id)));
+            return this.commitXeno(updated,fresh,key);
+        },options);
+    }
+    commitXeno(updated,next,key) {
         // Ensure any target in `updated.targets` is also registered as a 'normal' role in `next.routes` for the current card
         for (const t of Array.isArray(updated.targets) ? updated.targets : []) {
             const tName = String(t?.name || '').trim();
@@ -800,6 +826,10 @@ export class TTSBackend {
         this.emit('xeno', { xeno: outXeno });
         return outXeno;
     }
+    async persistCharacterStorage() {
+        this.persist?.(this.getState());
+        await this.persistActiveChatXeno();
+    }
     getChatFloors(chatKey = this.activeChatKey) {
         const key = String(chatKey || 'default');
         if (!this.xenoFloors.has(key)) this.xenoFloors.set(key, {});
@@ -824,7 +854,7 @@ export class TTSBackend {
         const payload = key === this.activeChatKey ? {
             version: 2, sessionId: previous?.sessionId || crypto.randomUUID(), chatKey: key,
             ref: this.xenoChatStores?.get(key)?.ref || previous?.ref || null,
-            session: extractXenoSession(this.settings.xeno),
+            session: databaseOn(this) ? stripCurrentCharacterFacts(extractXenoSession(this.settings.xeno),this) : extractXenoSession(this.settings.xeno),
             soul: this.getSoul(),
             soulContacts: clone(this.settings.chat.contacts.filter(c => c.storyChatKey === key)),
             roles: this.routesHere().filter(route => routeCard(route) === this.cardKey()),
@@ -1035,8 +1065,8 @@ export class TTSBackend {
         if (!Number.isInteger(Number(floorId)) || Number(floorId) < 0) return;
         const floors = this.getChatFloors();
         const fid = String(Number(floorId));
-        floors[fid] ||= { before: extractXenoSession(this.settings.xeno), swipes: {} };
-        if (!floors[fid].before) floors[fid].before = extractXenoSession(this.settings.xeno);
+        floors[fid] ||= { before: extractXenoSession(databaseOn(this) ? this.cardState().xeno : this.settings.xeno), swipes: {} };
+        if (!floors[fid].before) floors[fid].before = extractXenoSession(databaseOn(this) ? this.cardState().xeno : this.settings.xeno);
     }
     prepareXenoStory(session) {
         const current = this.settings.xeno;
@@ -1062,9 +1092,15 @@ export class TTSBackend {
             const item = global.items.find(candidate => candidate.id === receipt.itemId);
             if (item?.storyCraftId === receipt.id) item.owned = true;
         }
-        return {xeno: syncXenoWithRoutes(mergeXenoSession(global, session, this.cardKey()), this.routesHere(), this.cardKey()), balance};
+        const routes = this.routesHere();
+        // A database editor may have added a person before the phone has ever
+        // saved a corresponding local voice route.
+        if (databaseOn(this)) for (const e of session?.targets || []) {
+            if (e.name && !findRoute(routes,e.name)) routes.push({name:e.name,roleType:'normal'});
+        }
+        return {xeno: syncXenoWithRoutes(mergeXenoSession(global, session, this.cardKey()), routes, this.cardKey()), balance};
     }
-    saveXenoStory(desired) {
+    saveXenoStory(desired, restore = false) {
         const previous = this.settings.xeno.wardrobePurchases || [];
         const receipts = desired.wardrobePurchases || [];
         const oldIds = new Set(previous.map(receipt => receipt.id));
@@ -1084,18 +1120,22 @@ export class TTSBackend {
             }
             wallet.ledger.length = Math.min(wallet.ledger.length, WALLET_LIMITS.ledger);
             return desired;
-        });
-        if (changes.length) this.emit('wallet', {balance: this.settings.chat.wallet.balance});
-        return result;
+        }, {restore});
+        if (!changes.length) return result;
+        const notifyWallet = value => {
+            this.emit('wallet', {balance:this.settings.chat.wallet.balance});
+            return value;
+        };
+        return result?.then ? result.then(notifyWallet) : notifyWallet(result);
     }
     /** Records and applies `<xeno_update>` for a received story floor + swipe. */
     applyXenoFloorReply(floorId, swipeId = 0, messageText = '', options = {}) {
         const fid = String(Number.isInteger(Number(floorId)) ? Number(floorId) : 0);
         const sid = String(Number.isInteger(Number(swipeId)) ? Number(swipeId) : 0);
         const floors = this.getChatFloors();
-        floors[fid] ||= { before: extractXenoSession(this.settings.xeno), swipes: {} };
+        floors[fid] ||= { before: extractXenoSession(databaseOn(this) ? this.cardState().xeno : this.settings.xeno), swipes: {} };
         if (floors[fid].activeSwipe === sid && floors[fid].texts?.[sid] === messageText) return this.cardState().xeno;
-        const baseSession = floors[fid].before || extractXenoSession(this.settings.xeno);
+        const baseSession = floors[fid].before || extractXenoSession(databaseOn(this) ? this.cardState().xeno : this.settings.xeno);
         floors[fid].operationId ||= crypto.randomUUID();
         const prepared = this.prepareXenoStory(baseSession);
         const baseXeno = prepared.xeno;
@@ -1117,16 +1157,19 @@ export class TTSBackend {
         // Validate lower-body state after this reply's actual wardrobe changes.
         finalXeno = applyXenoUpdateFromText(finalXeno, messageText, {...syncOptions, lowerBodyOnly: true}) || finalXeno;
         finalXeno.pendingActionNote = '';
-        const result = this.saveXenoStory(finalXeno);
-        floors[fid].swipes ||= {};
-        floors[fid].swipes[sid] = extractXenoSession(finalXeno);
-        floors[fid].texts ||= {};
-        floors[fid].texts[sid] = messageText;
-        floors[fid].activeSwipe = sid;
-        this.pruneChatFloors(floors);
-        if (applied.messages.length) this.notify([...new Set(applied.messages)].join('；'));
-        this.persistActiveChatXeno().catch(() => {});
-        return result;
+        const result = this.saveXenoStory(finalXeno, Boolean(floors[fid].activeSwipe != null || options.replay));
+        const finish = saved => {
+            floors[fid].swipes ||= {};
+            floors[fid].swipes[sid] = extractXenoSession(saved || finalXeno);
+            floors[fid].texts ||= {};
+            floors[fid].texts[sid] = messageText;
+            floors[fid].activeSwipe = sid;
+            this.pruneChatFloors(floors);
+            if (applied.messages.length) this.notify([...new Set(applied.messages)].join('；'));
+            this.persistActiveChatXeno().catch(() => {});
+        };
+        if (result?.then) return result.then(value=>{finish(value); return value;});
+        finish(result); return result;
     }
     /** Restores or recomputes Xeno state when the user swipes/rerolls a story floor. */
     rollbackXenoOnSwipe(floorId, swipeId = 0, messageText = '', options = {}) {
@@ -1143,19 +1186,18 @@ export class TTSBackend {
         const entry = floors[String(floorId)];
         if (!entry?.before) return null;
         entry.activeSwipe = null;
-        let result = this.applyXenoFloorReply(floorId, swipeId, messageText, options);
+        let result = this.applyXenoFloorReply(floorId, swipeId, messageText, {...options,replay:true});
         const chat = options.chat || [];
-        for (const key of Object.keys(floors).map(Number).filter(key => key > Number(floorId)).sort((left, right) => left - right)) {
-            delete floors[key];
-        }
+        const following = Object.keys(floors).map(Number).filter(key=>key>Number(floorId));
+        const clear = () => { for (const key of following) delete floors[key]; };
+        if (result?.then) result = result.then(value=>{clear(); return value;}); else clear();
         for (let index = Number(floorId) + 1; index < chat.length; index++) {
             const message = chat[index];
             if (!message || message.is_user || message.is_system) continue;
-            result = this.applyXenoFloorReply(index, message.swipe_id || 0, message.mes || '', {
-                ...options, ...this.xenoStoryContext(chat, index)
-            });
+            const apply = () => this.applyXenoFloorReply(index,message.swipe_id || 0,message.mes || '',
+                {...options,...this.xenoStoryContext(chat,index)});
+            result = result?.then ? result.then(apply) : apply();
         }
-        this.persistActiveChatXeno().catch(() => {});
         return result;
     }
     xenoStoryContext(chat, floorId) {
@@ -1167,9 +1209,14 @@ export class TTSBackend {
     }
     characterStoryEntries(xeno) {
         if (!databaseOn(this)) return [];
-        const text = [xeno.protagonist,...xeno.targets].map(e => [e.name || '主角', e.identity, e.appearance, e.bodyBuild,
-            ...Object.entries({outerwear:'外搭',underwear:'内衣',privacyCover:'遮挡',accessories:'饰品'}).map(([k,label])=>e.outfit[k] && label+'：'+e.outfit[k])
-        ].filter(Boolean).join(' ｜ ')).join('\n');
+        const entities = [xeno.protagonist,...xeno.targets];
+        const text = entities.map(e => {
+            const view = effectiveEntityView(xeno,e);
+            const original = entities.find(owner=>'body-'+owner.id===e.databaseCurrentBody);
+            const bodyName = original && original !== e ? (original.name || '主角')+'的肉体' : view.currentBody;
+            return [e.name || '主角',e.identity,e.databaseRelation,bodyName,view.gender,view.appearance,
+                view.bodyBuild,view.outfitText].filter(Boolean).join(' ｜ ');
+        }).join('\n');
         return [{key:'sttts.entry.characterDatabase',text:'【当前聊天的角色现状】\n'+text,position:1,depth:1,role:0}];
     }
     xenoGenerationState(type, chat = []) {
@@ -1182,28 +1229,18 @@ export class TTSBackend {
     rollbackXenoOnDelete(newChatLength = 0) {
         const lastFloor = Number(newChatLength) - 1;
         const floors = this.getChatFloors();
-        if (lastFloor < 0) {
-            this.xenoFloors.set(this.activeChatKey || 'default', {});
-            return this.saveXenoStory(this.prepareXenoStory(null).xeno);
-        }
-        const deletedKeys = Object.keys(floors).map(Number).filter(k => Number.isInteger(k) && k > lastFloor).sort((a, b) => a - b);
-        let restoreSession = null;
-        for (const k of deletedKeys) {
-            if (!restoreSession && floors[k]?.before) {
-                restoreSession = floors[k].before;
-            }
-            delete floors[k];
-        }
-        if (restoreSession) {
-            return this.saveXenoStory(this.prepareXenoStory(restoreSession).xeno);
-        }
-        return null;
+        const deleted = Object.keys(floors).map(Number).filter(k=>Number.isInteger(k) && k>lastFloor).sort((a,b)=>a-b);
+        const baseline = deleted.map(k=>floors[k]?.before).find(Boolean);
+        const clear = () => {
+            for (const k of deleted) delete floors[k];
+            if (databaseOn(this)) this.persistActiveChatXeno().catch(()=>{});
+        };
+        if (!baseline && lastFloor >= 0) { clear(); return null; }
+        const result = this.saveXenoStory(this.prepareXenoStory(baseline || null).xeno,true);
+        if (result?.then) return result.then(value=>{clear();return value;});
+        clear(); return result;
     }
     xenoAct(action, payload = {}) {
-        if (databaseOn(this)) {
-            if (['equipItem','unequipSlot','updateMountOption','editCharacterStatus'].includes(action)) return databaseAction(this,action,payload || {});
-            throw Error('此操作请先切回本地角色存储');
-        }
         const p = payload && typeof payload === 'object' ? clone(payload) : {};
         return this.saveXeno((xeno, nextState, cardKey) => {
             switch (action) {
@@ -1366,7 +1403,8 @@ export class TTSBackend {
                 case 'clearPendingNote': xeno.pendingActionNote = ''; return xeno;
                 default: throw Error('未知的异构终端指令：' + action);
             }
-        });
+        }, {localOnly:['stockItem','registerItem','importItems','saveItem','selectTarget','selectWardrobeTarget',
+            'selectBodyModTarget','selectModTarget','selectCogModTarget','clearPendingNote','deleteAnchor'].includes(action)});
     }
     buyXenoItem(itemId, { equipTargetKey = '', equipMode = '' } = {}) {
         const result = this.saveXeno((xeno, next) => {
@@ -1393,13 +1431,16 @@ export class TTSBackend {
                 next.chat.wallet.ledger.length = Math.min(next.chat.wallet.ledger.length, WALLET_LIMITS.ledger);
             }
             return equipped;
-        });
-        this.emit('wallet', {balance: this.settings.chat.wallet.balance});
-        return result;
+        },{localOnly:!equipTargetKey});
+        const notifyWallet = value => {
+            this.emit('wallet', {balance:this.settings.chat.wallet.balance});
+            return value;
+        };
+        return result?.then ? result.then(notifyWallet) : notifyWallet(result);
     }
     saveXenoPreset(rawPreset) {
         const preset = normalizeXenoPreset({ ...clone(rawPreset || {}), id: rawPreset?.id || ('xeno-' + crypto.randomUUID()) });
-        this.saveXeno(xeno => {
+        const saved = this.saveXeno(xeno => {
             const list = Array.isArray(xeno.presets) ? xeno.presets.slice() : [defaultXenoPreset()];
             const idx = list.findIndex(p => p.id === preset.id);
             if (idx >= 0) list[idx] = preset;
@@ -1409,8 +1450,8 @@ export class TTSBackend {
                 xeno.activePreset = preset.id;
             }
             return xeno;
-        });
-        return clone(preset);
+        },{localOnly:true});
+        return saved?.then ? saved.then(()=>clone(preset)) : clone(preset);
     }
     deleteXenoPreset(id) {
         return this.saveXeno(xeno => {
@@ -1420,7 +1461,7 @@ export class TTSBackend {
             xeno.presets = list.filter(p => p.id !== id);
             if (xeno.activePreset === id) xeno.activePreset = xeno.presets[0].id;
             return xeno;
-        });
+        },{localOnly:true});
     }
     selectXenoPreset(id) {
         return this.saveXeno(xeno => {
@@ -1428,7 +1469,7 @@ export class TTSBackend {
             if (!list.some(p => p.id === id)) throw Error('预设不存在');
             xeno.activePreset = id;
             return xeno;
-        });
+        },{localOnly:true});
     }
     previewXenoPrompt(preset, triggerContext = {}) {
         const state = this.cardState();

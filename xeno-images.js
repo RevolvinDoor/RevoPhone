@@ -110,7 +110,7 @@ export async function generateItemPreview(ctx, item) {
   if (item.id && !item.id.startsWith('draft_')) {
     if (ctx.valid && !ctx.valid()) throw Error('操作已取消或聊天已切换，图片已保留在相册');
     if (!api.getState().xeno.items.some(row => row.id === item.id)) throw Error('商品已被删除，图片已保留在相册');
-    api.xenoAct('saveItem', {id: item.id, imageData});
+    await api.xenoAct('saveItem', {id: item.id, imageData});
   }
   ctx.onImage?.(result);
   return imageData;
@@ -166,7 +166,7 @@ export async function generateEntityPortrait(ctx, targetKey = '__protagonist__',
   if (!photo?.blob) throw Error('读取生成的形态图失败');
   const portraitData = await blobToDataUrl(ctx.win, photo.blob);
   if (ctx.valid && !ctx.valid()) throw Error('操作已取消或聊天已切换，图片已保留在相册');
-  api.xenoAct('applyBodyMod', {
+  await api.xenoAct('applyBodyMod', {
     targetKey: isProt ? '__protagonist__' : entity.name,
     patch: {portraitData}
   });

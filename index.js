@@ -5,6 +5,7 @@ import './core/compat.js';
 import {withRoles,findRoute} from './core/routes.js';
 import {readingPlan,browserSpeech,NARRATOR} from './core/narration.js';
 import {createNoteIsland,watchMoments} from './note-island.js';
+import {databaseOn,stripCurrentCharacterFacts} from './core/character-database.js';
 import { TTSBackend } from './core/backend.js';
 import { normalizeSettings,validateSettings,modelRules,NAMESPACE } from './core/state.js';
 import { DEFAULT_FORMAT,parseDialogue,renderDialogue,plainDialogue,promptPlan,validatePreset,isPlaceholderRole,DEFAULT_PROMPT,knownFormats,dialogueProblems,escapeHTML,unwaveFramed,markDialogue,waveMarks,unmark,KEEP_REPLY } from './core/protocol.js';
@@ -126,7 +127,7 @@ async function spaceChanged(){
   });
   if(!loaded||!active||key!==getActiveChatKey(context,openSpace().key))return;
   if(!loaded.fresh)tagSpeakers((context()?.chat||[]).slice(-200));
-  xenoHost?.syncCardProtagonist?.(context());
+  await xenoHost?.syncCardProtagonist?.(context());
   await backend.persistActiveChatXeno();
   inject();
  }catch(error){notice(`切换异构聊天状态失败：${error.message}`);}
@@ -185,14 +186,14 @@ function speakers(){const ctx=context(),names=new Set(),add=n=>{if(n&&String(n).
  if(ctx.groupId){const group=ctx.groups?.find(g=>g.id===ctx.groupId);for(const member of group?.members||[])add(ctx.characters?.find(c=>c.avatar===member)?.name);}
  const recent=(ctx.chat||[]).filter(m=>m&&!m.is_system).slice(-8);for(const m of recent){if(!m.is_user)add(m.name);for(const line of parsed(m.mes||'').lines)add(line.role);}
  const text=recent.slice(-3).map(m=>m.mes||'').join('\n');for(const r of cardRoutesNow())if(r.name&&text.includes(r.name))add(r.name);return [...names];}
-function inject(type,options,dryRun){clearPrompts();if(!active)return;const s=cardState(),only=speakers(),chat=context()?.chat||[],story=backend.xenoGenerationState(type,chat),input=options&&!options.automatic_trigger&&dryRun!==true&&!['regenerate','swipe','quiet','impersonate','continue'].includes(type)?document.querySelector('#send_textarea')?.value||'':'';for(const p of [...backend.characterStoryEntries(s.xeno),...xenoPromptPlan(story.xeno,null,{chat,input,generationType:type}),...wardrobeActionPlan(story.xeno,{chat:['regenerate','swipe'].includes(type)&&!chat.at(-1)?.is_user?chat.slice(0,-1):chat,input,balance:story.balance}),...(voiceOn()&&s.general.voiceMode!=='separate'?promptPlan(s,modelRules(s,only),only):[]),...drawPromptPlan(s,undefined,backend.drawCast(only)),...(chats?.bringPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(chats?.storyPlan()||[]),...(memoryHost?.storyPlan()||[]),...(soundHost?.promptPlan()||[])]){context().setExtensionPrompt(p.key,p.text,p.position,p.depth,false,p.role);prompts.add(p.key);}
+function inject(type,options,dryRun){clearPrompts();if(!active)return;const s=cardState(),only=speakers(),chat=context()?.chat||[],story=backend.xenoGenerationState(type,chat),input=options&&!options.automatic_trigger&&dryRun!==true&&!['regenerate','swipe','quiet','impersonate','continue'].includes(type)?document.querySelector('#send_textarea')?.value||'':'';for(const p of [...backend.characterStoryEntries(story.xeno),...xenoPromptPlan(story.xeno,null,{chat,input,generationType:type}),...wardrobeActionPlan(story.xeno,{chat:['regenerate','swipe'].includes(type)&&!chat.at(-1)?.is_user?chat.slice(0,-1):chat,input,balance:story.balance}),...(voiceOn()&&s.general.voiceMode!=='separate'?promptPlan(s,modelRules(s,only),only):[]),...drawPromptPlan(s,undefined,backend.drawCast(only)),...(chats?.bringPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(chats?.storyPlan()||[]),...(memoryHost?.storyPlan()||[]),...(soundHost?.promptPlan()||[])]){context().setExtensionPrompt(p.key,p.text,p.position,p.depth,false,p.role);prompts.add(p.key);}
  // Last of all: the rules add to the reply and never cut it down (a card's thinking, 状态栏 and 选项 stay).
  if(prompts.size){context().setExtensionPrompt(KEEP_KEY,KEEP_REPLY,1,0,false,0);prompts.add(KEEP_KEY);}}
 const KEEP_KEY='sttts.entry.zz-keep';
 function persist(next){return backend.save(next);}
 const voiceOn=()=>settings?.general?.voiceEnabled!==false;
 const storyWavesOn=()=>voiceOn()&&settings?.general?.hideStoryWaves!==true;
-function storeSettings(next){const voiced=voiceOn(),waves=storyWavesOn(),sounded=soundsOn(),oldFormats=formats().join('\n');settings=next;context().extensionSettings[NAMESPACE]=structuredClone(next);context().saveSettingsDebounced();if(active){memoryHost?.refreshStory();inject();syncFloating();if(voiced!==voiceOn()){player.stop();rerender();}else if(waves!==storyWavesOn()||sounded!==soundsOn()||oldFormats!==formats().join('\n'))rerender();else scheduleRender();}}
+function storeSettings(next){const voiced=voiceOn(),waves=storyWavesOn(),sounded=soundsOn(),oldFormats=formats().join('\n');settings=next;const stored=structuredClone(next);if(backend&&databaseOn(backend))stripCurrentCharacterFacts(stored.xeno,backend);context().extensionSettings[NAMESPACE]=stored;context().saveSettingsDebounced();if(active){memoryHost?.refreshStory();inject();syncFloating();if(voiced!==voiceOn()){player.stop();rerender();}else if(waves!==storyWavesOn()||sounded!==soundsOn()||oldFormats!==formats().join('\n'))rerender();else scheduleRender();}}
 // Hidden floors (/hide) are still the story: their waves play, and they can be voiced again.
 function currentMessage(id){const ctx=context(),message=ctx.chat[id];if(!storyReply(message))return null;return {message,chat:ctx.getCurrentChatId?.()??ctx.chatId,id,raw:message.mes,swipe:message.swipe_id};}
 function unchanged(snap){const now=currentMessage(snap.id);return active&&now?.message===snap.message&&now.chat===snap.chat&&now.raw===snap.raw&&now.swipe===snap.swipe;}
@@ -598,9 +599,20 @@ function click(event){if(!active)return;soundHost?.unlock();if(pictures?.click(e
  else if(!mes||!currentMessage(id))notice('找不到这段声波所在的消息（可能被美化主题或别的插件改动过），请刷新页面再试');
  else if(action==='all')playMessage(id);else if(action==='line')playMessage(id,Number(owner.dataset.stttsLine));else if(action==='sound')soundHost?.tap(id,Number(owner.dataset.stttsSound)).catch(e=>notice(e.message));}
 const keyUnlock=()=>{if(active)soundHost?.unlock();};
-function storyReceived(id,{count=true}={}){
+let pendingCharacterStory = Promise.resolve();
+function characterStoryEvent(apply) {
+ if (!databaseOn(backend)) return apply();
+ const scope=backend.activeChatKey, epoch=backend.xenoChatEpoch;
+ const pending=pendingCharacterStory.catch(()=>{}).then(async()=>{
+  await backend.characterDbPending?.catch(()=>{});
+  if(scope===backend.activeChatKey && epoch===backend.xenoChatEpoch && !backend.soulNavigating) return apply();
+ });
+ pendingCharacterStory=pending;
+ return pending;
+}
+async function storyReceived(id,{count=true}={}){
  const floorId=id??(context()?.chat||[]).length-1,msg=context()?.chat?.[floorId];
- try{if(msg&&!msg.is_user&&!msg.is_system)backend.applyXenoFloorReply(floorId,msg.swipe_id??0,msg.mes||'',{protagonistName:context()?.name1||'',...backend.xenoStoryContext(context()?.chat||[],floorId)});}catch(error){notice(error.message);}
+ try{if(msg&&!msg.is_user&&!msg.is_system)await characterStoryEvent(()=>backend.applyXenoFloorReply(floorId,msg.swipe_id??0,msg.mes||'',{protagonistName:context()?.name1||'',...backend.xenoStoryContext(context()?.chat||[],floorId)}));}catch(error){notice(error.message);}
  (count?chats?.storyReplied(floorId):chats?.deliver(floorId))?.catch(()=>{});
  soundHost?.received(floorId);tagSpeakers((context()?.chat||[]).slice(-1));prepareReply(floorId,voiceAhead((context()?.chat||[]).slice(-1)));
  if(count){momentsHost?.storyReplied();callHost?.storyReplied();}
@@ -622,7 +634,7 @@ if(!ctx?.setExtensionPrompt||!ctx.generateRaw||!(ctx.messageFormatter?.addHook||
  // After a 前端美化 card's regex: waves it put into a code block or a whole page (drawn in a frame of its own) come back out.
  if(ctx.messageFormatter.stage.AFTER_REGEX)ctx.messageFormatter.addHook((text,meta)=>{if(!active||meta.isUser||meta.isSystem||meta.isReasoning||meta.messageId<0)return text;try{const out=unwaveFramed(text);if(out!==text)framed.add(Number(meta.messageId));else framed.delete(Number(meta.messageId));return out;}catch{return text;}},{stage:ctx.messageFormatter.stage.AFTER_REGEX,order:100});
  hooked=true;}
- const subscribe=(name,fn)=>{if(!name)return;ctx.eventSource.on(name,fn);listeners.push([ctx.eventSource,name,fn]);};subscribe(ctx.eventTypes.GENERATION_AFTER_COMMANDS,async(type,options,dryRun)=>{try{await memoryHost?.storyReady();}catch{}if(!dryRun&&!['quiet','impersonate'].includes(type)){try{const chat=context()?.chat||[],inPlace=['regenerate','swipe','continue'].includes(type)&&!chat.at(-1)?.is_user,pending=!options?.automatic_trigger&&!inPlace&&document.querySelector('#send_textarea')?.value;backend.snapshotXenoBeforeFloor(inPlace?chat.length-1:chat.length+(pending?1:0));}catch{}}inject(type,options,dryRun);});
+ const subscribe=(name,fn)=>{if(!name)return;ctx.eventSource.on(name,fn);listeners.push([ctx.eventSource,name,fn]);};subscribe(ctx.eventTypes.GENERATION_AFTER_COMMANDS,async(type,options,dryRun)=>{try{await memoryHost?.storyReady();if(databaseOn(backend)){await pendingCharacterStory.catch(()=>{});await backend.characterDbPending?.catch(()=>{});}}catch{}if(!dryRun&&!['quiet','impersonate'].includes(type)){try{const chat=context()?.chat||[],inPlace=['regenerate','swipe','continue'].includes(type)&&!chat.at(-1)?.is_user,pending=!options?.automatic_trigger&&!inPlace&&document.querySelector('#send_textarea')?.value;backend.snapshotXenoBeforeFloor(inPlace?chat.length-1:chat.length+(pending?1:0));}catch{}}inject(type,options,dryRun);});
  // Final request-local payload preserves real U/A/S roles for inline voice/draw.
  // Source: bundled TauriTavern 2.4.0 openai.js createGenerationParameters /
  // CHAT_COMPLETION_SETTINGS_READY. Quiet background requests are excluded.
@@ -638,7 +650,7 @@ if(!ctx?.setExtensionPrompt||!ctx.generateRaw||!(ctx.messageFormatter?.addHook||
  });
  // Only an explicitly announced rewrite defers delivery; ordinary replies retain their existing timing.
  rewriteGate=createRewriteGate({context,notice});
- subscribe(ctx.eventTypes.MESSAGE_RECEIVED,(id,type)=>{const fid=id??(context()?.chat||[]).length-1;if(!rewriteGate.defer(fid,'received',storyReceived,type))storyReceived(fid);});subscribe(ctx.eventTypes.CHAT_CHANGED,spaceChanged);spaceChanged();subscribe(ctx.eventTypes.CHAT_CHANGED,()=>soundHost?.chatChanged());soundHost.chatChanged();subscribe(ctx.eventTypes.MESSAGE_SWIPED,id=>{const fid=id??(context()?.chat||[]).length-1,m=context()?.chat?.[fid],chat=context()?.chat||[];if(hasRewriteVersions(m)&&m?.swipes?.[m.swipe_id]===m.mes&&!rewriteGate.held(fid))chats?.deliver(fid,{restore:true}).catch(()=>{});try{if(m&&!m.is_user&&!m.is_system)backend.rollbackXenoOnSwipe(fid,m.swipe_id??0,m.mes||'',{protagonistName:context()?.name1||'',chat,...backend.xenoStoryContext(chat,fid)});if(Number(fid)===0)xenoHost?.syncCardProtagonist?.(context(),{forceOpening:true});}catch(error){notice(error.message);}});subscribe(ctx.eventTypes.MESSAGE_EDITED,id=>{const fid=id??(context()?.chat||[]).length-1,m=context()?.chat?.[fid],chat=context()?.chat||[];try{if(m&&!m.is_user&&!m.is_system)backend.rollbackXenoOnEdit(fid,m.swipe_id??0,m.mes||'',{protagonistName:context()?.name1||'',chat,...backend.xenoStoryContext(chat,fid)});}catch(error){notice(error.message);}});subscribe(ctx.eventTypes.MESSAGE_DELETED,()=>{try{backend.rollbackXenoOnDelete((context()?.chat||[]).length);}catch(error){notice(error.message);}});for(const event of ['MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],id=>soundHost?.messageChanged(event==='MESSAGE_DELETED'?undefined:id));
+ subscribe(ctx.eventTypes.MESSAGE_RECEIVED,(id,type)=>{const fid=id??(context()?.chat||[]).length-1;if(!rewriteGate.defer(fid,'received',storyReceived,type))storyReceived(fid);});subscribe(ctx.eventTypes.CHAT_CHANGED,spaceChanged);spaceChanged();subscribe(ctx.eventTypes.CHAT_CHANGED,()=>soundHost?.chatChanged());soundHost.chatChanged();subscribe(ctx.eventTypes.MESSAGE_SWIPED,async id=>{const fid=id??(context()?.chat||[]).length-1,m=context()?.chat?.[fid],chat=context()?.chat||[];if(hasRewriteVersions(m)&&m?.swipes?.[m.swipe_id]===m.mes&&!rewriteGate.held(fid))chats?.deliver(fid,{restore:true}).catch(()=>{});try{if(m&&!m.is_user&&!m.is_system)await characterStoryEvent(()=>backend.rollbackXenoOnSwipe(fid,m.swipe_id??0,m.mes||'',{protagonistName:context()?.name1||'',chat,...backend.xenoStoryContext(chat,fid)}));if(Number(fid)===0)await xenoHost?.syncCardProtagonist?.(context(),{forceOpening:true});}catch(error){notice(error.message);}});subscribe(ctx.eventTypes.MESSAGE_EDITED,async id=>{const fid=id??(context()?.chat||[]).length-1,m=context()?.chat?.[fid],chat=context()?.chat||[];try{if(m&&!m.is_user&&!m.is_system)await characterStoryEvent(()=>backend.rollbackXenoOnEdit(fid,m.swipe_id??0,m.mes||'',{protagonistName:context()?.name1||'',chat,...backend.xenoStoryContext(chat,fid)}));}catch(error){notice(error.message);}});subscribe(ctx.eventTypes.MESSAGE_DELETED,async ()=>{try{await characterStoryEvent(()=>backend.rollbackXenoOnDelete((context()?.chat||[]).length));}catch(error){notice(error.message);}});for(const event of ['MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],id=>soundHost?.messageChanged(event==='MESSAGE_DELETED'?undefined:id));
  for(const [event,group] of [['CHAT_DELETED',false],['GROUP_CHAT_DELETED',true]])if(ctx.eventTypes[event])subscribe(ctx.eventTypes[event],fileName=>xenoChatDeleted(fileName,group));
  for(const event of ['CHAT_CHANGED','MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],()=>{storyTools?.close();player.stop('消息已变化');preparing?.abort();scheduleRender();});for(const event of ['CHARACTER_MESSAGE_RENDERED','MESSAGE_RECEIVED'])subscribe(ctx.eventTypes[event],scheduleRender);subscribe(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED,(id,type)=>{if(!rewriteGate.defer(id,'rendered',storyRendered,type))storyRendered(id);});
  storyTools=createStoryTools({hidden:()=>settings.general.hideStoryWaves===true,entry:()=>settings.general.storyTools!==false,message:currentMessage,valid:unchanged,notice,

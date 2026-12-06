@@ -207,6 +207,9 @@ export function normalizeEntity(raw = {}, isProtagonist = false) {
     lowerBodyState: lowerBody.lowerBodyState,
     lowerBodyRecords: normalizeLowerBodyRecords(raw?.lowerBodyRecords),
     // === 点击【详情】展示的 8 项 ===
+    databaseHomeBody: clip(raw?.databaseHomeBody, 180),
+    databaseCurrentBody: clip(raw?.databaseCurrentBody, 180),
+    databaseRelation: clip(raw?.databaseRelation, 300),
     originalBody: cleanField(raw?.originalBody, 160),
     currentBody: cleanField(raw?.currentBody, 160),
     changeReason: cleanField(raw?.changeReason, 200),
@@ -1450,6 +1453,10 @@ export function xenoBodySwap(state, swapType = 'both') {
   const targetOldVoice = target.voiceRole || target.name;
   const newProtagonistBody = target.originalBody || `${target.name}的肉体`;
   const cleanTargetPhys = target.physiology.replace(/；【器官同步激活：[^】]*】/g, '');
+
+  const previousHome = next.protagonist.databaseHomeBody || 'body-' + next.protagonist.id;
+  next.protagonist.databaseHomeBody = target.databaseHomeBody || 'body-' + target.id;
+  if (swapType !== 'oneway') target.databaseHomeBody = previousHome;
 
   // Protagonist permanently takes target's body as new originalBody
   next.protagonist.originalBody = newProtagonistBody;

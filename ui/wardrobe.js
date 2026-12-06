@@ -236,7 +236,7 @@ export function wardrobeApp(ctx) {
     if (act === 'delete-wardrobe-item') {
       const item = xeno.items.find(i => i.id === el.dataset.id);
       if (item && await ctx.confirm(`删除「${item.name}」？`, item.listed === false ? '将删除这件衣柜单品，并解除对应穿戴。' : '将从衣柜移除并解除穿戴。商城保留此商品，可重新购买。购买费用不退还。')) {
-        api.xenoAct('discardWardrobeItem', {itemId: item.id});
+        await api.xenoAct('discardWardrobeItem', {itemId: item.id});
         ctx.notify('单品已删除');
       }
       return;
@@ -260,13 +260,13 @@ export function wardrobeApp(ctx) {
     if (act === 'wardrobe-tab') { activeTab = el.dataset.tab; v.refresh(); return; }
     if (act === 'filter-apparel') { apparelFilter = el.dataset.filter; v.refresh(); return; }
     if (act === 'skin-face') {
-      api.xenoAct('updateMountOption', {targetKey, itemId: el.dataset.id, patch: {skinFaceMode: el.dataset.mode}});
+      await api.xenoAct('updateMountOption', {targetKey, itemId: el.dataset.id, patch: {skinFaceMode: el.dataset.mode}});
       return;
     }
     if (act === 'layer-organ') {
       const layer = wearLayers(entity).find(layer => layer.itemId === el.dataset.id);
       if (!layer) return;
-      api.xenoAct('updateMountOption', {targetKey, itemId: layer.itemId, patch: {[layer.kind === 'skin_suit' ? 'skinOrganOut' : 'organOut']: !layer.organOut}});
+      await api.xenoAct('updateMountOption', {targetKey, itemId: layer.itemId, patch: {[layer.kind === 'skin_suit' ? 'skinOrganOut' : 'organOut']: !layer.organOut}});
       return;
     }
     if (act === 'ring-mode') {
@@ -275,15 +275,15 @@ export function wardrobeApp(ctx) {
       const mode = el.dataset.mode;
       const patch = mode === 'idle' ? {fleshExtendMode: 'idle'}
         : {[mode === 'forward' ? 'fleshForwardEnabled' : 'fleshBackwardEnabled']: !extensionEnabled(layer.extendMode, mode)};
-      api.xenoAct('updateMountOption', {targetKey, itemId: layer.itemId, patch});
+      await api.xenoAct('updateMountOption', {targetKey, itemId: layer.itemId, patch});
       return;
     }
     if (act === 'ring-face') {
-      api.xenoAct('updateMountOption', {targetKey, itemId: el.dataset.id, patch: {fleshFaceMode: el.dataset.mode}});
+      await api.xenoAct('updateMountOption', {targetKey, itemId: el.dataset.id, patch: {fleshFaceMode: el.dataset.mode}});
       return;
     }
     if (act === 'coat-pose') {
-      api.xenoAct('updateMountOption', {targetKey, patch: {coatPose: el.dataset.pose}});
+      await api.xenoAct('updateMountOption', {targetKey, patch: {coatPose: el.dataset.pose}});
       return;
     }
     if (act === 'pick-item-fav-voice' || act === 'pick-item-list-voice') {
@@ -292,8 +292,8 @@ export function wardrobeApp(ctx) {
       const picker = act === 'pick-item-list-voice' ? openItemVoiceListPicker : openVoicePoolPickerDialog;
       picker(ctx, {
         currentValue: itemVoiceRef(xeno, item),
-        onSelect: (ref, label) => {
-          api.xenoAct('saveItem', {id: item.id, voiceRole: ref});
+        onSelect: async (ref, label) => {
+          await api.xenoAct('saveItem', {id: item.id, voiceRole: ref});
           ctx.notify(ref ? `已为「${item.shortName || item.name}」绑定${label}` : '已清除该装备的音色绑定');
         }
       });
@@ -367,7 +367,7 @@ export function wardrobeApp(ctx) {
     if (act === 'restore-fusion-item') {
       const item = xeno.items.find(i => i.id === el.dataset.id);
       if (item && await ctx.confirm(`还原「${item.name}」？`, '将通过再次肉体融合并正常分离，把该活体装备重新还原为鲜活的目标角色。')) {
-        api.xenoAct('restoreLivingItem', {itemId: item.id});
+        await api.xenoAct('restoreLivingItem', {itemId: item.id});
         ctx.notify('已成功还原为独立角色！');
       }
     }
@@ -375,7 +375,7 @@ export function wardrobeApp(ctx) {
 
   v.on('change', '[data-change]', async el => {
     if (el.dataset.change === 'select-wardrobe-person') {
-      api.xenoAct('selectWardrobeTarget', {key: el.value});
+      await api.xenoAct('selectWardrobeTarget', {key: el.value});
       return;
     }
     if (el.dataset.change === 'wardrobe-item-file') {
@@ -384,7 +384,7 @@ export function wardrobeApp(ctx) {
       el.value = '';
       if (file && item) {
         const imageData = await blobToDataUrl(ctx.win, file);
-        api.xenoAct('saveItem', {id: item.id, imageData});
+        await api.xenoAct('saveItem', {id: item.id, imageData});
         ctx.notify(`已上传「${item.shortName}」图片并同步至商城与衣柜`);
       }
     }

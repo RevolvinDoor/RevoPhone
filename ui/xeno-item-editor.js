@@ -149,7 +149,7 @@ export function openItemEditor(ctx, {item = null, category = 'skin_suit', destin
     const mode = d.body.querySelector('[data-item="lowerBodyMode"]');
     if (mode?.value === 'legacy') mode.value = 'replace';
   });
-  d.body.addEventListener('click', event => {
+  d.body.addEventListener('click', async event => {
     if (event.target.closest('[data-editor-close]')) return d.close(null);
     if (event.target.closest('[data-editor-smart-parse]')) {
       applySmartBlock(readField('smartInput') || readField('rawDesign') || readField('drawPrompt'), {overwrite: true, silent: false});
@@ -158,9 +158,9 @@ export function openItemEditor(ctx, {item = null, category = 'skin_suit', destin
     const voice = event.target.closest('[data-editor-voice]');
     if (voice) {
       const picker = voice.dataset.editorVoice === 'list' ? openItemVoiceListPicker : openVoicePoolPickerDialog;
-      picker(ctx, {currentValue: currentVoice, onSelect(ref, label) {
+      picker(ctx, {currentValue: currentVoice, async onSelect(ref, label) {
         currentVoice = ref; voiceChanged = true;
-        if (!creating) api.xenoAct('saveItem', {id: value.id, voiceRole: ref});
+        if (!creating) await api.xenoAct('saveItem', {id: value.id, voiceRole: ref});
         d.body.querySelector('[data-item-voice-label]').textContent = label || '未绑定，使用本体音色';
       }});
       return;
@@ -206,16 +206,18 @@ export function openItemEditor(ctx, {item = null, category = 'skin_suit', destin
         organDrawPrompt: splitPrompts.organDrawPrompt ? normalizeOrganDrawPrompt(splitPrompts.organDrawPrompt) : '',
         ...(kind === 'consumable' ? {effectKind: read('effectKind')} : {}),
         ...(voiceChanged ? {voiceRole: currentVoice} : {})};
+      let saved;
       if (toMall) {
         const priceText = read('price'), price = Number(priceText);
         if (!priceText || !Number.isInteger(price) || price < 0 || price > 999999) throw Error('售价应为 0–999999 的整数');
-        api.xenoAct('stockItem', {...patch, category: kind, price});
-      } else if (creating) api.xenoAct('registerItem', {...patch, category: kind});
+        saved = api.xenoAct('stockItem', {...patch, category: kind, price});
+      } else if (creating) saved = api.xenoAct('registerItem', {...patch, category: kind});
       else {
         const price = Number(read('price'));
         if (!Number.isFinite(price) || price < 0 || price > 999999) throw Error('售价应为 0–999999');
-        api.xenoAct('saveItem', {...patch, price, listed: d.body.querySelector('[data-item-listed]').checked});
+        saved = api.xenoAct('saveItem', {...patch, price, listed: d.body.querySelector('[data-item-listed]').checked});
       }
+      if (saved?.then) await saved;
       d.close(true);
       onSaved?.({id: value.id, category: kind});
       ctx.notify(toMall ? `已将「${name}」上架，尚未购买` : creating ? `已将「${name}」收入衣柜` : '装备设定已保存');

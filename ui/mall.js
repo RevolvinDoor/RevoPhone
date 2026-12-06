@@ -73,7 +73,7 @@ export function mallApp(ctx) {
     }
   }
 
-  function selectPosePresetEntry(targetEntryId) {
+  async function selectPosePresetEntry(targetEntryId) {
     const xeno = xenoState();
     const preset = structuredClone(activeXenoPreset(xeno));
     ensurePoseEntriesInPreset(preset);
@@ -92,7 +92,7 @@ export function mallApp(ctx) {
       if (!entry) continue;
       entry.enabled = wasOnlyActive ? false : (def.id === targetEntryId);
     }
-    api.saveXenoPreset(preset);
+    await api.saveXenoPreset(preset);
     return !wasOnlyActive;
   }
 
@@ -107,7 +107,7 @@ export function mallApp(ctx) {
       entry.text = clean;
       if (clean && !activeMallPoseEntryId(xeno)) entry.enabled = true;
     }
-    api.saveXenoPreset(preset);
+    return api.saveXenoPreset(preset);
   }
 
   function restockInput() {
@@ -167,7 +167,7 @@ export function mallApp(ctx) {
       </div>
     `);
 
-    const runImportText = rawText => {
+    const runImportText = async rawText => {
       let parsed;
       try {
         parsed = JSON.parse(String(rawText || '').replace(/^\uFEFF/, '').trim());
@@ -181,7 +181,7 @@ export function mallApp(ctx) {
         : (parsed && typeof parsed === 'object' && parsed.name ? [parsed] : null);
       if (!list || !list.length) throw Error('未在 JSON 中找到有效的商品列表（items）');
       const replaceRestock = !!d.body.querySelector('[data-batch-replace]')?.checked;
-      api.xenoAct('importItems', {items: list, replaceRestock});
+      await api.xenoAct('importItems', {items: list, replaceRestock});
       d.close(true);
       ctx.notify(`已批量导入 ${list.length} 件商品（不含图片，已保留本地配图）`);
     };
@@ -511,7 +511,7 @@ export function mallApp(ctx) {
     if (act === 'set-pose-preset') {
       restockText = v.root.querySelector('#mall-restock-text')?.value || restockText;
       const poseId = el.dataset.poseId || 'mallPosePrompt';
-      const enabled = selectPosePresetEntry(poseId);
+      const enabled = await selectPosePresetEntry(poseId);
       const meta = MALL_POSE_ENTRIES.find(d => d.id === poseId);
       ctx.notify(enabled ? `已切换为「${meta?.label || poseId}」独立姿势预设` : `已关闭「${meta?.label || poseId}」姿势预设`);
       return;
@@ -520,7 +520,7 @@ export function mallApp(ctx) {
     if (act === 'mall-apparel-filter') { apparelFilter = el.dataset.filter; v.refresh(); return; }
     if (act === 'toggle-free-shop') {
       const nextFree = !xeno.freeShop;
-      api.saveXeno({freeShop: nextFree});
+      await api.saveXeno({freeShop: nextFree});
       ctx.notify(nextFree ? '已开启商城免单模式（全场 ¥0 购入）' : '已关闭商城免单模式');
       return;
     }
@@ -575,7 +575,7 @@ export function mallApp(ctx) {
       const poseInput = v.root.querySelector('#mall-pose-prompt-input');
       const activePoseId = activeMallPoseEntryId(xeno);
       if (poseInput && activePoseId && poseInput.value.trim() !== xenoPromptEntryText(xeno, activePoseId).trim()) {
-        savePosePrompt(poseInput.value.trim(), activePoseId);
+        await savePosePrompt(poseInput.value.trim(), activePoseId);
       }
       restocking = true;
       v.refresh();
@@ -635,14 +635,14 @@ export function mallApp(ctx) {
     if (act === 'buy-only') {
       const item = xeno.items.find(i => i.id === el.dataset.id);
       if (!item) return;
-      api.buyXenoItem(item.id);
+      await api.buyXenoItem(item.id);
       ctx.notify(`已购买「${item.shortName}」并收入【衣柜】！`);
       return;
     }
     if (act === 'buy-and-equip') {
       const item = xeno.items.find(i => i.id === el.dataset.id);
       if (!item) return;
-      api.buyXenoItem(item.id, {equipTargetKey: targetKey, equipMode: item.category === 'flesh_ring' ? 'forward' : ''});
+      await api.buyXenoItem(item.id, {equipTargetKey: targetKey, equipMode: item.category === 'flesh_ring' ? 'forward' : ''});
       ctx.notify(item.category === 'consumable'
         ? `已对「${wearer.name}」使用「${item.shortName}」！`
         : `已为「${wearer.name}」购买并穿戴「${item.shortName}」！`);
@@ -698,8 +698,8 @@ export function mallApp(ctx) {
             const picker = e.target.closest('[data-pick-list-voice]') ? openItemVoiceListPicker : openVoicePoolPickerDialog;
             picker(ctx, {
               currentValue: currentVoice,
-              onSelect: (ref, label) => {
-                api.xenoAct('saveItem', {id: item.id, voiceRole: ref});
+              onSelect: async (ref, label) => {
+                await api.xenoAct('saveItem', {id: item.id, voiceRole: ref});
                 currentVoice = ref;
                 d.body.querySelector('[data-item-voice-label]').textContent = `当前音色：${label || '未绑定，使用本体音色'}`;
                 ctx.notify(ref ? `已为「${item.shortName || item.name}」绑定${label}` : '已清除声带音色绑定');
@@ -713,17 +713,17 @@ export function mallApp(ctx) {
     if (act === 'delete-mall-item') {
       const item = xeno.items.find(i => i.id === el.dataset.id);
       if (item && await ctx.confirm(`下架删除「${item.name}」？`, '将从商城与衣柜永久移除，同时解除对应穿戴；不退还购买费用。')) {
-        api.xenoAct('deleteItem', {itemId: item.id});
+        await api.xenoAct('deleteItem', {itemId: item.id});
       }
     }
   });
 
   v.on('change', '[data-change]', async el => {
     const act = el.dataset.change;
-    if (act === 'select-mall-wearer') { api.xenoAct('selectWardrobeTarget', {key: el.value}); return; }
+    if (act === 'select-mall-wearer') { await api.xenoAct('selectWardrobeTarget', {key: el.value}); return; }
     if (act === 'save-pose-prompt') {
       restockText = v.root.querySelector('#mall-restock-text')?.value || restockText;
-      savePosePrompt(el.value, el.dataset.poseId || '');
+      await savePosePrompt(el.value, el.dataset.poseId || '');
       ctx.notify('已保存到当前姿势预设条目（同步至「预设 · 异构」）');
       return;
     }
@@ -762,7 +762,7 @@ export function mallApp(ctx) {
       el.value = '';
       if (file && item) {
         const imageData = await blobToDataUrl(ctx.win, file);
-        api.xenoAct('saveItem', {id: item.id, imageData});
+        await api.xenoAct('saveItem', {id: item.id, imageData});
         ctx.notify(`已更新「${item.shortName}」主图并同步至衣柜`);
       }
     }

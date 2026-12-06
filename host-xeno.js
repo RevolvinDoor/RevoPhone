@@ -1,3 +1,4 @@
+import {databaseOn} from './core/character-database.js';
 // Tavern host bridge for RevoPhone's 异构终端 (xeno) & 购物商城 (mall):
 // 1. 洞察推荐 (AI scans current story & generates 《附身价值与颜值评估报告》 + populates targets)
 // 2. 从剧情同步状态 (AI extracts protagonist & target 6-field status bars from recent story)
@@ -153,6 +154,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
 
   /** Synchronizes the current card's protagonist appearance/profile from the open Character Card, opening floor, and `<xeno_update>` history. */
   function syncCardProtagonist(ctx = context(), {forceOpening = false} = {}) {
+    if (databaseOn(backend)) return null;
     if (!ctx || !backend) return null;
     const cardKey = backend.cardKey();
     const routes = backend.routesHere();
@@ -246,7 +248,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
       }
       if (!reports.length) throw Error('未能从当前剧情中解析出推荐目标，请重试');
       valid();
-      const next = backend.saveXeno(xeno => {
+      const next = await backend.saveXeno(xeno => {
         xeno.possession.insightReports = reports;
         for (const r of reports) {
           ensureTarget(xeno, r.name, {
@@ -291,7 +293,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
       const lines = block.split(/\r?\n/).map(l => l.trim()).filter(l => l.includes('｜') || l.includes('|'));
       let count = 0;
       valid();
-      const next = backend.saveXeno((xeno, nextState, cardKey) => {
+      const next = await backend.saveXeno((xeno, nextState, cardKey) => {
         const scopedRoutes = cardRoutes(nextState?.routes || [], cardKey);
         for (const line of lines) {
           const parts = line.split(/[｜|]/).map(s => s.trim());
@@ -429,7 +431,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
 
       if (newItem.fanwork && !newItem.cosplayCharacter) throw Error('未识别到同人角色，请填写角色英文 Tag 后重新进货');
 
-      backend.saveXeno(xeno => {
+      await backend.saveXeno(xeno => {
         if (xeno.items.length + 1 + apparelItems.length > 200) throw Error('商城目录将超过 200 件，请先清理商品后重试；未上架本次商品');
         xeno.items = [newItem, ...apparelItems, ...xeno.items];
         return xeno;

@@ -806,14 +806,14 @@ export function xenoApp(ctx) {
         </div>
       </div>
     `);
-    d.body.addEventListener('click', e => {
+    d.body.addEventListener('click', async e => {
       if (e.target.closest('[data-sheet-cancel]')) d.close(null);
       if (e.target.closest('[data-sheet-pick-fav]')) {
         const sel = d.body.querySelector('[data-edit="voiceRole"]');
         openVoicePoolPickerDialog(ctx, {
           currentValue: sel?.value || '',
-          onSelect: (ref, label) => {
-            api.xenoAct('applyBodyMod', {
+          onSelect: async (ref, label) => {
+            await api.xenoAct('applyBodyMod', {
               targetKey: isProt ? '__protagonist__' : entity.name,
               patch: {voiceRole: ref}
             });
@@ -834,7 +834,7 @@ export function xenoApp(ctx) {
       }
       if (e.target.closest('[data-sheet-save]')) {
         const read = k => d.body.querySelector(`[data-edit="${k}"]`)?.value?.trim() || '';
-        api.xenoAct('applyBodyMod', {
+        await api.xenoAct('applyBodyMod', {
           targetKey: isProt ? '__protagonist__' : entity.name,
           patch: {
             name: read('name'),
@@ -873,13 +873,13 @@ export function xenoApp(ctx) {
         </div>
       </div>
     `);
-    d.body.addEventListener('click', e => {
+    d.body.addEventListener('click', async e => {
       if (e.target.closest('[data-sheet-cancel]')) d.close(null);
       if (e.target.closest('[data-sheet-save]')) {
         const read = k => d.body.querySelector(`[data-add="${k}"]`)?.value?.trim() || '';
         const name = read('name');
         if (!name) { ctx.notify('请填写目标姓名', {error: true}); return; }
-        api.xenoAct('addTarget', {
+        await api.xenoAct('addTarget', {
           name,
           identity: read('identity') || '登场角色',
           gender: read('gender') || '女',
@@ -904,10 +904,10 @@ export function xenoApp(ctx) {
     if (act === 'open-status') { ctx.open('character-status'); return; }
     if (act === 'open-xeno-presets') { ctx.open('presets'); ctx.showPresetKind?.('xeno'); return; }
     if (act === 'toggle-xeno-settings') { settingsOpen = !settingsOpen; v.refresh(); return; }
-    if (act === 'toggle-xeno-enabled') { api.saveXeno({enabled: !xeno.enabled}); return; }
-    if (act === 'toggle-xeno-autosync') { api.saveXeno({autoUpdateTag: !xeno.autoUpdateTag}); return; }
-    if (act === 'toggle-auto-wardrobe') { api.saveXeno({autoWardrobe: !xeno.autoWardrobe}); return; }
-    if (act === 'clear-pending') { api.xenoAct('clearPendingNote'); return; }
+    if (act === 'toggle-xeno-enabled') { await api.saveXeno({enabled: !xeno.enabled}); return; }
+    if (act === 'toggle-xeno-autosync') { await api.saveXeno({autoUpdateTag: !xeno.autoUpdateTag}); return; }
+    if (act === 'toggle-auto-wardrobe') { await api.saveXeno({autoWardrobe: !xeno.autoWardrobe}); return; }
+    if (act === 'clear-pending') { await api.xenoAct('clearPendingNote'); return; }
     if (act === 'toggle-prot-detail') { showProtDetail = !showProtDetail; v.refresh(); return; }
     if (act === 'toggle-target-detail') { showTargetDetail = !showTargetDetail; v.refresh(); return; }
     if (act === 'reset-prot') {
@@ -924,11 +924,11 @@ export function xenoApp(ctx) {
           </div>
         </div>
       `);
-      d.body.addEventListener('click', e => {
+      d.body.addEventListener('click', async e => {
         if (e.target.closest('[data-sheet-cancel]')) d.close(null);
         if (e.target.closest('[data-sheet-confirm]')) {
           const resetTargets = !!d.body.querySelector('[data-reset-targets]')?.checked;
-          api.xenoAct('resetProtagonist', {resetTargets});
+          await api.xenoAct('resetProtagonist', {resetTargets});
           d.close(true);
           ctx.notify(resetTargets ? '主角与目标状态栏均已初始化清空' : '主角状态栏已初始化清空');
         }
@@ -957,7 +957,7 @@ export function xenoApp(ctx) {
     if (act === 'delete-target') {
       const name = el.dataset.name;
       if (name && await ctx.confirm(`删除目标「${name}」？`, '删除后将从目标状态栏下拉列表中移除。')) {
-        api.xenoAct('deleteTarget', {name});
+        await api.xenoAct('deleteTarget', {name});
       }
       return;
     }
@@ -978,23 +978,23 @@ export function xenoApp(ctx) {
     if (act === 'poss-insight') { await v.busy(el, () => api.xenoInsight()); return; }
     if (act === 'poss-from-report') {
       const name = el.dataset.name;
-      api.xenoAct('startPossession', {targetName: name, mode: chosenPossMode, entryWay: '洞察推荐'});
+      await api.xenoAct('startPossession', {targetName: name, mode: chosenPossMode, entryWay: '洞察推荐'});
       ctx.notify(`已对「${name}」发动附身（${chosenPossMode}）`);
       return;
     }
     if (act === 'poss-start') {
       if (!curTarget) return;
-      api.xenoAct('startPossession', {targetName: curTarget.name, mode: chosenPossMode, entryWay});
+      await api.xenoAct('startPossession', {targetName: curTarget.name, mode: chosenPossMode, entryWay});
       ctx.notify(`已对「${curTarget.name}」发动附身（${chosenPossMode}）`);
       return;
     }
     if (act === 'poss-switch-mode') {
-      api.xenoAct('setPossessionMode', {mode: el.dataset.mode});
+      await api.xenoAct('setPossessionMode', {mode: el.dataset.mode});
       ctx.notify(`附身状态已切换为：${el.dataset.mode}`);
       return;
     }
     if (act === 'poss-organ-sync') {
-      api.xenoAct('toggleOrganSync');
+      await api.xenoAct('toggleOrganSync');
       return;
     }
     if (act === 'poss-release') {
@@ -1011,11 +1011,11 @@ export function xenoApp(ctx) {
           </div>
         </div>
       `);
-      d.body.addEventListener('click', e => {
+      d.body.addEventListener('click', async e => {
         if (e.target.closest('[data-sheet-cancel]')) d.close(null);
         if (e.target.closest('[data-sheet-confirm]')) {
           const fakeMemory = d.body.querySelector('[data-fake-mem]')?.value?.trim() || '';
-          api.xenoAct('releasePossession', {fakeMemory});
+          await api.xenoAct('releasePossession', {fakeMemory});
           d.close(true);
           ctx.notify('已脱离附身并回归原始本体');
         }
@@ -1025,19 +1025,19 @@ export function xenoApp(ctx) {
     if (act === 'poss-swap') {
       const swapType = el.dataset.swap;
       if (await ctx.confirm('执行永久肉体互换？', '互换后，目标的肉体将永久成为你新的原始本体，目标灵魂将在你原先的肉体中苏醒。')) {
-        api.xenoAct('bodySwap', {swapType});
+        await api.xenoAct('bodySwap', {swapType});
         ctx.notify('已完成永久肉体互换！');
       }
       return;
     }
     if (act === 'poss-anchor-jump') {
       const name = el.dataset.name;
-      api.xenoAct('startPossession', {targetName: name, mode: '完全占据', entryWay: '永久锚点远程切入'});
+      await api.xenoAct('startPossession', {targetName: name, mode: '完全占据', entryWay: '永久锚点远程切入'});
       ctx.notify(`已通过永久锚点远程切入「${name}」`);
       return;
     }
     if (act === 'poss-anchor-del') {
-      api.xenoAct('deleteAnchor', {name: el.dataset.name});
+      await api.xenoAct('deleteAnchor', {name: el.dataset.name});
       return;
     }
 
@@ -1045,22 +1045,22 @@ export function xenoApp(ctx) {
     if (act === 'fusion-pick-branch') { chosenFusionBranch = el.dataset.branch; v.refresh(); return; }
     if (act === 'fusion-start') {
       if (!curTarget) return;
-      api.xenoAct('startFusion', {targetName: curTarget.name, mode: chosenFusionMode, releaseBranch: chosenFusionBranch});
+      await api.xenoAct('startFusion', {targetName: curTarget.name, mode: chosenFusionMode, releaseBranch: chosenFusionBranch});
       ctx.notify(`已与「${curTarget.name}」发动肉体融合（${chosenFusionMode}）`);
       return;
     }
     if (act === 'fusion-switch-mode') {
-      api.xenoAct('setFusionMode', {mode: el.dataset.mode});
+      await api.xenoAct('setFusionMode', {mode: el.dataset.mode});
       ctx.notify(`融合状态已切换为：${el.dataset.mode}`);
       return;
     }
     if (act === 'fusion-toggle-ctrl') {
-      api.xenoAct('toggleFusionController');
+      await api.xenoAct('toggleFusionController');
       return;
     }
     if (act === 'fusion-release') {
       const branch = el.dataset.branch;
-      api.xenoAct('releaseFusion', {branch});
+      await api.xenoAct('releaseFusion', {branch});
       ctx.notify(`已解除融合（${branch}）${branch !== '正常分离' ? '，已存入衣柜' : ''}`);
       return;
     }
@@ -1102,7 +1102,7 @@ export function xenoApp(ctx) {
       if (!curTarget) return;
       const hulkLookInput = v.root.querySelector('#xeno-para-hulk-look');
       if (hulkLookInput) chosenHulkLook = hulkLookInput.value.trim();
-      api.xenoAct('startParasite', {
+      await api.xenoAct('startParasite', {
         kind: chosenParaSite === 'back_hulk' ? 'scion' : chosenParaKind,
         targetName: curTarget.name,
         site: chosenParaSite,
@@ -1120,7 +1120,7 @@ export function xenoApp(ctx) {
       const field = el.dataset.field;
       const val = el.dataset.val;
       if (!field) return;
-      api.xenoAct('updateParasite', {
+      await api.xenoAct('updateParasite', {
         kind,
         targetName,
         patch: {[field]: val}
@@ -1132,7 +1132,7 @@ export function xenoApp(ctx) {
       const targetName = el.dataset.target || '';
       const inputEl = v.root.querySelector(`[data-hulk-look-for="${CSS.escape(targetName)}"]`);
       const hulkAppearance = inputEl ? inputEl.value.trim() : '';
-      api.xenoAct('updateParasite', {
+      await api.xenoAct('updateParasite', {
         kind: 'scion',
         targetName,
         patch: {hulkAppearance}
@@ -1144,7 +1144,7 @@ export function xenoApp(ctx) {
       const kind = el.dataset.kind || 'scion';
       const targetName = el.dataset.target || curTarget?.name || '';
       const branch = el.dataset.branch || '正常剥离（抹除记忆并合理化）';
-      api.xenoAct('releaseParasite', {kind, targetName, branch});
+      await api.xenoAct('releaseParasite', {kind, targetName, branch});
       ctx.notify(`已对「${targetName}」执行寄生脱离：${branch}`);
       return;
     }
@@ -1154,30 +1154,30 @@ export function xenoApp(ctx) {
     if (act === 'vore-start') {
       const preyName = v.root.querySelector('#xeno-vore-prey')?.value?.trim() || curTarget?.name || '';
       if (!preyName) { ctx.notify('请填写或选择被吞噬的猎物名称', {error: true}); return; }
-      api.xenoAct('startVore', {predatorKey: vorePredatorKey, preyName, channel: voreChannel, location: voreLocation});
+      await api.xenoAct('startVore', {predatorKey: vorePredatorKey, preyName, channel: voreChannel, location: voreLocation});
       ctx.notify(`已将「${preyName}」吞入体内收纳`);
       return;
     }
     if (act === 'vore-release') {
-      api.xenoAct('removeVore', {predatorKey: vorePredatorKey, entryId: el.dataset.id, mode: 'release'});
+      await api.xenoAct('removeVore', {predatorKey: vorePredatorKey, entryId: el.dataset.id, mode: 'release'});
       ctx.notify('已将猎物排出体外');
       return;
     }
     if (act === 'vore-digest') {
       if (await ctx.confirm('彻底消化吸收？', '该猎物将被消化液彻底分解吸收转化为捕食者的养分。')) {
-        api.xenoAct('removeVore', {predatorKey: vorePredatorKey, entryId: el.dataset.id, mode: 'digest'});
+        await api.xenoAct('removeVore', {predatorKey: vorePredatorKey, entryId: el.dataset.id, mode: 'digest'});
         ctx.notify('已彻底消化吸收');
       }
       return;
     }
 
     if (act === 'mod-gender') {
-      api.xenoAct('applyBodyMod', {targetKey: xeno.bodyModTarget, patch: {gender: el.dataset.gender}});
+      await api.xenoAct('applyBodyMod', {targetKey: xeno.bodyModTarget, patch: {gender: el.dataset.gender}});
       ctx.notify(`肉体性别已改造为：${el.dataset.gender}`);
       return;
     }
     if (act === 'mod-tail') {
-      api.xenoAct('applyBodyMod', {targetKey: xeno.bodyModTarget, patch: {predatorTail: el.dataset.tail}});
+      await api.xenoAct('applyBodyMod', {targetKey: xeno.bodyModTarget, patch: {predatorTail: el.dataset.tail}});
       ctx.notify('丸吞尾状态已更新');
       return;
     }
@@ -1185,8 +1185,8 @@ export function xenoApp(ctx) {
       const entity = getEntity(xeno, xeno.bodyModTarget || '__protagonist__') || xeno.protagonist;
       openVoicePoolPickerDialog(ctx, {
         currentValue: entity.voiceRole || '',
-        onSelect: (ref, label) => {
-          api.xenoAct('applyBodyMod', {
+        onSelect: async (ref, label) => {
+          await api.xenoAct('applyBodyMod', {
             targetKey: xeno.bodyModTarget,
             patch: {voiceRole: ref}
           });
@@ -1200,7 +1200,7 @@ export function xenoApp(ctx) {
       const bodyBuild = v.root.querySelector('#xeno-mod-body')?.value?.trim() ?? '';
       const physiology = v.root.querySelector('#xeno-mod-phys')?.value?.trim() ?? '';
       const voiceRole = v.root.querySelector('#xeno-mod-voice-role')?.value?.trim() ?? '';
-      api.xenoAct('applyBodyMod', {
+      await api.xenoAct('applyBodyMod', {
         targetKey: xeno.bodyModTarget,
         patch: {appearance, bodyBuild, physiology, voiceRole}
       });
@@ -1210,7 +1210,7 @@ export function xenoApp(ctx) {
     if (act === 'mod-save-cog') {
       const relationOverride = v.root.querySelector('#xeno-cog-relation')?.value?.trim() ?? '';
       const fakeMemory = v.root.querySelector('#xeno-cog-memory')?.value?.trim() ?? '';
-      api.xenoAct('applyCognitionMod', {
+      await api.xenoAct('applyCognitionMod', {
         targetKey: el.dataset.target || xeno.cogModTarget,
         relationOverride,
         fakeMemory
@@ -1221,47 +1221,47 @@ export function xenoApp(ctx) {
     if (act === 'mod-add-rule') {
       const text = v.root.querySelector('#xeno-cog-new-rule')?.value?.trim() || '';
       if (!text) { ctx.notify('请先输入常识改写词条内容', {error: true}); return; }
-      api.xenoAct('applyCognitionMod', {targetKey: el.dataset.target || xeno.cogModTarget, addRule: text});
+      await api.xenoAct('applyCognitionMod', {targetKey: el.dataset.target || xeno.cogModTarget, addRule: text});
       ctx.notify('已添加常识改写词条');
       return;
     }
     if (act === 'mod-preset-rule') {
-      api.xenoAct('applyCognitionMod', {targetKey: el.dataset.target || xeno.cogModTarget, addRule: el.dataset.rule});
+      await api.xenoAct('applyCognitionMod', {targetKey: el.dataset.target || xeno.cogModTarget, addRule: el.dataset.rule});
       ctx.notify('已植入预设常识词条');
       return;
     }
     if (act === 'mod-del-rule') {
-      api.xenoAct('applyCognitionMod', {targetKey: el.dataset.target || xeno.cogModTarget, removeRuleId: el.dataset.id});
+      await api.xenoAct('applyCognitionMod', {targetKey: el.dataset.target || xeno.cogModTarget, removeRuleId: el.dataset.id});
       return;
     }
     if (act === 'mod-toggle-rule') {
-      api.xenoAct('applyCognitionMod', {targetKey: el.dataset.target || xeno.cogModTarget, toggleRuleId: el.dataset.id});
+      await api.xenoAct('applyCognitionMod', {targetKey: el.dataset.target || xeno.cogModTarget, toggleRuleId: el.dataset.id});
       return;
     }
   });
 
-  v.on('change', '[data-change]', el => {
+  v.on('change', '[data-change]', async el => {
     const act = el.dataset.change;
     const xeno = xenoState();
-    if (act === 'change-carrier') { api.saveXeno({worldCarrier: el.value}); return; }
-    if (act === 'select-target') { api.xenoAct('selectTarget', {name: el.value}); return; }
+    if (act === 'change-carrier') { await api.saveXeno({worldCarrier: el.value}); return; }
+    if (act === 'select-target') { await api.xenoAct('selectTarget', {name: el.value}); return; }
     if (act === 'vore-predator') { vorePredatorKey = el.value; v.refresh(); return; }
     if (act === 'vore-item-loc') {
-      api.xenoAct('updateVore', {predatorKey: vorePredatorKey, entryId: el.dataset.id, patch: {location: el.value}});
+      await api.xenoAct('updateVore', {predatorKey: vorePredatorKey, entryId: el.dataset.id, patch: {location: el.value}});
       return;
     }
     if (act === 'vore-item-status') {
-      api.xenoAct('updateVore', {predatorKey: vorePredatorKey, entryId: el.dataset.id, patch: {status: el.value}});
+      await api.xenoAct('updateVore', {predatorKey: vorePredatorKey, entryId: el.dataset.id, patch: {status: el.value}});
       return;
     }
     if (act === 'vore-item-digest') {
-      api.xenoAct('updateVore', {predatorKey: vorePredatorKey, entryId: el.dataset.id, patch: {digestion: el.value}});
+      await api.xenoAct('updateVore', {predatorKey: vorePredatorKey, entryId: el.dataset.id, patch: {digestion: el.value}});
       return;
     }
-    if (act === 'select-body-mod-target') { api.xenoAct('selectBodyModTarget', {key: el.value}); return; }
-    if (act === 'select-cog-mod-target') { api.xenoAct('selectCogModTarget', {key: el.value}); return; }
+    if (act === 'select-body-mod-target') { await api.xenoAct('selectBodyModTarget', {key: el.value}); return; }
+    if (act === 'select-cog-mod-target') { await api.xenoAct('selectCogModTarget', {key: el.value}); return; }
     if (act === 'mod-voice-role') {
-      api.xenoAct('applyBodyMod', {
+      await api.xenoAct('applyBodyMod', {
         targetKey: xeno.bodyModTarget,
         patch: {voiceRole: el.value}
       });
@@ -1269,14 +1269,14 @@ export function xenoApp(ctx) {
       return;
     }
     if (act === 'mod-orifice') {
-      api.xenoAct('applyBodyMod', {
+      await api.xenoAct('applyBodyMod', {
         targetKey: xeno.bodyModTarget,
         patch: {orificeMods: {[el.dataset.slot]: el.value}}
       });
       return;
     }
     if (act === 'mod-venom') {
-      api.xenoAct('applyBodyMod', {
+      await api.xenoAct('applyBodyMod', {
         targetKey: xeno.bodyModTarget,
         patch: {orificeMods: {venomType: el.value}}
       });

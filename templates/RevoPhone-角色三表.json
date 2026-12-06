@@ -12,7 +12,7 @@
       "insertNode": "由手机写入。",
       "updateNode": "由手机更新；正文摘要由手机生成。",
       "deleteNode": "不要按剧情清空。",
-      "ddl": "CREATE TABLE rp_people ( -- RevoPhone角色\n  row_id INTEGER PRIMARY KEY, -- 行号\n  scope TEXT NOT NULL, -- 聊天标识\n  person_id TEXT NOT NULL, -- 角色ID\n  name TEXT NOT NULL, -- 姓名\n  identity TEXT NOT NULL, -- 身份\n  UNIQUE(scope, person_id)\n);"
+      "ddl": "CREATE TABLE rp_people ( -- RevoPhone角色\n  row_id INTEGER PRIMARY KEY, -- 行号\n  scope TEXT NOT NULL, -- 聊天标识\n  person_id TEXT NOT NULL, -- 角色ID\n  name TEXT NOT NULL, -- 姓名\n  identity TEXT NOT NULL, -- 身份\n  home_body TEXT NOT NULL DEFAULT '', -- 本体ID\n  UNIQUE(scope, person_id)\n);"
     },
     "content": [
       [
@@ -20,7 +20,8 @@
         "聊天标识",
         "角色ID",
         "姓名",
-        "身份"
+        "身份",
+        "本体ID"
       ]
     ],
     "updateConfig": {
@@ -75,7 +76,7 @@
       "insertNode": "由手机写入。",
       "updateNode": "由手机更新；正文摘要由手机生成。",
       "deleteNode": "不要按剧情清空。",
-      "ddl": "CREATE TABLE rp_bodies ( -- RevoPhone肉体外观\n  row_id INTEGER PRIMARY KEY, -- 行号\n  scope TEXT NOT NULL, -- 聊天标识\n  body_id TEXT NOT NULL, -- 肉体ID\n  appearance TEXT NOT NULL, -- 外观\n  bodyBuild TEXT NOT NULL, -- 体型\n  outerwear TEXT NOT NULL, -- 外搭\n  underwear TEXT NOT NULL, -- 内衣\n  privacyCover TEXT NOT NULL, -- 遮挡\n  accessories TEXT NOT NULL, -- 饰品\n  UNIQUE(scope, body_id)\n);"
+      "ddl": "CREATE TABLE rp_bodies ( -- RevoPhone肉体外观\n  row_id INTEGER PRIMARY KEY, -- 行号\n  scope TEXT NOT NULL, -- 聊天标识\n  body_id TEXT NOT NULL, -- 肉体ID\n  appearance TEXT NOT NULL, -- 外观\n  bodyBuild TEXT NOT NULL, -- 体型\n  outerwear TEXT NOT NULL, -- 外搭\n  underwear TEXT NOT NULL, -- 内衣\n  privacyCover TEXT NOT NULL, -- 遮挡\n  accessories TEXT NOT NULL, -- 饰品\n  gender TEXT NOT NULL DEFAULT '', -- 性别\n  physiology TEXT NOT NULL DEFAULT '', -- 生理特征\n  lowerBodyAppearance TEXT NOT NULL DEFAULT '', -- 下体外观\n  lowerBodyState TEXT NOT NULL DEFAULT '', -- 下体状态\n  coatPose TEXT NOT NULL DEFAULT '', -- 外套姿态\n  outerwearItemId TEXT NOT NULL DEFAULT '', -- 外搭装备ID\n  underwearItemId TEXT NOT NULL DEFAULT '', -- 内衣装备ID\n  privacyCoverItemId TEXT NOT NULL DEFAULT '', -- 遮挡装备ID\n  accessoriesItemId TEXT NOT NULL DEFAULT '', -- 饰品装备ID\n  UNIQUE(scope, body_id)\n);"
     },
     "content": [
       [
@@ -87,7 +88,16 @@
         "外搭",
         "内衣",
         "遮挡",
-        "饰品"
+        "饰品",
+        "性别",
+        "生理特征",
+        "下体外观",
+        "下体状态",
+        "外套姿态",
+        "外搭装备ID",
+        "内衣装备ID",
+        "遮挡装备ID",
+        "饰品装备ID"
       ]
     ],
     "updateConfig": {
@@ -142,7 +152,7 @@
       "insertNode": "由手机写入。",
       "updateNode": "由手机更新；正文摘要由手机生成。",
       "deleteNode": "不要按剧情清空。",
-      "ddl": "CREATE TABLE rp_links ( -- RevoPhone角色肉体关系\n  row_id INTEGER PRIMARY KEY, -- 行号\n  scope TEXT NOT NULL, -- 聊天标识\n  person_id TEXT NOT NULL, -- 角色ID\n  body_id TEXT NOT NULL, -- 肉体ID\n  state TEXT NOT NULL, -- 主控状态\n  UNIQUE(scope, person_id)\n);"
+      "ddl": "CREATE TABLE rp_links ( -- RevoPhone角色肉体关系\n  row_id INTEGER PRIMARY KEY, -- 行号\n  scope TEXT NOT NULL, -- 聊天标识\n  person_id TEXT NOT NULL, -- 角色ID\n  body_id TEXT NOT NULL, -- 肉体ID\n  state TEXT NOT NULL, -- 主控状态\n  visibleAppearance TEXT NOT NULL DEFAULT '', -- 当前外观\n  visibleBuild TEXT NOT NULL DEFAULT '', -- 当前体型\n  visibleWear TEXT NOT NULL DEFAULT '', -- 当前穿戴\n  UNIQUE(scope, person_id)\n);"
     },
     "content": [
       [
@@ -150,7 +160,10 @@
         "聊天标识",
         "角色ID",
         "肉体ID",
-        "主控状态"
+        "主控状态",
+        "当前外观",
+        "当前体型",
+        "当前穿戴"
       ]
     ],
     "updateConfig": {
