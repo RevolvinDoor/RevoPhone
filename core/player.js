@@ -10,6 +10,11 @@ export { audioKind, mp3FromFrame } from './audio-bytes.js';
 const stopped = () => new DOMException('已停止', 'AbortError');
 
 const copyLine = line => line ? { role: '', text: '', translation: '', emotion: '', ...structuredClone(line) } : null;
+export function hasVoiceForRoute(settings, route) {
+ return Boolean(route?.voice?.trim()
+  || (route?.engine === 'fish' && settings.connections.fish.params.references.length)
+  || (route?.engine === 'mini' && settings.connections.mini.params.timbre_weights.length));
+}
 function volumeValue(value) {
  const volume = Number(value);
  if (!Number.isFinite(volume)) throw new TypeError('音量必须是有效数字');
@@ -327,7 +332,7 @@ export class DialoguePlayer {
    if (signal?.aborted || !valid() || !s.general.cacheEnabled) break;
    if (line.narration) continue;
    const route = resolveLineRoute(s, line);
-   if (!route?.voice?.trim() && !(route?.engine === 'fish' && s.connections.fish.params.references.length) && !(route?.engine === 'mini' && s.connections.mini.params.timbre_weights.length)) continue;
+   if (!hasVoiceForRoute(s, route)) continue;
    const done = await this.make(line, route, s, signal || new AbortController().signal, () => {}, () => !signal?.aborted && valid());
    if (!done) break;
    try { await this.sink.warm?.(done.blob); } catch { /* Playback reports unsupported audio when requested. */ }
@@ -341,7 +346,7 @@ export class DialoguePlayer {
   const line = this.queue[index], s = this.settingsOverride || this.settings();
   if (line?.narration && s.narration?.voice !== 'role') return null;
   const route = line && resolveLineRoute(s, line);
-  if (!route?.voice?.trim() && !(route?.engine === 'fish' && s.connections.fish.params.references.length) && !(route?.engine === 'mini' && s.connections.mini.params.timbre_weights.length)) return null;
+  if (!hasVoiceForRoute(s, route)) return null;
   const made = this.make(line, route, s, signal, () => {}, () => !signal.aborted && this.valid());
   made.catch(() => {});
   made.then(value => value && this.sink.warm?.(value.blob)).catch(() => {});
@@ -379,7 +384,7 @@ export class DialoguePlayer {
     this.speaker = line.role;
     this.engine = route?.engine || '';
     this.requestKey = null;
-    if (!route?.voice?.trim() && !(route?.engine === 'fish' && s.connections.fish.params.references.length) && !(route?.engine === 'mini' && s.connections.mini.params.timbre_weights.length)) {
+    if (!hasVoiceForRoute(s, route)) {
      const targetRole = route?.voiceSourceRole || line.role;
      // Playing a whole reply goes on past speakers without a voice, so a story with more people than voices still plays
      // through; a single line stops and asks for a voice.

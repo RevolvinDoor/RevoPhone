@@ -2,14 +2,14 @@ import {createView, esc, heading} from './common.js';
 import {getEntity} from '../core/xeno.js';
 import {STATUS_OUTFIT_FIELDS} from '../core/character-status.js';
 import {sizeFor} from '../core/draw.js';
-import {vnPortraitRequest,VN_DEFAULT_POSE} from '../core/vn-portraits.js';
+import {vnPortraitRequest,vnTagList,VN_DEFAULT_POSE} from '../core/vn-portraits.js';
 
 export function visualNovelApp(ctx) {
   const {api} = ctx, v = createView(ctx,'vn');
   let selected = '', selectedLook = '', uploadScope = null;
   const state = () => api.getState();
   const cast = s => [...new Set([s.xeno.protagonist.name || '主角',...s.xeno.targets.map(row=>row.name),
-    ...s.routes.filter(row=>row.roleType!=='narrator').map(row=>row.name)].filter(Boolean))];
+    ...api.vnTavernNames(),...s.routes.filter(row=>row.roleType!=='narrator').map(row=>row.name)].filter(Boolean))];
   const portraitOf = (s,scope) => s.xeno.vnSprites?.find(row=>row.card===scope.cardKey && row.name===scope.name);
   function binding() {
     const scope = {name:selected,cardKey:api.vnCardKey(),chatKey:api.statusChatKey()};
@@ -65,33 +65,64 @@ export function visualNovelApp(ctx) {
         <p class="hint">${ref?.photo?'当前版本已有绑定立绘。':'可上传透明 PNG，或使用已有的角色形态图。'}</p>
       </section>`);
   };
-  function baseFor(s,scope) {
-    const entity = getEntity(s.xeno,scope.name) || (scope.name==='主角' ? s.xeno.protagonist : null);
-    return portraitOf(s,scope)?.base || s.routes.find(route=>route.name===scope.name)?.appearance
-      || [entity?.gender==='男' ? '1boy' : entity?.gender ? '1girl' : '',entity?.appearance,entity?.bodyBuild].filter(Boolean).join(', ');
-  }
   function outfitFor(s,scope) {
     const entity = getEntity(s.xeno,scope.name) || (scope.name==='主角' ? s.xeno.protagonist : null);
     return STATUS_OUTFIT_FIELDS.map(slot=>{
       const item = s.xeno.items.find(row=>row.id===entity?.outfit?.[slot+'ItemId']);
       const current = entity?.outfit?.[slot] || '';
+      if (slot==='outerwear' && entity?.outfit?.coatPose==='open' && item?.drawPromptOpen) return item.drawPromptOpen;
       return item?.drawPrompt || (/^(?:无|真空（无内衣）)$/.test(current) ? '' : current);
     }).filter(Boolean).join(', ');
   }
   const textField = (label,key,value,max) => `<label class="field"><span>${label}</span>
     <textarea class="xeno-textarea" data-portrait="${key}" maxlength="${max}" rows="2">${esc(value)}</textarea></label>`;
+  const baseField = ({base,source}) => `
+    ${textField('基础外貌 Tag','base',base,1800)}
+    ${source ? `<p class="hint">资料来源 · ${esc(source)}</p>` : ''}
+    <button class="xeno-mini-btn" type="button" data-extract title="使用设置中的文字模型">从角色资料提取英文 Tag</button>`;
+
+  function bindTagExtraction(d,scope) {
+    const button = d.body.querySelector('[data-extract]'), input = d.body.querySelector('[data-portrait="base"]');
+    const submit = d.body.querySelector('[data-apply]');
+    let pending;
+    d.onClose(()=>pending?.abort());
+    button.onclick = async () => {
+      if (submit.disabled) return;
+      const controller = new AbortController();
+      pending = controller;
+      button.disabled = submit.disabled = input.readOnly = true;
+      button.textContent = '正在提取…';
+      try {
+        checkScope(scope);
+        const tags = await api.vnAppearanceTags(scope.name,input.value,controller.signal);
+        if (!d.live) return;
+        checkScope(scope);
+        input.value = tags;
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+      } catch(error) {
+        if (!controller.signal.aborted && d.live) ctx.notify(error.message,{error:true});
+      } finally {
+        if (pending===controller) pending = null;
+        button.disabled = submit.disabled = input.readOnly = false;
+        button.textContent = '从角色资料提取英文 Tag';
+      }
+    };
+  }
 
   function editBase(scope) {
     const d = ctx.dialog('基础外貌词 · '+scope.name,
       `<p class="hint">记录稳定的脸、发型、瞳色和体态。服装与动作在生成时单独填写。</p>
-      ${textField('基础外貌词','base',baseFor(state(),scope),1800)}
+      ${baseField(api.vnAppearance(scope.name))}
       <div class="actions"><button type="button" class="primary" data-apply>保存基础词</button></div>`);
+    bindTagExtraction(d,scope);
     const save = d.body.querySelector('[data-apply]');
     save.onclick = async () => {
       save.disabled = true;
       try {
         checkScope(scope);
-        await api.xenoAct('setVnBase',{...scope,base:d.body.querySelector('textarea').value});
+        const value = d.body.querySelector('[data-portrait="base"]').value.trim(), base = vnTagList(value);
+        if (value && !base) throw Error('请先提取或手动填写英文外貌 Tag');
+        await api.xenoAct('setVnBase',{...scope,base});
         d.close(true); v.refresh(); ctx.notify('已保存基础外貌词');
       } catch(error) {save.disabled=false;ctx.notify(error.message,{error:true});}
     };
@@ -142,6 +173,7 @@ export function visualNovelApp(ctx) {
   function draw(scope,previous) {
     if (!api.drawReady()) throw Error(api.drawMissing?.() || '请先配置绘图引擎');
     const s = state(), variant = scope.variant, portrait = portraitOf(s,scope);
+    const appearance = api.vnAppearance(scope.name);
     const draft = previous || {
       label:variant?.label || '', triggers:variant?.triggers || '', clothes:variant?.clothes ?? outfitFor(s,scope),
       action:variant?.action || (variant ? '' : VN_DEFAULT_POSE), reuseSeed:true
@@ -149,31 +181,38 @@ export function visualNovelApp(ctx) {
     const {engine,params,gpt,comfy,styles,activeStyle} = s.draw;
     const model = engine==='gpt' ? gpt?.model : engine==='comfy' ? comfy?.model || '工作流' : params?.model;
     const style = (variant && portrait?.style) || styles.find(row=>row.id===activeStyle);
-    const base = baseFor(s,scope);
     const d = ctx.dialog('生成立绘 · '+scope.name,
       `${variant ? `<label class="field"><span>版本名称</span><input class="xeno-input" data-portrait="label" maxlength="60" value="${esc(draft.label)}"></label>
       <label class="field"><span>触发词（在该角色可见台词中匹配，逗号分隔）</span><input class="xeno-input" data-portrait="triggers" maxlength="300" value="${esc(draft.triggers)}"></label>` : ''}
+      ${baseField({...appearance,base:draft.base ?? appearance.base})}
       ${textField('本次穿搭','clothes',draft.clothes,1000)}
       ${textField('本次动作或表情','action',draft.action,600)}
       ${variant && portrait?.seed>=0 && portrait.engine===engine && (!portrait.model || portrait.model===model)
         ? `<label class="field"><input type="checkbox" data-portrait-seed ${draft.reuseSeed?'checked':''}> 复用默认立绘种子</label>` : ''}
-      <label class="field"><span>最终提示词</span><textarea class="xeno-textarea" data-prompt rows="4" readonly></textarea></label>
+      <label class="field"><span>发给绘图引擎的角色词</span><textarea class="xeno-textarea" data-person-prompt rows="3" readonly></textarea></label>
+      <label class="field"><span>构图与画风</span><textarea class="xeno-textarea" data-prompt rows="2" readonly></textarea></label>
       <div class="actions"><button class="primary" type="button" data-apply>生成预览</button></div>`);
     const read = key => d.body.querySelector('[data-portrait="'+key+'"]')?.value.trim() || '';
-    const form = () => ({label:read('label'),triggers:read('triggers'),clothes:read('clothes'),action:read('action'),
+    const form = () => ({base:read('base'),label:read('label'),triggers:read('triggers'),clothes:read('clothes'),action:read('action'),
       reuseSeed:d.body.querySelector('[data-portrait-seed]')?.checked === true});
-    const request = () => vnPortraitRequest({...form(),base,style,portrait,variant,engine,model});
-    const refresh = () => { d.body.querySelector('[data-prompt]').value = request().prompt; };
+    const request = values => vnPortraitRequest({...values,style,portrait,variant,engine,model});
+    const refresh = () => {
+      const {prompt,characters} = request(form());
+      d.body.querySelector('[data-prompt]').value = prompt;
+      d.body.querySelector('[data-person-prompt]').value = characters[0]?.prompt || '';
+    };
     d.body.addEventListener('input',refresh); refresh();
+    bindTagExtraction(d,scope);
     const submit = d.body.querySelector('[data-apply]');
     submit.onclick = async () => {
       submit.disabled = true;
       try {
         checkScope(scope);
         const values = form();
+        if (!vnTagList(values.base)) throw Error('请先提取或手动填写角色的英文外貌 Tag');
         if (variant && (!values.label || !values.action)) throw Error('请填写变体名称和动作或表情');
-        const {prompt,negative,seed} = request();
-        const input = {prompt,negative,params:{...sizeFor(params,'竖'),seed},name:'立绘-'+scope.name,
+        const {prompt,negative,characters,seed} = request(values);
+        const input = {prompt,negative,characters,params:{...sizeFor(params,'竖'),seed},name:'立绘-'+scope.name,
           label:'视觉小说立绘',key:'vn:'+crypto.randomUUID(),allowPaid:false};
         let result, approved = false;
         try {result=await api.generateImage(input);}
@@ -190,7 +229,8 @@ export function visualNovelApp(ctx) {
         if (d.live===false && !approved) return;
         checkScope(scope);
         d.close(true);
-        await review(variant ? {...scope,variant:{id:variant.id,...values}} : scope,values,result,style);
+        const {label,triggers,clothes,action} = values;
+        await review(variant ? {...scope,variant:{id:variant.id,label,triggers,clothes,action}} : scope,values,result,style);
       } catch(error) {ctx.notify(error.message,{error:true});}
       finally {submit.disabled=false;}
     };
