@@ -47,6 +47,7 @@ export function visualNovelApp(ctx) {
           ${narrators.roles.map(role=>`<option value="${esc(role.id)}" ${role.id===narrators.selected?'selected':''}>${esc(role.name)}</option>`).join('')}
         </select></label>
         ${narrators.roles.length?'':'<p class="hint">先在「角色」里给一个角色设置音色。</p>'}
+        ${floors.length?'<p class="hint">舞台里点文字继续。可单独开随页语音和旁白。</p>':''}
         ${floors.length?'':'<p class="hint">先在酒馆打开并显示要播放的正文。</p>'}
       </section>
       <section class="xeno-module-card">

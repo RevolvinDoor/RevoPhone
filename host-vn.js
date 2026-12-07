@@ -3,22 +3,38 @@ import {NARRATOR} from './core/narration.js';
 import {tagTextAnswer} from './core/draw.js';
 import {effectiveEntityView,getEntity,resolveLineRoute} from './core/xeno.js';
 import {hasVoiceForRoute} from './core/player.js';
+import {pages as paginate} from './core/vn-presentation.js';
 // Read the host's rendered message, after regex filters and markdown processing.
-const IGNORE = 'button,input,textarea,select,script,style,template,iframe,pre,[data-sttts-owned="lint"],[role="button"],[data-sttts-wave]';
+const IGNORE = 'button,input,textarea,select,script,style,template,noscript,iframe,pre,think,thinking,[data-sttts-owned="lint"],[role="button"],[data-sttts-wave]';
 const BLOCK = new Set(['P','DIV','LI','BLOCKQUOTE','SECTION','H1','H2','H3','H4','HR']);
+const NO_OVERFLOW = /^(hidden|clip)$/;
 
 function visible(el) {
-  if (el.hidden || el.getAttribute('aria-hidden') === 'true') return false;
-  const style = el.ownerDocument.defaultView.getComputedStyle(el);
-  return style.display !== 'none' && style.visibility !== 'hidden' && style.visibility !== 'collapse'
-    && style.contentVisibility !== 'hidden' && style.opacity !== '0';
+  if (el.hidden || el.getAttribute('aria-hidden')?.toLowerCase()==='true') return false;
+  const s = el.ownerDocument.defaultView.getComputedStyle(el);
+  if (s.display==='none' || ['hidden','collapse'].includes(s.visibility) || s.contentVisibility==='hidden'
+    || Number(s.opacity)===0 || /\bopacity\(0(?:\.0+)?%?\)/.test(s.filter)) return false;
+  const rect = /^rect\(([^)]+)\)$/.exec(s.clip)?.[1].split(/[,\s]+/).map(parseFloat);
+  if (rect?.length===4 && (rect[1]<=rect[3] || rect[2]<=rect[0])) return false;
+  const inset = /^inset\(([^)]+)\)$/.exec(s.clipPath)?.[1].split(/\s+round\s+/)[0].trim().split(/\s+/);
+  const percent = value => /^\d+(?:\.\d+)?%$/.test(value) ? parseFloat(value) : 0;
+  if (inset) {
+    const [top,right=top,bottom=top,left=right] = inset;
+    if (percent(top)+percent(bottom)>=100 || percent(left)+percent(right)>=100) return false;
+  }
+  if (/^circle\(0(?:px|%)?(?:\s|\))/.test(s.clipPath)) return false;
+  if (s.display!=='contents' && (NO_OVERFLOW.test(s.overflowX) || NO_OVERFLOW.test(s.overflowY) || s.transform!=='none')) {
+    const box = el.getBoundingClientRect();
+    if (s.transform!=='none' && (!box.width || !box.height)) return false;
+    if (NO_OVERFLOW.test(s.overflowX) && box.width<=1 || NO_OVERFLOW.test(s.overflowY) && box.height<=1) return false;
+  }
+  return true;
 }
 
-function pictureSource(img) {
-  const source = img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src');
+function pictureUrl(source,base) {
   if (!source) return '';
   try {
-    const url = new URL(source,img.baseURI);
+    const url = new URL(source,base);
     return ['https:','http:','blob:'].includes(url.protocol) || /^data:image\/(?:png|jpeg|webp|gif|avif);base64,/i.test(source)
       ? url.href : '';
   } catch { return ''; }
@@ -104,7 +120,7 @@ export function visibleStoryPages(box,{id,speaker='',lines=[],marker}={}) {
     const value = dialogueText(line.translation || line.text);
     if (value) byText.set(value,byText.has(value) ? null : line);
   }
-  let text = '';
+  let text = '', concealed = false;
   const flush = () => {
     const display = text.trim();
     if (display) {
@@ -116,31 +132,40 @@ export function visibleStoryPages(box,{id,speaker='',lines=[],marker}={}) {
     text = '';
   };
   function walk(node, utterance = false) {
-    if (node.nodeType === 3) { text += node.nodeValue; return; }
-    if (node.nodeType !== 1 || !visible(node)) return;
+    if (node.nodeType===3) {
+      if (node.parentElement.ownerDocument.defaultView.getComputedStyle(node.parentElement).fontSize==='0px') {
+        if (utterance && compact(node.nodeValue)) concealed = true;
+      } else text += node.nodeValue;
+      return;
+    }
+    if (node.nodeType!==1) return;
+    if (!visible(node) || (node.tagName==='DETAILS' && !node.open)) {
+      if (utterance && compact(node.textContent)) concealed = true;
+      return;
+    }
     if (node.matches(IGNORE)) {
       if (node.matches('button.sttts-pic-zoom') && node.closest('[data-sttts-pic]')?.dataset.stttsToken === marker) {
         for (const image of node.querySelectorAll('img')) walk(image,utterance);
       }
       return;
     }
-    if (node.tagName === 'DETAILS' && !node.open) return;
     if (node.tagName === 'BR') { text += '\n'; return; }
     if (!utterance && node.dataset.stttsToken === marker && node.hasAttribute('data-sttts-line')) {
       const line = lines[Number(node.dataset.stttsLine)];
       const translation = node.querySelector('[data-sttts-translation]');
       if (line && translation) {
         flush();
+        concealed = false;
         walk(translation,true);
         if (compact(text)) pages.push({id,text:text.trim(),speaker:line.role || speaker,
-          audio:dialogueText(text)===dialogueText(line.translation || line.text) ? line : null});
+          audio:!concealed && dialogueText(text)===dialogueText(line.translation || line.text) ? line : null});
         text = '';
         return;
       }
     }
     if (node.tagName === 'IMG') {
       if (utterance) return;
-      const image = pictureSource(node);
+      const image = pictureUrl(node.getAttribute('src') || node.currentSrc,node.baseURI);
       if (image) { flush(); pages.push({id,image}); }
       return;
     }
@@ -170,8 +195,29 @@ export function vnVoiceLine(state,card,page) {
   throw Error('请在小手机「视觉小说」中选择已配置音色的旁白角色');
 }
 
+/** Convert only checked DOM pages into the stage's events. */
+export function vnSteps(pages, {user=false,isNarrated=()=>false}={}) {
+  return pages.flatMap((page,index)=>{
+    const {id,text,speaker,audio,image} = page;
+    if (image) return [{id,kind:'bg',url:image},{id,kind:'narrate',text:'',imageOnly:true}];
+    const pieces = paginate(text);
+    const narrated = !!audio && (audio.narration || isNarrated(audio));
+    return pieces.map((chunk,part)=>({
+      id,kind:speaker?'say':'narrate',role:speaker,text:chunk,user,narrated,part,line:index,emotion:audio?.emotion || '',
+      audio:narrated ? {...audio,text:chunk,translation:chunk} : audio
+    }));
+  });
+}
+
+const LOOK = {speed:2,wait:1,font:'m',box:'night',opacity:.88,effects:true};
+const FLOOR = '#chat .mes[mesid] .mes_text';
+const changed = '正文显示已变化，请重新打开视觉小说';
+
 export function createVisualNovel({doc = document, context, backend, messageLines, onVoiceStart, marker, notice}) {
-  let closeStage;
+  let active = null, stageCode, opening = 0;
+  const chatKey = ctx => ctx?.getCurrentChatId?.() ?? ctx?.chatId ?? ctx?.chat;
+  const generating = ctx => ctx?.streamingProcessor?.isFinished===false || ctx?.isGenerating===true || ctx?.is_generating===true;
+
   function narrators(state,card) {
     return {selected:selectedNarrator(state,card),roles:state.routes.filter(role=>canVoice(state,{role:role.name}))
       .map(({id,name})=>({id,name}))};
@@ -183,145 +229,203 @@ export function createVisualNovel({doc = document, context, backend, messageLine
     if (!id) delete vnVoices[card];
     backend.saveNarration({vnVoices});
   }
-  function floors() {
-    const ctx = context(), chat = ctx?.chat || [];
-    const generating = ctx?.streamingProcessor?.isFinished===false || ctx?.isGenerating===true || ctx?.is_generating===true;
-    return [...doc.querySelectorAll('#chat .mes[mesid] .mes_text')].flatMap(box=>{
-      const id = Number(box.closest('[mesid]').getAttribute('mesid')), message = chat[id];
-      if (!message || message.is_system || box.querySelector('textarea')) return [];
-      if (generating && !message.is_user && id===chat.length-1) return [];
-      const lines = message.is_user ? [] : messageLines({raw:message.mes || ''});
-      const pages = visibleStoryPages(box,{id,lines,marker,speaker:message.is_user ? message.name || context()?.name1 : ''});
-      return pages.length ? [{id,box,name:message.name || '',pages}] : [];
-    });
+
+  function floor(box,ctx,waitForReply=true) {
+    const id = Number(box.closest('[mesid]').getAttribute('mesid')), message = ctx?.chat?.[id];
+    if (!message || message.is_system || box.querySelector('textarea')) return null;
+    if (waitForReply && generating(ctx) && !message.is_user && id===ctx.chat.length-1) return null;
+    const lines = message.is_user ? [] : messageLines({raw:message.mes || ''});
+    const pages = visibleStoryPages(box,{id,lines,marker,speaker:message.is_user ? message.name || ctx.name1 : ''});
+    return pages.length ? {id,box,message,pages} : null;
+  }
+  function floors(ctx = context()) {
+    return [...doc.querySelectorAll(FLOOR)].map(box=>floor(box,ctx)).filter(Boolean);
+  }
+  function unlockAudio() {
+    // Resume during the tap that opens the stage or enables automatic speech.
+    try { Promise.resolve(backend.player.sink?.unlock?.()).catch(()=>{}); } catch { /* The player reports audio errors on playback. */ }
   }
 
-  function open(from) {
-    const entries = floors();
+  async function open(from) {
+    const request = ++opening;
+    const ctx = context(), key = chatKey(ctx), card = backend.cardKey();
+    const entries = floors(ctx);
     if (!entries.length) throw Error('当前聊天没有已显示的正文楼层');
-    const index = from === 'first' ? 0 : from == null || from === 'latest' ? entries.length-1 : entries.findIndex(row=>row.id===Number(from));
-    if (index < 0) throw Error('该楼层没有可播放正文');
-    closeStage?.();
-    const pages = entries.slice(index).flatMap(row=>row.pages);
-    const state = backend.cardState();
-    const card = backend.cardKey();
-    const background = tavernBackground(doc);
-    const sprites = new Map((state.xeno.vnSprites || []).filter(row=>row.card===card).map(row=>[row.name,row]));
-    const portraits = new Map([state.xeno.protagonist,...state.xeno.targets].filter(row=>row.name && row.portraitData)
-      .map(row=>[row.name,row.portraitData]));
-    const dialog = doc.createElement('dialog');
-    dialog.className = 'sttts-vn';
-    dialog.setAttribute('aria-label','视觉小说');
-    dialog.innerHTML = `<div class="sttts-vn-backdrop" aria-hidden="true"></div>
-      <header><span data-vn-floor></span><button type="button" data-vn-close>退出</button></header>
-      <div class="sttts-vn-canvas"><img data-vn-picture alt="正文插图" hidden><img data-vn-sprite alt="角色立绘" hidden></div>
-      <section class="sttts-vn-caption" aria-live="polite"><strong data-vn-speaker></strong><p data-vn-text></p></section>
-      <nav aria-label="视觉小说翻页"><button type="button" data-vn-prev>上一页</button>
-      <div class="sttts-vn-voice"><button type="button" data-vn-audio>播放语音</button><small data-vn-voice-status role="status"></small></div>
-      <button type="button" data-vn-next>下一页</button></nav>`;
-    const find = selector => dialog.querySelector('[data-vn-'+selector+']');
-    const backdrop = dialog.querySelector('.sttts-vn-backdrop');
-    if (background) Object.assign(backdrop.style,background);
-    const urls = new Map();
-    const player = backend.player;
-    const audio = find('audio'), voiceStatus = find('voice-status');
-    let cursor = 0, ticket = 0, voiceEpoch = null, unsubscribe;
-    function showVoice(state) {
-      audio.textContent = state && !['idle','error'].includes(state.phase) ? '停止语音' : '播放语音';
-      voiceStatus.textContent = state?.message || '';
+    const latest = entries.findLastIndex(row=>!row.message.is_user);
+    const previous = entries[latest-1], reply = entries[latest];
+    const start = from==='first' ? 0 : from==null || from==='latest' ? (
+      previous?.message.is_user && previous.id===reply.id-1 ? latest-1 : latest>=0 ? latest : entries.length-1)
+      : entries.findIndex(row=>row.id===Number(from));
+    if (start<0) throw Error('该楼层没有可播放正文');
+    let state = backend.cardState();
+    if (state.general.voiceEnabled!==false && state.narration.vnPlayback?.voice) unlockAudio();
+    const {openVnStage} = await (stageCode ||= import('./vn-stage.js').catch(error=>{stageCode=null;throw error;}));
+    if (request!==opening || key!==chatKey(context()) || card!==backend.cardKey()) return false;
+    active?.stage.close(false);
+
+    state = backend.cardState();
+    let stage, voiceEpoch = null, cursor = entries[start].id;
+    let refresh = 0, endTimer = 0, unsubscribe, observer;
+    const win = doc.defaultView, player = backend.player, rendered = new Map(), photos = new Map();
+    const canRead = () => active?.stage===stage && key===chatKey(context()) && card===backend.cardKey();
+    const look = () => ({...LOOK,...state.narration.vnPlayback});
+    const boxFor = id => doc.querySelector(`#chat .mes[mesid="${id}"] .mes_text`);
+    const consistent = (id = null) => {
+      if (!canRead()) return false;
+      const ctxNow = context();
+      const stored = id==null ? rendered.values() : [rendered.get(id)].filter(Boolean);
+      for (const before of stored) {
+        const box = boxFor(before.id);
+        const now = box && floor(box,ctxNow,false);
+        if (!now || JSON.stringify(now.pages)!==before.snapshot) return false;
+      }
+      return true;
+    };
+    const valid = id => {
+      if (consistent(id)) return true;
+      notice(changed);
+      return false;
+    };
+
+    function next() {
+      const ctxNow = context();
+      if (!canRead()) return null;
+      for (const box of doc.querySelectorAll(FLOOR)) {
+        const id = Number(box.closest('[mesid]').getAttribute('mesid'));
+        if (id<cursor) continue;
+        const row = floor(box,ctxNow);
+        if (!row) continue;
+        cursor = id+1;
+        rendered.set(id,{id,snapshot:JSON.stringify(row.pages)});
+        return {id,steps:vnSteps(row.pages,{user:row.message.is_user,isNarrated:line=>!canVoice(state,line)})};
+      }
+      return null;
     }
-    function playback(state) {
-      if ((state.type && state.type!=='playback') || voiceEpoch===null) return;
-      if (player.epoch!==voiceEpoch) {voiceEpoch=null;showVoice();return;}
-      if (['idle','error'].includes(state.phase)) voiceEpoch = null;
-      showVoice(state);
-    }
+
     function stopAudio() {
       const owned = voiceEpoch!==null && player.epoch===voiceEpoch;
       voiceEpoch = null;
       if (owned) player.stop();
-      showVoice();
+      stage?.status('idle');
     }
-    function close(restore = true) {
-      if (closeStage !== close) return;
-      closeStage = null;
-      unsubscribe?.();
-      stopAudio();
-      for (const url of urls.values()) URL.revokeObjectURL(url);
-      dialog.close(); dialog.remove();
-      if (restore) entries.find(row=>row.id===pages[cursor].id)?.box.scrollIntoView({block:'center'});
+    function playback(event) {
+      if (event.type==='settings' || event.type==='xeno') {state=backend.cardState();stage.refresh();return;}
+      if (event.type!=='playback' || voiceEpoch===null) return;
+      if (player.epoch!==voiceEpoch) {voiceEpoch=null;stage.status('idle');return;}
+      if (['idle','error'].includes(event.phase)) voiceEpoch=null;
+      stage.status(event.phase);
+      if (event.phase==='error') notice(event.message);
     }
-    async function draw(delta = 0) {
-      const next = Math.max(0,Math.min(pages.length-1,cursor+delta));
-      if (delta && next===cursor) return;
-      cursor = next;
-      const page = pages[cursor], aim = ++ticket;
-      stopAudio();
-      find('floor').textContent = '第 '+page.id+' 楼 · '+(cursor+1)+' / '+pages.length;
-      find('speaker').textContent = page.speaker || '';
-      find('text').textContent = page.text || '';
-      dialog.querySelector('.sttts-vn-caption').hidden = !page.text;
-      find('prev').disabled = !cursor;
-      find('next').textContent = cursor === pages.length-1 ? '完成' : '下一页';
-      audio.hidden = !page.audio;
-      find('picture').hidden = !page.image;
-      if (page.image) find('picture').src = page.image;
-      else find('picture').removeAttribute('src');
-      if (!background) {
-        const bg = pages.slice(0,cursor+1).findLast(row=>row.image)?.image;
-        backdrop.classList.toggle('soft',Boolean(bg));
-        backdrop.style.backgroundImage = bg ? 'url('+JSON.stringify(bg)+')' : '';
-      }
-      const sprite = find('sprite');
-      sprite.hidden = true; sprite.removeAttribute('src');
-      if (!page.speaker) return;
-      const portrait = sprites.get(page.speaker);
-      let url;
-      for (const id of new Set([pickVnPortrait(portrait,page.text),portrait?.photo].filter(Boolean))) {
-        url = urls.get(id);
-        if (!url) {
-          const photo = await backend.library.getPhoto(id).catch(()=>null);
-          if (closeStage !== close || aim !== ticket) return;
-          if (photo?.blob) { url = URL.createObjectURL(photo.blob); urls.set(id,url); }
-        }
-        if (url) break;
-      }
-      url ||= portraits.get(page.speaker);
-      const face = context()?.characters?.find(row=>row.name===page.speaker)?.avatar;
-      if (!url && face && face!=='none') url = '/thumbnail?type=avatar&file='+encodeURIComponent(face);
-      if (url && closeStage===close && aim===ticket) { sprite.src = url; sprite.alt = page.speaker+'的立绘'; sprite.hidden = false; }
-    }
-    const next = () => cursor === pages.length-1 ? close() : draw(1);
-    find('close').onclick = () => close();
-    find('prev').onclick = () => draw(-1);
-    find('next').onclick = next;
-    audio.onclick = () => {
-      if (voiceEpoch!==null) {stopAudio();return;}
-      const page = pages[cursor], aim = ticket;
-      if (!page.audio) return;
+    function play(step,manual=false) {
+      if (!valid(step.id)) {stage.close(false);return;}
+      if (state.general.voiceEnabled===false) {if (manual) notice('请先打开 RevoPhone 正文语音');return;}
       try {
-        const s = backend.cardState();
-        if (s.general.voiceEnabled===false) throw Error('请先在 RevoPhone 设置中打开正文语音');
-        const line = vnVoiceLine(s,card,page);
+        const line = vnVoiceLine(state,card,step);
+        if (!line) {if (manual) notice('本页没有可播放语音');return;}
         onVoiceStart?.();
-        const config = line.narration ? {...s,narration:{...s.narration,voice:'role'}} : s;
-        player.start([line],()=>closeStage===close && aim===ticket,config);
+        const config = line.narration ? {...state,narration:{...state.narration,voice:'role'}} : state;
+        player.start([line],()=>consistent(step.id),config);
         voiceEpoch = player.epoch;
-        playback(player.snapshot());
-      } catch(error) {showVoice({phase:'error',message:error.message});}
-    };
-    dialog.addEventListener('cancel',event=>{event.preventDefault();close();});
-    dialog.addEventListener('keydown',event=>{
-      if (event.key==='ArrowRight' || event.key==='ArrowLeft') {
-        event.preventDefault(); if(event.key==='ArrowRight')next();else draw(-1);
+        playback({type:'playback',...player.snapshot()});
+      } catch(error) {if (manual) notice(error.message);}
+    }
+
+    function photo(id) {
+      if (photos.has(id)) return photos.get(id);
+      const pending = backend.library.getPhoto(id).then(row=>{
+        const url = !stage.closed && row?.blob ? URL.createObjectURL(row.blob) : '';
+        photos.set(id,url);
+        return url;
+      }).catch(()=>{photos.delete(id);return '';});
+      photos.set(id,pending);
+      return pending;
+    }
+    function sprite(name,how) {
+      const portrait = state.xeno.vnSprites?.find(row=>row.card===card && row.name===name);
+      const id = pickVnPortrait(portrait,how.line,{...how,name});
+      const entity = [state.xeno.protagonist,...state.xeno.targets].find(row=>row.name===name);
+      const fallback = pictureUrl(entity?.portraitData,doc.baseURI);
+      if (!id) return fallback;
+      const base = portrait.photo;
+      const useBase = () => base && id!==base ? Promise.resolve(photo(base)).then(url=>url || fallback) : fallback;
+      const primary = photo(id);
+      return typeof primary==='string' ? primary || useBase() : primary.then(url=>url || useBase());
+    }
+
+    function send(text) {
+      const ctxNow = context();
+      if (generating(ctxNow)) throw Error('酒馆还在写上一条，请稍候');
+      const box = doc.querySelector('#send_textarea'), button = doc.querySelector('#send_but');
+      if (!box || !button || !visible(button) || button.disabled) throw Error('酒馆暂时无法发送');
+      if (!text) throw Error('请填写接下来的剧情');
+      // The Tavern input stays behind the stage, so preserve an unrelated draft there.
+      if (box.value.trim() && box.value.trim()!==text) throw Error('酒馆输入框还有草稿，请先处理这段草稿');
+      box.value = text;
+      box.dispatchEvent(new win.Event('input',{bubbles:true}));
+      button.click();
+      return true;
+    }
+    function queueUpdate() {
+      if (refresh || !canRead()) return;
+      refresh = win.requestAnimationFrame(()=>{
+        refresh = 0;
+        if (!valid()) stage.close(false);
+        else stage.more();
+      });
+    }
+
+    const title = ctx?.groupId ? ctx.groups?.find(row=>String(row.id)===String(ctx.groupId))?.name : ctx?.name2;
+    stage = openVnStage({
+      doc,source:{next,valid,pending:()=>generating(context())},look,voice:{
+        play,stop:stopAudio,on:()=>state.general.voiceEnabled!==false,
+        available:step=>{
+          if (!step?.audio) return false;
+          try {return Boolean(vnVoiceLine(state,card,step));} catch {return false;}
+        }
+      },
+      save:patch=>{
+        if (patch.voice) unlockAudio();
+        const vnPlayback = {...state.narration.vnPlayback,...patch};
+        try {
+          backend.saveNarration({vnPlayback});
+          state = backend.cardState();
+        } catch(error) {notice(error.message);}
+      },
+      title,scene:tavernBackground(doc),sprite,send,
+      face:(name,user)=>{
+        const card = context()?.characters?.find(row=>displayName(row)===name);
+        return !user && card?.avatar && card.avatar!=='none' ? '/thumbnail?type=avatar&file='+encodeURIComponent(card.avatar) : '';
+      },
+      onClose:id=>{
+        if (active?.stage===stage) active=null;
+        observer?.disconnect();
+        win.cancelAnimationFrame(refresh);
+        win.clearTimeout(endTimer);
+        unsubscribe?.();
+        for (const url of photos.values()) if (typeof url==='string' && url) URL.revokeObjectURL(url);
+        if (id!=null) boxFor(id)?.scrollIntoView({block:'center'});
       }
     });
-    doc.body.append(dialog);
-    try { dialog.showModal(); } catch(error) { dialog.remove(); throw error; }
-    closeStage = close;
-    unsubscribe = backend.subscribe(playback);
-    draw().catch(error=>notice(error.message));
+    active={stage,rendered:queueUpdate,ended(){
+      queueUpdate();
+      win.clearTimeout(endTimer);
+      endTimer = win.setTimeout(()=>{if (valid()) stage.more(); if (!generating(context())) stage.failed();},800);
+    }};
+    unsubscribe=backend.subscribe(playback);
+    const host = doc.getElementById('chat');
+    if (win.MutationObserver) {
+      observer=new win.MutationObserver(records=>{
+        if (records.some(({target})=>!target.closest?.('[data-sttts-wave]'))) queueUpdate();
+      });
+      const attributes={attributes:true,attributeFilter:['class','style','hidden','aria-hidden','open','src']};
+      if (host) observer.observe(host,{...attributes,childList:true,characterData:true,subtree:true});
+      if (doc.head) observer.observe(doc.head,{childList:true,characterData:true,subtree:true,attributes:true});
+      observer.observe(doc.body,attributes);
+    }
+    return true;
   }
-  return {open, close:()=>closeStage?.(false), choices:()=>floors().map(({id,name})=>({id,name})),
-    narrators:()=>narrators(backend.cardState(),backend.cardKey()), selectNarrator};
+
+  return {open,close:()=>{opening++;active?.stage.close(false);},back:()=>active?.stage.backAction(),
+    rendered:()=>active?.rendered(),ended:()=>active?.ended(),choices:()=>floors().map(({id,message})=>({id,name:message.name || ''})),
+    narrators:()=>narrators(backend.cardState(),backend.cardKey()),selectNarrator};
 }

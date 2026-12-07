@@ -391,7 +391,7 @@ function openPanel(roleId,preserveView=false){setTimeout(()=>{callIsland?.refres
 // They are laid only while the user touches the page: Chrome skips, on back, an entry a page added without the user's
 // touch. Each back uses one; every touch (and going one level deeper always takes one) lays them full again; when all
 // of ours is closed the rest are taken away. Entries left from before a reload are skipped on their own.
-const BACK_SPARE=6,OVER='.sttts-viewer,.sttts-ask';
+const BACK_SPARE=6,OVER='.sttts-viewer,.sttts-ask,.sttts-vn';
 let guards=0,unwinding=false;
 // A touch screen. Some Android browsers and app web views do not say (pointer: coarse): any touch point counts too.
 const touchBack=()=>!!(globalThis.matchMedia?.('(pointer: coarse)').matches||globalThis.matchMedia?.('(any-pointer: coarse)').matches||globalThis.navigator?.maxTouchPoints>0||'ontouchstart' in globalThis);
@@ -403,6 +403,7 @@ function syncBack(){if(oursOpen())armBack();else unarmBack();}
 /** One step back in what is on top: the stage, a picture or the box on the tavern page, a game, else the phone. */
 function stepBack(){
  const over=[...document.querySelectorAll(OVER)].at(-1);
+ if(over?.matches('.sttts-vn')){visualNovel?.back();return;}
  if(over){document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));return;}
  if(!panel?.open)return;
  let inside=false;try{inside=!!frame?.contentWindow?.stTtsBack?.();}catch{}
@@ -491,7 +492,7 @@ function connect(source){
   vnNarrators:()=>{check();return visualNovel.narrators();},
   selectVnNarrator:id=>{check();visualNovel.selectNarrator(String(id || ''));},
   vnChoices:()=>{check();return visualNovel?.choices() || [];},
-  openVn:from=>{check();visualNovel.open(from);panel?.close();},
+  openVn:async from=>{check();if(await visualNovel.open(from)){check();panel?.close();}},
   storyRewriteStatus:()=>{check();return storyRewriteControl.status();},
   setStoryRewriteAuto:value=>{check();return storyRewriteControl.setAuto(value);},
   openStoryRewriteSettings:()=>{check();return storyRewriteControl.openSettings();},
@@ -663,6 +664,8 @@ if(!ctx?.setExtensionPrompt||!ctx.generateRaw||!(ctx.messageFormatter?.addHook||
  for(const [event,group] of [['CHAT_DELETED',false],['GROUP_CHAT_DELETED',true]])if(ctx.eventTypes[event])subscribe(ctx.eventTypes[event],fileName=>xenoChatDeleted(fileName,group));
  for(const event of ['CHAT_CHANGED','MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],()=>{visualNovel?.close();storyTools?.close();player.stop('消息已变化');preparing?.abort();scheduleRender();});for(const event of ['CHARACTER_MESSAGE_RENDERED','MESSAGE_RECEIVED'])subscribe(ctx.eventTypes[event],scheduleRender);subscribe(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED,(id,type)=>{if(!rewriteGate.defer(id,'rendered',storyRendered,type))storyRendered(id);});
  visualNovel=createVisualNovel({context,backend,messageLines,onVoiceStart:()=>{playbackMessage=null;},marker,notice});
+ for(const event of ['CHARACTER_MESSAGE_RENDERED','MESSAGE_RECEIVED','USER_MESSAGE_RENDERED'])subscribe(ctx.eventTypes[event],()=>visualNovel?.rendered());
+ for(const event of ['GENERATION_ENDED','GENERATION_STOPPED'])subscribe(ctx.eventTypes[event],()=>visualNovel?.ended());
  storyTools=createStoryTools({hidden:()=>settings.general.hideStoryWaves===true,entry:()=>settings.general.storyTools!==false,message:currentMessage,valid:unchanged,notice,
  wave:(button,snap)=>{const owner=button.closest('[data-sttts-token]');return owner?.dataset.stttsToken===marker?messageLines(snap)[Number(owner.dataset.stttsLine)]:null;},
  actions:{download:async line=>{const file=await backend.audioFile({line});await saveFile(document,file.blob,file.name);},favorite:async line=>{const key=await player.lineKey(line);if(!key)throw Error('这句还没有生成语音，先播放一次');await backend.favoriteAudio(key);notice('已收藏');},

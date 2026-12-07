@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {normalizeVnPortrait,pickVnPortrait,vnPortraitRequest,vnPortraitSeed,vnTagList} from '../core/vn-portraits.js';
 import {buildImageRequest} from '../core/novelai.js';
-import {createVisualNovel,extractVnAppearanceTags,vnAppearancePreview,vnTavernNames,vnVoiceLine} from '../host-vn.js';
+import {createVisualNovel,extractVnAppearanceTags,visibleStoryPages,vnAppearancePreview,vnSteps,vnTavernNames,vnVoiceLine} from '../host-vn.js';
 import {normalizeNarration} from '../core/narration.js';
 import {normalizeRoute} from '../core/routes.js';
 import {freshState} from '../core/state.js';
@@ -13,6 +13,43 @@ test('旧版立绘沿用相册引用，变体按可见台词匹配且未命中�
   portrait.variants = [{photo:'wave',triggers:'挥手、招手'},{photo:'right',triggers:'右手挥手'}];
   assert.equal(pickVnPortrait(portrait,'她右手挥手。'),'right');
   assert.equal(pickVnPortrait(portrait,'她平静地说。'),'old');
+});
+
+test('动作匹配会参考角色旁边的可见叙述，忽略其他人的动作', () => {
+  const portrait = normalizeVnPortrait({card:'card',name:'林遥',photo:'old'});
+  portrait.variants = [{photo:'wave',triggers:'挥手'},{photo:'smile',triggers:'开心'}];
+  const opts = {name:'林遥',names:['林遥','许舟']};
+  assert.equal(pickVnPortrait(portrait,'我们走吧',{...opts,after:'林遥挥了挥手。'}),'wave');
+  assert.equal(pickVnPortrait(portrait,'我们走吧',{...opts,after:'许舟挥了挥手。'}),'old');
+  assert.equal(pickVnPortrait(portrait,'我们走吧',{...opts,emotion:'happy'}),'smile');
+});
+
+test('视觉小说只分镜已渲染文字和图，部分隐藏的台词无法交给配音', () => {
+  const doc = {baseURI:'https://example.test/',defaultView:{getComputedStyle:el=>({
+    display:'block',visibility:'visible',opacity:'1',overflowX:'visible',overflowY:'visible',transform:'none',fontSize:'16px',...el.styles
+  })}};
+  const text = nodeValue => ({nodeType:3,nodeValue,textContent:nodeValue});
+  const element = (tag,children=[],attrs={},styles={}) => {
+    const node = {nodeType:1,tagName:tag,dataset:{stttsToken:attrs['data-sttts-token'],stttsLine:attrs['data-sttts-line']},
+      ownerDocument:doc,baseURI:doc.baseURI,styles,childNodes:children,textContent:children.map(child=>child.textContent).join(''),
+      getAttribute:key=>attrs[key] ?? null,hasAttribute:key=>Object.hasOwn(attrs,key),
+      matches:()=>false,querySelector:()=>children.find(child=>child.hasAttribute?.('data-sttts-translation'))};
+    for (const child of children) child.parentElement = node;
+    return node;
+  };
+  const hidden = element('SPAN',[text('秘密')],{},{display:'none'});
+  const translation = element('SPAN',[text('外面'),hidden],{'data-sttts-translation':''});
+  const wave = element('SPAN',[translation],{'data-sttts-token':'own','data-sttts-line':'0'});
+  const picture = element('IMG',[],{src:'/visible.png'});
+  const hiddenPicture = element('IMG',[],{src:'/hidden.png'},{clipPath:'inset(50% 0%)'});
+  const box = element('DIV',[element('P',[text('旁白。')]),wave,picture,hiddenPicture]);
+  const rows = visibleStoryPages(box,{marker:'own',id:2,lines:[{role:'林遥',translation:'外面秘密',text:'原始语音秘密'}]});
+  assert.deepEqual(rows.map(row=>row.text || row.image),['旁白。','外面','https://example.test/visible.png']);
+  assert.equal(rows[1].audio,null);
+  const steps = vnSteps(rows);
+  assert.equal(steps[1].audio,null);
+  assert.deepEqual(steps.map(({kind})=>kind),['narrate','say','bg','narrate']);
+  assert.doesNotMatch(JSON.stringify(steps),/秘密|hidden\.png/);
 });
 
 test('立绘向绘图工作台提供构图和角色词，旧种子只在同引擎和模型复用', () => {

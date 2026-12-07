@@ -1,3 +1,5 @@
+import {doneBy,matchesVisualWord,visualEmotion,visualWordEmotion,visualWordHits} from './visual-emotion.js';
+
 const trim = (value,limit) => typeof value==='string' ? value.trim().slice(0,limit) : '';
 const seedOf = value => Number.isSafeInteger(value) && value>=0 ? value : -1;
 const parts = values => values.map(value=>String(value || '').trim()).filter(Boolean).join(', ');
@@ -47,12 +49,19 @@ export function vnPortraitRequest({base,clothes,action,variant}) {
   };
 }
 
-export function pickVnPortrait(portrait,text) {
-  let best = '', length = 0;
-  const line = String(text || '').toLowerCase();
+export function pickVnPortrait(portrait,text,{emotion='',context='',after='',name='',names=[]}={}) {
+  let best = '', score = -Infinity;
+  const feel = visualEmotion(emotion);
   for (const variant of portrait?.variants || []) {
     for (const word of variant.triggers.split(/[,，、\n]/).map(value=>value.trim().toLowerCase())) {
-      if (word.length>length && line.includes(word)) {best=variant.photo;length=word.length;}
+      if (!word) continue;
+      const beforeHits = visualWordHits(context,word).filter(hit=>!name || doneBy(context,hit.at,name,names));
+      const afterHits = visualWordHits(after,word).filter(hit=>!name || doneBy(after,hit.at,name,names));
+      const near = Math.min(...beforeHits.map(hit=>context.length-hit.end),...afterHits.map(hit=>hit.at));
+      const weight = Number.isFinite(near) ? 1000-near+word.length/100
+        : matchesVisualWord(text,word) ? 200+word.length
+        : matchesVisualWord(emotion,word) || (feel && visualWordEmotion(word)===feel) ? word.length : -Infinity;
+      if (weight>score) {best=variant.photo;score=weight;}
     }
   }
   return best || portrait?.photo || '';
