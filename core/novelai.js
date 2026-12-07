@@ -177,10 +177,14 @@ export function buildImageRequest({prompt, negative = '', characters = [], param
   return {body: {input: prompt, model: action === 'infill' ? inpaintModel(p.model) : p.model, action, parameters}, seed, params: p, refs: director.length};
 }
 
-// Reads the first PNG from a ZIP archive (stored or deflated) using the central directory.
+// Relays may return the image directly. NovelAI usually wraps it in a ZIP archive.
 export async function unzipFirstImage(buffer) {
   const bytes = new Uint8Array(buffer), view = new DataView(buffer);
   if (bytes[0] === 0x89 && bytes[1] === 0x50) return new Blob([bytes], {type: 'image/png'});
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return new Blob([bytes], {type: 'image/jpeg'});
+  if (bytes.length>=12 && view.getUint32(0)===0x52494646 && view.getUint32(8)===0x57454250) {
+    return new Blob([bytes], {type: 'image/webp'});
+  }
   let end = -1;
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) if (view.getUint32(i, true) === 0x06054b50) { end = i; break; }
   if (end < 0) throw Error('NovelAI 返回的内容无法识别');

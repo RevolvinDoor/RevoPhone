@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeVnPortrait,pickVnPortrait,vnPortraitRequest,vnPortraitSeed,vnTagList} from '../core/vn-portraits.js';
-import {buildImageRequest} from '../core/novelai.js';
+import {normalizeVnPortrait,pickVnPortrait,vnPortraitBackground,vnPortraitRequest,vnPortraitSeed,vnTagList} from '../core/vn-portraits.js';
+import {cutPortraitAt,cutPortraitBackground,transparentPortrait} from '../core/vn-cutout.js';
+import {buildImageRequest,unzipFirstImage} from '../core/novelai.js';
 import {createVisualNovel,extractVnAppearanceTags,visibleStoryPages,vnAppearancePreview,vnSteps,vnTavernNames,vnVoiceLine} from '../host-vn.js';
 import {normalizeNarration} from '../core/narration.js';
 import {normalizeRoute} from '../core/routes.js';
@@ -69,6 +70,48 @@ test('立绘向绘图工作台提供构图和角色词，旧种子只在同引�
   assert.equal(vnPortraitSeed(portrait,{engine:'gpt',params:{model}}),-1);
   assert.equal(vnPortraitSeed(portrait,{engine:'nai',params:{model:'nai-diffusion-4-5-full'}}),-1);
   assert.equal(vnPortraitSeed(null,{engine:'nai',params:{model}}),-1);
+});
+
+test('生成立绘时 V5 请求透明底，其他模型选和人物区分的底色', () => {
+  const request = vnPortraitRequest({base:'1girl, green hair',clothes:'blue jacket'});
+  const params = {model:'nai-diffusion-5-curated'};
+  const draw = {engine:'nai',params};
+  const alpha = vnPortraitBackground(draw,request.prompt,request.characters);
+  assert.match(alpha.tag,/transparent background/);
+  const {body} = buildImageRequest({...request,prompt:`${request.prompt}, ${alpha.tag}`,params:{...params,transparent:alpha.transparent}});
+  assert.equal(body.parameters.straight_alpha,true);
+  assert.equal(body.parameters.tag_hint_transparent_background,true);
+  const fallback = vnPortraitBackground(draw,request.prompt,request.characters,{inpaint:true});
+  assert.deepEqual(fallback,{tag:'simple background, solid color background, magenta background',transparent:false});
+  assert.deepEqual(vnPortraitBackground({engine:'gpt'},request.prompt,request.characters),fallback);
+  assert.deepEqual(vnPortraitBackground(draw,'white background',request.characters),{tag:'',transparent:false});
+});
+
+test('立绘去底保留与边缘隔开的同色区域，可以手动点掉残留', () => {
+  const width = 10, height = 9;
+  const data = new Uint8ClampedArray(width*height*4);
+  const pixel = (x,y) => (y*width+x)*4;
+  const alpha = (x,y) => data[pixel(x,y)+3];
+  for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
+    const subject = x>=2 && x<=7 && y>=2 && !(x===4 && y===4);
+    data.set(subject ? [70,50,120,255] : [234+x%3,235,237,255],pixel(x,y));
+  }
+  assert.equal(transparentPortrait(data),false);
+  assert.ok(cutPortraitBackground(data,width,height,36)>0);
+  assert.equal(alpha(0,0),0);
+  assert.equal(alpha(3,4),255);
+  assert.equal(alpha(4,4),255);
+  assert.equal(cutPortraitAt(data,width,height,4,4,36),1);
+  assert.equal(alpha(4,4),0);
+  assert.equal(alpha(3,4),255);
+  assert.equal(transparentPortrait(data),true);
+});
+
+test('NovelAI 连接直接返回 JPEG 或 WebP 时保留图片格式', async () => {
+  const jpeg = Uint8Array.of(255,216,255,224);
+  const webp = new TextEncoder().encode('RIFF\x00\x00\x00\x00WEBP');
+  assert.equal((await unzipFirstImage(jpeg.buffer)).type,'image/jpeg');
+  assert.equal((await unzipFirstImage(webp.buffer)).type,'image/webp');
 });
 
 test('视觉小说按卡选择旁白音色，完整台词仍用原角色，隐藏文本不补进请求', () => {

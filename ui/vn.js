@@ -2,6 +2,7 @@ import {createView, esc, heading} from './common.js';
 import {getEntity} from '../core/xeno.js';
 import {STATUS_OUTFIT_FIELDS} from '../core/character-status.js';
 import {vnPortraitRequest,vnTagList,VN_DEFAULT_POSE} from '../core/vn-portraits.js';
+import {reviewPortraitBackground} from './vn-cutout.js';
 
 export function visualNovelApp(ctx) {
   const {api} = ctx, v = createView(ctx,'vn');
@@ -17,13 +18,27 @@ export function visualNovelApp(ctx) {
   }
   function checkScope(scope) {
     if (v.disposed || api.statusChatKey?.()!==scope.chatKey || api.vnCardKey()!==scope.cardKey) {
-      throw Error('聊天已切换，图片已保留在相册');
+      throw Error('聊天或角色卡已切换，请重新操作');
     }
   }
   async function bind(scope,photo,details={}) {
     checkScope(scope);
     await api.xenoAct('setVnSprite',{...scope,photo,...details});
     v.refresh();
+  }
+  async function bindPicture(scope,source,{details={},recut=false}={}) {
+    const verify = ()=>checkScope(scope);
+    verify();
+    if (!source?.blob) throw Error('相册中的图片已不存在，请重新选图');
+    const blob = await reviewPortraitBackground(ctx,source.blob,{verify,always:recut});
+    if (!blob || (recut && blob===source.blob)) return false;
+    verify();
+    const changed = blob!==source.blob;
+    const sourceName = source.name || '立绘-'+scope.name;
+    const name = changed ? sourceName.replace(/\.[^.]+$/,'').slice(0,500)+'-透明.png' : sourceName;
+    const photo = changed || !source.id ? await api.addPhoto({name,blob,info:source.info}) : source;
+    await bind(scope,photo.id,recut ? {previousPhoto:source.id} : details);
+    return true;
   }
   v.refresh = () => {
     const s = state(), names = cast(s);
@@ -66,7 +81,7 @@ export function visualNovelApp(ctx) {
         <div class="xeno-row-controls"><button class="xeno-mini-btn" data-vn="upload">上传立绘</button>
         <button class="xeno-mini-btn" data-vn="album">从相册选</button>
         <button class="xeno-mini-btn" data-vn="draw">生成立绘</button>
-        ${ref?.photo ? '<button class="xeno-mini-btn" data-vn="view">查看立绘</button><button class="xeno-mini-btn" data-vn="clear">解除绑定</button>' : ''}</div>
+        ${ref?.photo ? '<button class="xeno-mini-btn" data-vn="view">查看立绘</button><button class="xeno-mini-btn" data-vn="cutout">去背景</button><button class="xeno-mini-btn" data-vn="clear">解除绑定</button>' : ''}</div>
         <input type="file" accept="image/png,image/jpeg,image/webp,image/avif" data-vn-file hidden>
         <p class="hint">${ref?.photo?'当前版本已有绑定立绘。':'可上传透明 PNG，或使用已有的角色形态图。'}</p>
       </section>`);
@@ -182,7 +197,9 @@ export function visualNovelApp(ctx) {
         ctx.openDraw({...request,characters:request.characters.map(row=>({...row,name:scope.name})),portrait:{
           name:scope.name,label:label || '默认立绘',seedFrom,verify:()=>checkScope(target),
           use:async(result,style)=>{
-            await bind(target,result.photoId,{seed:result.seed,engine:result.engine,model:result.params?.model,style});
+            const photo = await api.getPhoto(result.photoId);
+            const details = {seed:result.seed,engine:result.engine,model:result.params?.model,style};
+            if (!await bindPicture(target,photo,{details})) return false;
             selected = target.name;
             selectedLook = target.variant?.id || '';
             ctx.notify('已绑定立绘');
@@ -201,8 +218,7 @@ export function visualNovelApp(ctx) {
     el.value = '';
     const scope = uploadScope || binding();
     uploadScope = null;
-    const photo = await api.addPhoto({name:file.name,blob:file});
-    await bind(scope,photo.id);
+    if (await bindPicture(scope,{name:file.name,blob:file})) ctx.notify('已绑定立绘');
   });
   v.on('click','[data-vn]',async el=>{
     const action = el.dataset.vn;
@@ -217,11 +233,15 @@ export function visualNovelApp(ctx) {
     if (action==='draw') { draw(scope); return; }
     if (action==='upload') { uploadScope=scope;v.root.querySelector('[data-vn-file]').click(); return; }
     if (action==='clear') { await bind(scope,''); return; }
-    if (action==='view') {
-      const id = scope.variant?.photo || portraitOf(current,scope)?.photo;
+    if (action==='view' || action==='cutout') {
+      const id = (scope.variant || portraitOf(current,scope))?.photo;
       const photo = id && await api.getPhoto(id);
       if (!photo?.blob) throw Error('相册中的图片已不存在，请重新绑定');
       if (v.disposed) return;
+      if (action==='cutout') {
+        if (await bindPicture(scope,photo,{recut:true})) ctx.notify('已换成透明立绘');
+        return;
+      }
       const url = ctx.win.URL.createObjectURL(photo.blob);
       const d = ctx.dialog('立绘 · '+scope.name,`<img src="${esc(url)}" alt="${esc(scope.name)}" style="max-width:100%;max-height:65vh;object-fit:contain">`);
       d.onClose(()=>ctx.win.URL.revokeObjectURL(url));
@@ -233,12 +253,17 @@ export function visualNovelApp(ctx) {
       if (v.disposed) return;
       const d = ctx.dialog('为 '+scope.name+' 选择立绘',
         `<label class="field"><span>图片</span><select class="xeno-select">${photos.map(photo=>`<option value="${esc(photo.id)}">${esc(photo.name)}</option>`).join('')}</select></label>
-         <div class="actions"><button class="primary" type="button" data-apply>绑定立绘</button></div>`);
+         <div class="actions"><button class="primary" type="button" data-apply>用作立绘</button></div>`);
       d.body.querySelector('[data-apply]').onclick = async event => {
         const button = event.currentTarget;
         button.disabled = true;
-        try {await bind(scope,d.body.querySelector('select').value);d.close(true);}
-        catch(error){button.disabled=false;ctx.notify(error.message,{error:true});}
+        try {
+          const photo = await api.getPhoto(d.body.querySelector('select').value);
+          if (!d.live) return;
+          d.close(true);
+          if (await bindPicture(scope,photo)) ctx.notify('已绑定立绘');
+        } catch(error) {ctx.notify(error.message,{error:true});}
+        finally {button.disabled=false;}
       };
       return;
     }

@@ -11,7 +11,7 @@ import {refPanel} from './draw-refs.js';
 import {pictureData, readNovelAI, fitBase, scaledPicture, enhanceSizes} from './draw-images.js';
 import {DIRECTOR_TOOLS, DIRECTOR_WORDS, EMOTIONS, upscaleBy, UPSCALE_MAX} from '../core/novelai.js';
 import {COMIC_LAYOUTS, COMIC_GUTTERS, hasComicPage} from '../core/comic.js';
-import {vnPortraitSeed} from '../core/vn-portraits.js';
+import {vnPortraitBackground,vnPortraitSeed} from '../core/vn-portraits.js';
 
 const SIZES = [['portrait', '竖图', 832, 1216], ['landscape', '横图', 1216, 832], ['square', '方图', 1024, 1024], ['tall', '大竖图', 1024, 1536]];
 /** Pictures kept in the column beside the canvas (this visit of the app; all of them are also in the album). */
@@ -363,8 +363,8 @@ export function drawApp(ctx) {
         const result = results[current], job = result?.portraitJob;
         if (!portrait || job?.target!==portrait) break;
         await v.busy(el,async()=>{
-          await job.target.use(result,job.style);
-          if (portrait===job.target) returnToVn();
+          const applied = await job.target.use(result,job.style);
+          if (applied!==false && portrait===job.target) returnToVn();
         });
         break;
       }
@@ -494,11 +494,16 @@ export function drawApp(ctx) {
     const paid = await askPaid(q, count);
     if (paid === false || target!==portrait || v.disposed) return;
     target?.verify();
+    const currentDraw = state();
+    const cast = characters.filter(c => c.prompt.trim()).map(c => ({prompt:c.prompt,position:c.position}));
+    const background = target && vnPortraitBackground(currentDraw,prompt,cast,{inpaint:Boolean(extra.base?.mask)});
+    const params = currentDraw.engine==='nai' ? {...currentDraw.params,seed:activeSeed(currentDraw)} : {seed:activeSeed(currentDraw)};
+    if (background && currentDraw.engine==='nai') params.transparent = background.transparent;
     await drawMany({
-      prompt: [s.artist, s.positive, prompt].map(x => (x || '').trim()).filter(Boolean).join(hasComicPage(prompt) ? '\n' : ', '),
+      prompt: [s.artist, s.positive, prompt, background?.tag].map(x => (x || '').trim()).filter(Boolean).join(hasComicPage(prompt) ? '\n' : ', '),
       negative: [s.negative, negative].map(x => (x || '').trim()).filter(Boolean).join(', '),
-      characters: characters.filter(c => c.prompt.trim()).map(c => ({prompt: c.prompt, position: c.position})),
-      params: eng() === 'nai' ? {...state().params, seed:activeSeed()} : {seed:activeSeed()},
+      characters: cast,
+      params,
       name: target ? '立绘-'+target.name : engineName().replace(/\s+/g, ''),
       label: target ? '视觉小说立绘 · '+target.name : '绘图 App · ' + (prompt.trim().slice(0, 24) || s.name),
       ...(extra.base ? {base: extra.base} : {}), ...(extra.refs.length ? {refs: extra.refs} : {})

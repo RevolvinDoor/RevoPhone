@@ -1,9 +1,10 @@
 import {doneBy,matchesVisualWord,visualEmotion,visualWordEmotion,visualWordHits} from './visual-emotion.js';
+import {isV5} from './novelai.js';
 
 const trim = (value,limit) => typeof value==='string' ? value.trim().slice(0,limit) : '';
 const seedOf = value => Number.isSafeInteger(value) && value>=0 ? value : -1;
 const parts = values => values.map(value=>String(value || '').trim()).filter(Boolean).join(', ');
-const FRAME = 'solo, cowboy shot, simple background, solid color background';
+const FRAME = 'solo, cowboy shot';
 export const VN_DEFAULT_POSE = 'standing, facing viewer, arms at sides';
 const NEGATIVE = 'multiple views, cropped head, scenery, text, watermark';
 
@@ -47,6 +48,17 @@ export function vnPortraitRequest({base,clothes,action,variant}) {
     characters:person ? [{prompt:person,negative:'',position:-1}] : [],
     negative:NEGATIVE
   };
+}
+
+export function vnPortraitBackground(draw,prompt,characters,{inpaint=false}={}) {
+  const alpha = draw.engine==='nai' && isV5(draw.params.model) && !inpaint;
+  if (/\bbackground\b/i.test(prompt)) return {tag:'',transparent:alpha && /\btransparent background\b/i.test(prompt)};
+  if (alpha) return {tag:'2::transparent background::',transparent:true};
+  const looks = parts(characters.map(row=>row.prompt));
+  const color = /green|emerald|jade|olive|mint|绿|翠/i.test(looks)
+    ? /blue|azure|navy|cyan|蓝|青/i.test(looks) ? 'magenta' : 'blue'
+    : 'green';
+  return {tag:'simple background, solid color background, '+color+' background',transparent:false};
 }
 
 export function pickVnPortrait(portrait,text,{emotion='',context='',after='',name='',names=[]}={}) {

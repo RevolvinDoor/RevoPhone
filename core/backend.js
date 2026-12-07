@@ -116,6 +116,7 @@ const message = error => error instanceof TypeError ? '设置格式无效，请�
 /** Framework-independent operations. Host callbacks own SillyTavern persistence and rendering. */
 // Audio files are named after who said what: 诺亚 - 午安，格林小姐.
 const audioName = (role, said) => [String(role || '').trim(), String(said || '').replace(/\s+/g, ' ').trim().slice(0, 30)].filter(Boolean).join(' - ') || 'ST-iPhonie 语音';
+const pictureExtension = blob => ({'image/jpeg':'jpg','image/webp':'webp'})[blob.type] || 'png';
 
 // Where the phone drew an album photo, by the name it gave it: the drawing app (named after the engine), in-text
 // pictures, 查手机 and 朋友圈. Each name ends in the seed (or the time) and the file type.
@@ -1289,7 +1290,12 @@ export class TTSBackend {
                     const current = (xeno.vnSprites || []).find(row=>row.card===cardKey && row.name===name);
                     const draft = {card:cardKey,name,...current};
                     if (action==='setVnBase') draft.base = p.base;
-                    else if (p.variant?.id) {
+                    else if (p.previousPhoto!==undefined) {
+                        const sprite = p.variant?.id ? draft.variants?.find(row=>row.id===p.variant.id) : draft;
+                        if (!sprite || sprite.photo!==p.previousPhoto) throw Error('这张立绘已更换，请重新打开去背景');
+                        if (sprite===draft) draft.photo = p.photo;
+                        else draft.variants = draft.variants.map(row=>row===sprite ? {...row,photo:p.photo} : row);
+                    } else if (p.variant?.id) {
                         const variants = (draft.variants || []).filter(row=>row.id!==p.variant.id);
                         if (p.photo && variants.length>=24) throw Error('该角色最多保存 24 个立绘变体');
                         draft.variants = p.photo ? [{...p.variant,photo:p.photo},...variants] : variants;
@@ -2229,7 +2235,7 @@ export class TTSBackend {
                 this.emit('draw', { phase: 'generating' });
                 const made = await this.drawWithEngine(engine, { ...picture, signal });
                 this.assertOpen();
-                const ext = made.blob.type === 'image/jpeg' ? 'jpg' : made.blob.type === 'image/webp' ? 'webp' : 'png';
+                const ext = pictureExtension(made.blob);
                 const info = this.pictureInfo(engine, made, picture);
                 const photo = await this.library.addPhoto({ name: (name || DRAW_ENGINE_NAMES[engine]) + '-' + (made.seed >= 0 ? made.seed : Date.now()) + '.' + ext, blob: made.blob, info });
                 this.emit('library', { collection: 'photos' });
@@ -2259,7 +2265,7 @@ export class TTSBackend {
             const info = this.pictureInfo('nai', { params: request.params, seed: request.seed, prompt: request.body.input }, { negative, characters });
             if (request.body.action !== 'generate') info.push(['方式', request.body.action === 'infill' ? `局部重绘 · 强度 ${request.body.parameters.strength}` : `图生图 · 强度 ${request.body.parameters.strength} · 噪声 ${request.body.parameters.noise}`]);
             if (request.refs) info.push(['角色参考', `${request.refs} 张`]);
-            const photo = await this.library.addPhoto({ name: (name || 'NovelAI') + '-' + request.seed + '.png', blob, info });
+            const photo = await this.library.addPhoto({ name: `${name || 'NovelAI'}-${request.seed}.${pictureExtension(blob)}`, blob, info });
             this.emit('library', { collection: 'photos' });
             this.emit('draw', { phase: 'done' });
             // Paid images change the Anlas balance and V5 images use up the allowance: read the subscription again next time.
@@ -2289,7 +2295,7 @@ export class TTSBackend {
             const blob = tool === 'upscale' ? await this.novelai.upscale(body, signal) : await this.novelai.augment(body, signal);
             this.assertOpen();
             const info = [['引擎', 'NovelAI'], ['工具', label], ['原图', `${width} × ${height}`], ...(body.prompt ? [['说明', body.prompt.replace(';;', ' · ')]] : []), ['画于', new Date().toLocaleString('zh-CN', { hour12: false })]];
-            const photo = await this.library.addPhoto({ name: `${name}-${label}-${Date.now()}.png`, blob, info });
+            const photo = await this.library.addPhoto({ name: `${name}-${label}-${Date.now()}.${pictureExtension(blob)}`, blob, info });
             this.emit('library', { collection: 'photos' });
             this.emit('draw', { phase: 'done' });
             if (this.subscription) this.subscription.checkedAt = 0;
