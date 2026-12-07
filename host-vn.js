@@ -152,8 +152,37 @@ export function visibleStoryPages(box,{id,speaker='',lines=[],marker}={}) {
   return pages;
 }
 
-export function createVisualNovel({doc = document, context, backend, messageLines, speech, onVoiceStart, marker, notice}) {
+const canVoice = (state,line) => hasVoiceForRoute(state,resolveLineRoute(state,line));
+
+function selectedNarrator(state,card) {
+  const voices = state.narration.vnVoices;
+  return voices && Object.hasOwn(voices,card) ? voices[card] : '';
+}
+
+export function vnVoiceLine(state,card,page) {
+  const line = page.audio;
+  if (!line) return null;
+  if (!line.narration && canVoice(state,line)) return line;
+  const id = selectedNarrator(state,card);
+  const role = state.routes.find(row=>row.id===id);
+  const narrated = {role:role?.name,narration:true,emotion:'calm',text:page.text,translation:page.text};
+  if (role && canVoice(state,narrated)) return narrated;
+  throw Error('请在小手机「视觉小说」中选择已配置音色的旁白角色');
+}
+
+export function createVisualNovel({doc = document, context, backend, messageLines, onVoiceStart, marker, notice}) {
   let closeStage;
+  function narrators(state,card) {
+    return {selected:selectedNarrator(state,card),roles:state.routes.filter(role=>canVoice(state,{role:role.name}))
+      .map(({id,name})=>({id,name}))};
+  }
+  function selectNarrator(id) {
+    const state = backend.cardState(), card = backend.cardKey();
+    if (id && !narrators(state,card).roles.some(role=>role.id===id)) throw Error('请先为该角色配置音色');
+    const vnVoices = {...state.narration.vnVoices,[card]:id};
+    if (!id) delete vnVoices[card];
+    backend.saveNarration({vnVoices});
+  }
   function floors() {
     const ctx = context(), chat = ctx?.chat || [];
     const generating = ctx?.streamingProcessor?.isFinished===false || ctx?.isGenerating===true || ctx?.is_generating===true;
@@ -271,15 +300,12 @@ export function createVisualNovel({doc = document, context, backend, messageLine
       const page = pages[cursor], aim = ticket;
       if (!page.audio) return;
       try {
-        const s = backend.cardState(), line = page.audio;
+        const s = backend.cardState();
         if (s.general.voiceEnabled===false) throw Error('请先在 RevoPhone 设置中打开正文语音');
-        const local = (line.narration && s.narration.voice!=='role') || !hasVoiceForRoute(s,resolveLineRoute(s,line));
-        if (local && !speech) throw Error('这个浏览器无法系统朗读，请为角色或旁白设置音色');
+        const line = vnVoiceLine(s,card,page);
         onVoiceStart?.();
-        const queue = local ? [{role:line.role,narration:true,text:page.text,translation:page.text}] : [line];
-        const config = local ? {...s,narration:{...s.narration,voice:'system'}} : s;
-        player.start(queue,()=>closeStage===close && aim===ticket,config);
-        if (local) speech.prime();
+        const config = line.narration ? {...s,narration:{...s.narration,voice:'role'}} : s;
+        player.start([line],()=>closeStage===close && aim===ticket,config);
         voiceEpoch = player.epoch;
         playback(player.snapshot());
       } catch(error) {showVoice({phase:'error',message:error.message});}
@@ -296,5 +322,6 @@ export function createVisualNovel({doc = document, context, backend, messageLine
     unsubscribe = backend.subscribe(playback);
     draw().catch(error=>notice(error.message));
   }
-  return {open, close:()=>closeStage?.(false), choices:()=>floors().map(({id,name})=>({id,name}))};
+  return {open, close:()=>closeStage?.(false), choices:()=>floors().map(({id,name})=>({id,name})),
+    narrators:()=>narrators(backend.cardState(),backend.cardKey()), selectNarrator};
 }

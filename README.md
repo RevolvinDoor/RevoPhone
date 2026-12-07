@@ -4,7 +4,7 @@
 
 RevoPhone 是面向 **SillyTavern / TauriTavern** 的扩展。你可以和角色私聊、接电话、刷朋友圈，为正文配音与配图，也可以管理角色的当前状态、衣柜装备和购物商城。
 
-**当前版本：1.5.5** · SillyTavern 最低版本：**1.13.2** · 支持桌面与 Android 界面
+**当前版本：1.5.6** · SillyTavern 最低版本：**1.13.2** · 支持桌面与 Android 界面
 
 [使用说明](使用说明.md) · [更新日志](更新日志.md) · [Fish 订阅积分接入](Fish订阅积分接入.md) · [反馈问题](https://github.com/RevolvinDoor/RevoPhone/issues)
 

@@ -488,6 +488,8 @@ function connect(source){
   vnTavernNames:()=>{check();return vnTavernNames(context());},
   vnAppearance:name=>{check();return vnAppearancePreview(context(),owner.cardState(),owner.cardKey(),String(name || ''));},
   vnAppearanceTags:(name,draft,signal)=>{check();return extractVnAppearanceTags(context(),owner,String(name || ''),draft,signal);},
+  vnNarrators:()=>{check();return visualNovel.narrators();},
+  selectVnNarrator:id=>{check();visualNovel.selectNarrator(String(id || ''));},
   vnChoices:()=>{check();return visualNovel?.choices() || [];},
   openVn:from=>{check();visualNovel.open(from);panel?.close();},
   storyRewriteStatus:()=>{check();return storyRewriteControl.status();},
@@ -525,8 +527,8 @@ function connect(source){
   audition:route=>{check();playbackMessage=null;api.audition(route);},
   recentMessages:limit=>{check();return pictures.recentMessages(Math.min(60,Math.max(1,Number(limit)||8)));},
   insertImage:(id,photoId)=>{check();return pictures.insertImage(id,photoId);},
-  suggestPrompt:()=>{check();return pictures.suggestPrompt();},
-  writePrompt:(idea,cast)=>{check();return pictures.writePrompt(idea,cast);},
+  suggestPrompt:illustration=>{check();return pictures.suggestPrompt(illustration===true);},
+  writePrompt:(idea,cast,illustration)=>{check();return pictures.writePrompt(idea,cast,illustration===true);},
   autoPickVoice:name=>{check();return voiceHost.pick(String(name||''),{force:true});},
   soundState:()=>{check();return soundHost.state();},
   soundListen:id=>{check();return soundHost.listen(String(id||''));},
@@ -660,7 +662,7 @@ if(!ctx?.setExtensionPrompt||!ctx.generateRaw||!(ctx.messageFormatter?.addHook||
  subscribe(ctx.eventTypes.MESSAGE_RECEIVED,(id,type)=>{const fid=id??(context()?.chat||[]).length-1;if(!rewriteGate.defer(fid,'received',storyReceived,type))storyReceived(fid);});subscribe(ctx.eventTypes.CHAT_CHANGED,spaceChanged);spaceChanged();subscribe(ctx.eventTypes.CHAT_CHANGED,()=>soundHost?.chatChanged());soundHost.chatChanged();subscribe(ctx.eventTypes.MESSAGE_SWIPED,async id=>{const fid=id??(context()?.chat||[]).length-1,m=context()?.chat?.[fid],chat=context()?.chat||[];if(hasRewriteVersions(m)&&m?.swipes?.[m.swipe_id]===m.mes&&!rewriteGate.held(fid))chats?.deliver(fid,{restore:true}).catch(()=>{});try{if(m&&!m.is_user&&!m.is_system)await characterStoryEvent(()=>backend.rollbackXenoOnSwipe(fid,m.swipe_id??0,m.mes||'',{protagonistName:context()?.name1||'',chat,...backend.xenoStoryContext(chat,fid)}));if(Number(fid)===0)await xenoHost?.syncCardProtagonist?.(context(),{forceOpening:true});}catch(error){notice(error.message);}});subscribe(ctx.eventTypes.MESSAGE_EDITED,async id=>{const fid=id??(context()?.chat||[]).length-1,m=context()?.chat?.[fid],chat=context()?.chat||[];try{if(m&&!m.is_user&&!m.is_system)await characterStoryEvent(()=>backend.rollbackXenoOnEdit(fid,m.swipe_id??0,m.mes||'',{protagonistName:context()?.name1||'',chat,...backend.xenoStoryContext(chat,fid)}));}catch(error){notice(error.message);}});subscribe(ctx.eventTypes.MESSAGE_DELETED,async ()=>{try{await characterStoryEvent(()=>backend.rollbackXenoOnDelete((context()?.chat||[]).length));}catch(error){notice(error.message);}});for(const event of ['MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],id=>soundHost?.messageChanged(event==='MESSAGE_DELETED'?undefined:id));
  for(const [event,group] of [['CHAT_DELETED',false],['GROUP_CHAT_DELETED',true]])if(ctx.eventTypes[event])subscribe(ctx.eventTypes[event],fileName=>xenoChatDeleted(fileName,group));
  for(const event of ['CHAT_CHANGED','MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],()=>{visualNovel?.close();storyTools?.close();player.stop('消息已变化');preparing?.abort();scheduleRender();});for(const event of ['CHARACTER_MESSAGE_RENDERED','MESSAGE_RECEIVED'])subscribe(ctx.eventTypes[event],scheduleRender);subscribe(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED,(id,type)=>{if(!rewriteGate.defer(id,'rendered',storyRendered,type))storyRendered(id);});
- visualNovel=createVisualNovel({context,backend,messageLines,speech,onVoiceStart:()=>{playbackMessage=null;},marker,notice});
+ visualNovel=createVisualNovel({context,backend,messageLines,onVoiceStart:()=>{playbackMessage=null;},marker,notice});
  storyTools=createStoryTools({hidden:()=>settings.general.hideStoryWaves===true,entry:()=>settings.general.storyTools!==false,message:currentMessage,valid:unchanged,notice,
  wave:(button,snap)=>{const owner=button.closest('[data-sttts-token]');return owner?.dataset.stttsToken===marker?messageLines(snap)[Number(owner.dataset.stttsLine)]:null;},
  actions:{download:async line=>{const file=await backend.audioFile({line});await saveFile(document,file.blob,file.name);},favorite:async line=>{const key=await player.lineKey(line);if(!key)throw Error('这句还没有生成语音，先播放一次');await backend.favoriteAudio(key);notice('已收藏');},

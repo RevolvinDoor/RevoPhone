@@ -30,15 +30,20 @@ export function vnTagList(text) {
   return tags.every(usable) ? tags.join(', ') : '';
 }
 
-export function vnPortraitRequest({base,clothes,action,style,portrait,variant,engine,model,reuseSeed=true}) {
+export function vnPortraitSeed(portrait,draw) {
+  if (!portrait || draw.engine!==portrait.engine) return -1;
+  const model = draw.engine==='comfy' ? draw.comfy.model || '工作流' : draw.params.model;
+  return draw.engine!=='gpt' && (!portrait.model || portrait.model===model) ? seedOf(portrait.seed) : -1;
+}
+
+export function vnPortraitRequest({base,clothes,action,variant}) {
   const tags = vnTagList(base);
   const count = tags.split(', ').find(tag=>/^1(?:girl|boy|other)$/i.test(tag));
   const person = parts([tags.replace(/\b1(girl|boy|other)\b/gi,'$1'),clothes,action || (!variant ? VN_DEFAULT_POSE : '')]);
   return {
-    prompt:parts([style?.artist,style?.positive,count,FRAME]),
+    prompt:parts([count,FRAME]),
     characters:person ? [{prompt:person,negative:'',position:-1}] : [],
-    negative:parts([style?.negative,NEGATIVE]),
-    seed:variant && reuseSeed && portrait?.engine===engine && (!portrait.model || portrait.model===model) ? seedOf(portrait.seed) : -1
+    negative:NEGATIVE
   };
 }
 

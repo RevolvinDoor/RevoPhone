@@ -1,7 +1,6 @@
 import {createView, esc, heading} from './common.js';
 import {getEntity} from '../core/xeno.js';
 import {STATUS_OUTFIT_FIELDS} from '../core/character-status.js';
-import {sizeFor} from '../core/draw.js';
 import {vnPortraitRequest,vnTagList,VN_DEFAULT_POSE} from '../core/vn-portraits.js';
 
 export function visualNovelApp(ctx) {
@@ -34,6 +33,7 @@ export function visualNovelApp(ctx) {
     if (!variants.some(row=>row.id===selectedLook)) selectedLook = '';
     const ref = selectedLook ? variants.find(row=>row.id===selectedLook) : portrait;
     const floors = api.vnChoices();
+    const narrators = api.vnNarrators();
     v.draw(`${heading('视觉小说','')}
       <section class="xeno-module-card">
         <div class="xeno-row-controls"><button class="xeno-btn primary" data-vn="latest" ${floors.length?'':'disabled'}>从最新一楼播放</button>
@@ -42,6 +42,11 @@ export function visualNovelApp(ctx) {
           ${floors.map(row=>`<option value="${row.id}">第 ${row.id} 楼 · ${esc(row.name)}</option>`).join('')}
         </select></label>
         <button class="xeno-mini-btn" data-vn="floor" ${floors.length?'':'disabled'}>播放选中楼层</button>
+        <label class="field"><span>旁白角色</span><select class="xeno-select" data-vn-narrator>
+          <option value="">${narrators.selected && !narrators.roles.some(role=>role.id===narrators.selected) ? '原角色音色不可用，请重新选择' : '选择旁白角色'}</option>
+          ${narrators.roles.map(role=>`<option value="${esc(role.id)}" ${role.id===narrators.selected?'selected':''}>${esc(role.name)}</option>`).join('')}
+        </select></label>
+        ${narrators.roles.length?'':'<p class="hint">先在「角色」里给一个角色设置音色。</p>'}
         ${floors.length?'':'<p class="hint">先在酒馆打开并显示要播放的正文。</p>'}
       </section>
       <section class="xeno-module-card">
@@ -148,95 +153,46 @@ export function visualNovelApp(ctx) {
     };
   }
 
-  async function review(scope,draft,result,style) {
-    const photo = result.blob ? result : await api.getPhoto(result.photoId);
-    checkScope(scope);
-    if (!photo?.blob) throw Error('相册里没有找到生成的立绘');
-    const url = ctx.win.URL.createObjectURL(photo.blob);
-    const d = ctx.dialog('立绘预览 · '+(scope.variant?.label || scope.name),
-      `<img src="${esc(url)}" alt="生成的立绘" style="max-width:100%;max-height:60vh;object-fit:contain">
-        <div class="actions"><button class="secondary" type="button" data-again>调整后重画</button>
-        <button class="primary" type="button" data-use>用作立绘</button></div>`);
-    d.onClose(()=>ctx.win.URL.revokeObjectURL(url));
-    d.body.querySelector('[data-again]').onclick=()=>{d.close(); draw(scope,draft);};
-    const use = d.body.querySelector('[data-use]');
-    use.onclick = async () => {
-      use.disabled = true;
-      try {
-        await bind(scope,result.photoId,{seed:result.seed,engine:result.engine,model:result.params?.model,style});
-        selectedLook = scope.variant?.id || '';
-        d.close(true); v.refresh(); ctx.notify('已绑定立绘');
-      } catch(error) {use.disabled=false;ctx.notify(error.message,{error:true});}
-    };
-  }
-
-  function draw(scope,previous) {
-    if (!api.drawReady()) throw Error(api.drawMissing?.() || '请先配置绘图引擎');
+  function draw(scope) {
     const s = state(), variant = scope.variant, portrait = portraitOf(s,scope);
     const appearance = api.vnAppearance(scope.name);
-    const draft = previous || {
-      label:variant?.label || '', triggers:variant?.triggers || '', clothes:variant?.clothes ?? outfitFor(s,scope),
-      action:variant?.action || (variant ? '' : VN_DEFAULT_POSE), reuseSeed:true
-    };
-    const {engine,params,gpt,comfy,styles,activeStyle} = s.draw;
-    const model = engine==='gpt' ? gpt?.model : engine==='comfy' ? comfy?.model || '工作流' : params?.model;
-    const style = (variant && portrait?.style) || styles.find(row=>row.id===activeStyle);
     const d = ctx.dialog('生成立绘 · '+scope.name,
-      `${variant ? `<label class="field"><span>版本名称</span><input class="xeno-input" data-portrait="label" maxlength="60" value="${esc(draft.label)}"></label>
-      <label class="field"><span>触发词（在该角色可见台词中匹配，逗号分隔）</span><input class="xeno-input" data-portrait="triggers" maxlength="300" value="${esc(draft.triggers)}"></label>` : ''}
-      ${baseField({...appearance,base:draft.base ?? appearance.base})}
-      ${textField('本次穿搭','clothes',draft.clothes,1000)}
-      ${textField('本次动作或表情','action',draft.action,600)}
-      ${variant && portrait?.seed>=0 && portrait.engine===engine && (!portrait.model || portrait.model===model)
-        ? `<label class="field"><input type="checkbox" data-portrait-seed ${draft.reuseSeed?'checked':''}> 复用默认立绘种子</label>` : ''}
-      <label class="field"><span>发给绘图引擎的角色词</span><textarea class="xeno-textarea" data-person-prompt rows="3" readonly></textarea></label>
-      <label class="field"><span>构图与画风</span><textarea class="xeno-textarea" data-prompt rows="2" readonly></textarea></label>
-      <div class="actions"><button class="primary" type="button" data-apply>生成预览</button></div>`);
+      `${variant ? `<label class="field"><span>版本名称</span><input class="xeno-input" data-portrait="label" maxlength="60" value="${esc(variant.label || '')}"></label>
+      <label class="field"><span>触发词（在该角色可见台词中匹配，逗号分隔）</span><input class="xeno-input" data-portrait="triggers" maxlength="300" value="${esc(variant.triggers || '')}"></label>` : ''}
+      ${baseField(appearance)}
+      ${textField('本次穿搭','clothes',variant?.clothes ?? outfitFor(s,scope),1000)}
+      ${textField('本次动作或表情','action',variant?.action || (variant ? '' : VN_DEFAULT_POSE),600)}
+      ${variant && portrait?.seed>=0 ? '<label class="field"><input type="checkbox" data-portrait-seed checked> 同引擎和模型时复用默认立绘种子</label>' : ''}
+      <div class="actions"><button class="primary" type="button" data-apply>在绘图中打开</button></div>`);
     const read = key => d.body.querySelector('[data-portrait="'+key+'"]')?.value.trim() || '';
-    const form = () => ({base:read('base'),label:read('label'),triggers:read('triggers'),clothes:read('clothes'),action:read('action'),
-      reuseSeed:d.body.querySelector('[data-portrait-seed]')?.checked === true});
-    const request = values => vnPortraitRequest({...values,style,portrait,variant,engine,model});
-    const refresh = () => {
-      const {prompt,characters} = request(form());
-      d.body.querySelector('[data-prompt]').value = prompt;
-      d.body.querySelector('[data-person-prompt]').value = characters[0]?.prompt || '';
-    };
-    d.body.addEventListener('input',refresh); refresh();
     bindTagExtraction(d,scope);
     const submit = d.body.querySelector('[data-apply]');
-    submit.onclick = async () => {
-      submit.disabled = true;
+    submit.onclick = () => {
       try {
         checkScope(scope);
-        const values = form();
-        if (!vnTagList(values.base)) throw Error('请先提取或手动填写角色的英文外貌 Tag');
-        if (variant && (!values.label || !values.action)) throw Error('请填写变体名称和动作或表情');
-        const {prompt,negative,characters,seed} = request(values);
-        const input = {prompt,negative,characters,params:{...sizeFor(params,'竖'),seed},name:'立绘-'+scope.name,
-          label:'视觉小说立绘',key:'vn:'+crypto.randomUUID(),allowPaid:false};
-        let result, approved = false;
-        try {result=await api.generateImage(input);}
-        catch(error) {
-          if (error.code!=='PAID') throw error;
-          if (d.live===false) return;
-          const offer = api.paidPrompt?.();
-          approved = await ctx.confirm(offer?.title || '确认使用付费绘图',offer?.text || error.message);
-          if (!approved) return;
-          checkScope(scope);
-          result=await api.generateImage({...input,allowPaid:true});
-        }
-        if (!result?.photoId) throw Error('未能取得生成的立绘');
-        if (d.live===false && !approved) return;
-        checkScope(scope);
-        d.close(true);
-        const {label,triggers,clothes,action} = values;
-        await review(variant ? {...scope,variant:{id:variant.id,label,triggers,clothes,action}} : scope,values,result,style);
+        const base = vnTagList(read('base')), label = read('label'), triggers = read('triggers');
+        const clothes = read('clothes'), action = read('action');
+        if (!base) throw Error('请先提取或手动填写角色的英文外貌 Tag');
+        if (variant && (!label || !action)) throw Error('请填写变体名称和动作或表情');
+        const request = vnPortraitRequest({base,clothes,action,variant});
+        const target = variant ? {...scope,variant:{id:variant.id,label,triggers,clothes,action}} : scope;
+        const seedFrom = d.body.querySelector('[data-portrait-seed]')?.checked
+          ? {engine:portrait.engine,model:portrait.model,seed:portrait.seed} : null;
+        ctx.openDraw({...request,characters:request.characters.map(row=>({...row,name:scope.name})),portrait:{
+          name:scope.name,label:label || '默认立绘',seedFrom,verify:()=>checkScope(target),
+          use:async(result,style)=>{
+            await bind(target,result.photoId,{seed:result.seed,engine:result.engine,model:result.params?.model,style});
+            selected = target.name;
+            selectedLook = target.variant?.id || '';
+            ctx.notify('已绑定立绘');
+          }
+        }});
       } catch(error) {ctx.notify(error.message,{error:true});}
-      finally {submit.disabled=false;}
     };
   }
 
   v.on('change','[data-vn-cast]',el=>{selected=el.value;selectedLook='';v.refresh();});
+  v.on('change','[data-vn-narrator]',el=>{api.selectVnNarrator(el.value);v.refresh();});
   v.on('change','[data-vn-look]',el=>{selectedLook=el.value;v.refresh();});
   v.on('change','[data-vn-file]',async el=>{
     const file = el.files?.[0];

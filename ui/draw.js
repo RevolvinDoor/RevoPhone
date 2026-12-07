@@ -11,6 +11,7 @@ import {refPanel} from './draw-refs.js';
 import {pictureData, readNovelAI, fitBase, scaledPicture, enhanceSizes} from './draw-images.js';
 import {DIRECTOR_TOOLS, DIRECTOR_WORDS, EMOTIONS, upscaleBy, UPSCALE_MAX} from '../core/novelai.js';
 import {COMIC_LAYOUTS, COMIC_GUTTERS, hasComicPage} from '../core/comic.js';
+import {vnPortraitSeed} from '../core/vn-portraits.js';
 
 const SIZES = [['portrait', '竖图', 832, 1216], ['landscape', '横图', 1216, 832], ['square', '方图', 1024, 1024], ['tall', '大竖图', 1024, 1536]];
 /** Pictures kept in the column beside the canvas (this visit of the app; all of them are also in the album). */
@@ -21,6 +22,7 @@ const POSITION = i => i < 0 ? '自动' : 'ABCDE'[i % 5] + (Math.floor(i / 5) + 1
 export function drawApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'draw'), urls = new Map();
   let tab = 'prompt', idea = '', prompt = '', negative = '', characters = [], seed = -1, results = [], current = -1, newest = false, busy = false, subscription = null, epoch = 0;
+  let portrait = null, regularDraft = null;
   /** How many pictures one 生成 makes (one request each, one after another). */
   let count = 1;
   /** The tools for the shown picture: folded until asked for. */
@@ -36,6 +38,7 @@ export function drawApp(ctx) {
     : j.state === 'remote' ? (j.cloud?.position > 0 ? `云端排队，前面 ${j.cloud.position} 位` : j.cloud?.cooldown > 5000 ? `大家一起等 ${Math.ceil(j.cloud.cooldown / 1000)} 秒` : '云端马上轮到') : `第 ${j.position + 1} 位`;
   const queueCard = () => (queue.length || cloudError) ? `<div class="group pad queue-card"><div class="row-heading"><strong style="flex:1">排队 · ${queue.length} 张</strong>${queue.length ? btn('cancel-all', '全部取消', 'text-button') : ''}</div>${cloudError && state().queue.cloud.enabled ? `<p class="hint error-copy" style="padding:0 0 6px">${esc(cloudError)}，这次按本机排队</p>` : ''}${queue.map(j => `<div class="setting-row"><span>${esc(j.label || '图片')}</span><small>${esc(jobState(j))}</small>${j.state === 'running' ? '' : btn('cancel-job', icon('close'), 'text-button', `data-key="${esc(j.key)}" aria-label="取消这张"`)}</div>`).join('')}</div>` : '';
   const state = () => api.getState().draw;
+  const activeSeed = (d = state()) => seed ?? vnPortraitSeed(portrait?.seedFrom,d);
   const eng = () => state().engine, engineName = (e = eng()) => api.drawCatalog.engineNames?.[e] || 'NovelAI';
   // Cloud queue fields as typed; saved when an input changes or a button uses them.
   const cloudFields = () => {
@@ -56,8 +59,8 @@ export function drawApp(ctx) {
     return url;
   };
 
-  function quote() {
-    const d = state();
+  function quote(d = state()) {
+    const seed = activeSeed(d);
     return api.drawQuote(d.engine === 'nai' ? {...d.params, ...(seed >= 0 ? {seed} : {})} : seed >= 0 ? {seed} : {}, d.engine === 'nai' ? refs.extra() : {});
   }
   function costChip(q) {
@@ -71,7 +74,7 @@ export function drawApp(ctx) {
   }
 
   async function render() {
-    const ticket = ++epoch, d = state(), e = d.engine, q = quote(), p = q.params, keyed = api.drawReady();
+    const ticket = ++epoch, d = state(), e = d.engine, q = quote(d), p = q.params, keyed = api.drawReady(), seed = activeSeed(d);
     // ComfyUI: the scheme in use, which parameters its workflow takes, and its LoRAs.
     let comfy = null;
     if (e === 'comfy') { try { comfy = api.comfyLoraInfo(); } catch (error) { comfy = {nodes: [], sources: [], disabled: [], controls: [], error: error.message, missing: ''}; } }
@@ -83,7 +86,7 @@ export function drawApp(ctx) {
     const thumbs = await Promise.all(results.map(r => urlFor(r.photoId)));
     if (v.disposed || ticket !== epoch) return;
     const size = SIZES.find(([, , w, h]) => w === d.params.width && h === d.params.height)?.[0] || 'custom';
-    const tabs = [['prompt', '提示词'], ['comic', '漫画'], ['chars', '角色'], ...(e === 'nai' ? [['refs', '参考图' + (refs.badge() ? ` · ${refs.badge()}` : '')]] : []), ['params', '参数'], ...(e === 'nai' ? [['vibe', 'Vibe']] : e === 'comfy' ? [['lora', 'LoRA']] : [])];
+    const tabs = [['prompt', '提示词'], ...(!portrait ? [['comic', '漫画']] : []), ['chars', '角色'], ...(e === 'nai' ? [['refs', '参考图' + (refs.badge() ? ` · ${refs.badge()}` : '')]] : []), ['params', '参数'], ...(e === 'nai' ? [['vibe', 'Vibe']] : e === 'comfy' ? [['lora', 'LoRA']] : [])];
     v.root.dataset.engine = e;
     let body = '';
     if (tab === 'comic') body = `
@@ -111,7 +114,7 @@ export function drawApp(ctx) {
         ${btn('position', '让模型自己决定位置', 'text-button', `data-index="${i}" data-position="-1" aria-pressed="${c.position < 0}"`)}</div>`).join('') : empty('还没有加入角色', e === 'gpt' ? '每个角色的外貌和在画面里的位置，会写进给 GPT 的描述里。' : e === 'comfy' ? 'ComfyUI 没有分角色的提示词：每个人的外貌接在提示词后面，位置不起作用。' : 'V4 / 4.5 可以给每个角色单独写外貌，并指定在画面里的大致位置。', 'person'))
       + `<div class="token-meter" data-token-meter="positive" hidden></div><div class="actions">${btn('add-char', icon('add') + '从角色里添加', 'secondary')}${btn('add-custom', icon('add') + '手动添加', 'secondary')}</div>`;
     if (tab === 'params' && e === 'gpt') body = gptParams(d.gpt);
-    if (tab === 'params' && e === 'comfy') body = comfyParams(d.comfy, comfy.controls);
+    if (tab === 'params' && e === 'comfy') body = comfyParams(d.comfy, comfy.controls, seed);
     if (tab === 'params' && e === 'nai') body = `
       <div class="group pad">
         ${field('模型', select('model', d.params.model, api.drawCatalog.models.map(m => [m, api.drawCatalog.modelNames[m] || m])), /^nai-diffusion-5/.test(d.params.model) ? 'V5 对 Opus 不是无限的：免费档内的图用一份会慢慢恢复的免费额度，用完后改扣 Anlas。V4.5 及更早的模型仍然无限。' : '')}
@@ -151,13 +154,15 @@ export function drawApp(ctx) {
     // 正文出图 (how story replies get pictures) is set now and then: a chip by the title, not one more tab.
     v.draw(heading('绘图', (keyed && sub ? `<span class="chip">${esc(sub)}</span>` : '') + btn('tab', icon('image') + '正文出图', 'chip-button', `data-tab="chat" aria-pressed="${tab === 'chat'}"`), engineName(e))
       + `<div class="segmented draw-engines" role="group" aria-label="用哪个画">${api.drawCatalog.engines.map(k => `<button data-action="draw-engine" data-pick="${k}" aria-pressed="${k === e}">${esc(engineName(k))}</button>`).join('')}</div>`
-      + `<div class="segmented" role="group" aria-label="绘图模式">${[['illustration', '普通插画'], ['comic', '漫画模式']].map(([key, label]) => `<button type="button" data-action="composition" data-pick="${key}" aria-pressed="${(key === 'comic') === d.comic.enabled}">${label}</button>`).join('')}</div>`
+      + (portrait ? `<div class="banner">${icon('person')}<span>立绘 · ${esc(portrait.name)} · ${esc(portrait.label)}</span>${btn('back-vn','返回视觉小说','chip-button')}</div>`
+        : `<div class="segmented" role="group" aria-label="绘图模式">${[['illustration', '普通插画'], ['comic', '漫画模式']].map(([key, label]) => `<button type="button" data-action="composition" data-pick="${key}" aria-pressed="${(key === 'comic') === d.comic.enabled}">${label}</button>`).join('')}</div>`)
       + (keyed ? '' : `<div class="banner">${icon('key')}<span>${esc(api.drawMissing())}。</span>${btn('go-key', '去填写', 'chip-button')}</div>`)
       + queueCard()
       + `<div class="draw-meta">${btn('pick-style', icon('layers') + esc(style().name) + icon('down'), 'chip-button')}${costChip(q)}${e === 'nai' ? `<label class="chip-button file-button read-png" title="从 NovelAI 画的 PNG 读回提示词、角色和参数">${icon('import')}读图<input type="file" data-read-png accept="image/png" aria-label="从 NovelAI 的图读参数" hidden></label>` : ''}</div>
         <div class="canvas-card"><div class="canvas-main${main ? '' : ' empty'}" style="aspect-ratio:${p.width}/${p.height}">${main ? `<button type="button" class="canvas-zoom" data-action="zoom" aria-label="放大查看"><img src="${esc(main)}" alt="生成的图片"></button>` : `<span>${comfy && !(comfy.controls.includes('width') && comfy.controls.includes('height')) ? '尺寸由工作流决定' : `${p.width} × ${p.height}`}<br>还没有图</span>`}${busy ? `<span class="canvas-busy">${esc(engineName(e))} 正在画……</span>` : ''}</div>
           ${results.length ? `<div class="canvas-side" data-keep-scroll="results">${thumbs.map((url, i) => `<button class="thumb" data-action="thumb" data-index="${i}" aria-pressed="${i === current}" aria-label="第 ${i + 1} 张">${url ? `<img src="${esc(url)}" alt="">` : ''}</button>`).join('')}</div>` : ''}</div>
         ${shown ? `<p class="hint canvas-meta">${[shown.tool ? (shown.prompt || '') : shown.params.model, `${shown.params.width}×${shown.params.height}`, shown.params.steps ? shown.params.steps + ' 步' : '', shown.seed >= 0 ? '种子 ' + shown.seed : ''].filter(Boolean).map(esc).join(' · ')}</p>` : ''}
+        ${main && portrait && shown?.portraitJob?.target===portrait ? `<div class="actions">${btn('use-portrait','用作立绘','primary',busy?'disabled':'')}</div>` : ''}
         ${shown && e === 'nai' && keyed ? toolsHTML() : ''}
         <div class="segmented draw-tabs">${tabs.map(([k, l]) => `<button data-action="tab" data-tab="${k}" aria-pressed="${k === tab}">${l}</button>`).join('')}</div>
         ${body}
@@ -209,7 +214,7 @@ export function drawApp(ctx) {
       <div class="group">${toggle('gptAsk', '每张先问', g.ask, 'GPT 生图每张都要花钱。打开时，每张图画之前都先问你，新回复也不会自动画（正文里显示“点击生成”）。关掉后不再问，新回复会自动画，费用自己留意。')}</div>`;
   }
   /** ComfyUI: model, size, steps, CFG, sampler, scheduler and seed (the workflow decides what it uses). */
-  function comfyParams(c, controls) {
+  function comfyParams(c, controls, seed) {
     const has = key => controls.includes(key), info = comfyInfo;
     const size = SIZES.find(([, , w, h]) => w === c.width && h === c.height)?.[0] || 'custom';
     const choose = (key, value, list, placeholder) => list?.length
@@ -256,13 +261,30 @@ export function drawApp(ctx) {
     if(current())render();
   }
 
-  // Loads a picture request sent from the chat ("在绘图中打开").
+  function clearPortrait() {
+    portrait = null;
+    if (!regularDraft) return;
+    ({tab,idea,prompt,negative,characters,seed} = regularDraft);
+    regularDraft = null;
+  }
+
+  function returnToVn() {
+    clearPortrait();
+    render();
+    ctx.open('vn');
+  }
+
+  // A portrait starts from the VN prompts and uses this editor's active engine, style and parameters.
   v.load = request => {
     if (!request) return;
+    if (request.portrait && !portrait) regularDraft = {tab,idea,prompt,negative,characters,seed};
+    if (!request.portrait && portrait) clearPortrait();
+    portrait = request.portrait || null;
     prompt = request.tag || request.prompt || '';
-    seed = Number.isInteger(request.seed) ? request.seed : -1;
+    seed = portrait ? null : Number.isInteger(request.seed) ? request.seed : -1;
+    if (portrait) {idea = '';negative = request.negative || '';}
     const routes = api.getState().routes;
-    characters = (request.characters || []).map(c => ({name: routes.find(r => r.appearance?.trim() === c.prompt?.trim())?.name || '角色', prompt: c.prompt, position: c.position ?? -1}));
+    characters = (request.characters || []).map(c => ({name: c.name || routes.find(r => r.appearance?.trim() === c.prompt?.trim())?.name || '角色', prompt: c.prompt, position: c.position ?? -1}));
     tab = 'prompt';
     render();
   };
@@ -274,7 +296,11 @@ export function drawApp(ctx) {
   };
   const dispose = v.dispose;
   let viewer = null;
-  v.back = () => { if (viewer?.open) { viewer.close(); return true; } return false; };
+  v.back = () => {
+    if (viewer?.open) { viewer.close(); return true; }
+    if (portrait) { returnToVn(); return true; }
+    return false;
+  };
   v.dispose = () => { epoch++; viewer?.close(); comfyRequest++; plans.dispose(); loras.dispose(); for (const url of urls.values()) ctx.win.URL.revokeObjectURL(url); urls.clear(); dispose(); };
 
   v.on('input', '[data-field]', el => {
@@ -332,6 +358,16 @@ export function drawApp(ctx) {
     if (el.dataset.action?.startsWith('tool-') && await tools(el)) return;
     const index = Number(el.dataset.index);
     switch (el.dataset.action) {
+      case 'back-vn': returnToVn(); break;
+      case 'use-portrait': {
+        const result = results[current], job = result?.portraitJob;
+        if (!portrait || job?.target!==portrait) break;
+        await v.busy(el,async()=>{
+          await job.target.use(result,job.style);
+          if (portrait===job.target) returnToVn();
+        });
+        break;
+      }
       case 'composition': api.saveDraw({comic: {enabled: el.dataset.pick === 'comic'}}); tab = el.dataset.pick === 'comic' ? 'comic' : 'prompt'; render(); break;
       case 'tab': tab = el.dataset.tab; await render(); break;
       case 'draw-engine': api.saveDraw({engine: el.dataset.pick}); render(); refreshSubscription(); break;
@@ -384,8 +420,11 @@ export function drawApp(ctx) {
       case 'write-prompt':
         if (!idea.trim()) { ctx.notify('先在「想画什么」里说一句'); v.root.querySelector('[data-field=idea]')?.focus(); break; }
         await v.busy(el, async () => {
+          const target = portrait;
+          target?.verify();
           el.innerHTML = icon('spin') + '正在写…';
-          const r = await api.writePrompt(idea, characters.map(c => c.name).filter(n => n && n !== '角色'));
+          const r = await api.writePrompt(idea, characters.map(c => c.name).filter(n => n && n !== '角色'), Boolean(target));
+          if (target!==portrait || v.disposed) return;
           prompt = r.prompt;
           const added = addPeople(r.people);
           render();
@@ -394,8 +433,11 @@ export function drawApp(ctx) {
         break;
       case 'suggest':
         await v.busy(el, async () => {
+          const target = portrait;
+          target?.verify();
           el.innerHTML = icon('spin') + '正在读剧情…';
-          const r = await api.suggestPrompt();
+          const r = await api.suggestPrompt(Boolean(target));
+          if (target!==portrait || v.disposed) return;
           prompt = r.prompt;
           const added = addPeople(r.people);
           render();
@@ -422,13 +464,14 @@ export function drawApp(ctx) {
    * NovelAI's own batch). A fixed seed goes seed, seed+1…; each picture joins the column as it is done. The request is
    * kept with the picture, for 变体 and 增强.
    */
-  async function drawMany(request, n = 1, allowPaid = false) {
+  async function drawMany(request, n = 1, allowPaid = false, portraitJob = null) {
     busy = true;
     render();
     const fixed = Number.isInteger(request.params?.seed) && request.params.seed >= 0;
     const jobs = Array.from({length: n}, (_, i) => api.generateImage({...request, params: {...request.params, seed: fixed ? (request.params.seed + i) % 4294967295 : -1}, allowPaid,
       label: request.label + (n > 1 ? ` · ${i + 1}/${n}` : '')}).then(result => {
       result.request = {prompt: request.prompt, negative: request.negative, characters: request.characters};
+      if (portraitJob) result.portraitJob = portraitJob;
       results.unshift(result);
       results = results.slice(0, MAX_RESULTS);
       current = 0;
@@ -442,18 +485,24 @@ export function drawApp(ctx) {
     render();
   }
   async function generate() {
-    if (state().comic.enabled && !hasComicPage(prompt)) throw Error('请先用「帮我写」或「从剧情生成」生成漫画分镜，也可以填写 @page / @panel 分镜提示词');
+    const target = portrait, d = state();
+    target?.verify();
+    if (target && hasComicPage(prompt)) throw Error('请为立绘填写普通插画提示词');
+    if (!target && d.comic.enabled && !hasComicPage(prompt)) throw Error('请先用「帮我写」或「从剧情生成」生成漫画分镜，也可以填写 @page / @panel 分镜提示词');
     if (hasComicPage(prompt) && eng() === 'nai' && !/^nai-diffusion-5/.test(state().params.model)) throw Error('漫画模式需要 NovelAI V5，请先在参数中选择 V5');
     const s = style(), q = quote(), extra = eng() === 'nai' ? refs.payload() : {base: null, refs: []};
     const paid = await askPaid(q, count);
-    if (paid === false) return;
+    if (paid === false || target!==portrait || v.disposed) return;
+    target?.verify();
     await drawMany({
       prompt: [s.artist, s.positive, prompt].map(x => (x || '').trim()).filter(Boolean).join(hasComicPage(prompt) ? '\n' : ', '),
       negative: [s.negative, negative].map(x => (x || '').trim()).filter(Boolean).join(', '),
       characters: characters.filter(c => c.prompt.trim()).map(c => ({prompt: c.prompt, position: c.position})),
-      params: eng() === 'nai' ? {...state().params, seed} : {seed}, name: engineName().replace(/\s+/g, ''), label: '绘图 App · ' + (prompt.trim().slice(0, 24) || s.name),
+      params: eng() === 'nai' ? {...state().params, seed:activeSeed()} : {seed:activeSeed()},
+      name: target ? '立绘-'+target.name : engineName().replace(/\s+/g, ''),
+      label: target ? '视觉小说立绘 · '+target.name : '绘图 App · ' + (prompt.trim().slice(0, 24) || s.name),
       ...(extra.base ? {base: extra.base} : {}), ...(extra.refs.length ? {refs: extra.refs} : {})
-    }, count, paid === true);
+    }, count, paid === true, target ? {target,style:s} : null);
   }
   /** What a picture was drawn with, for 变体 and 增强: its own request, else what the app holds now (for a tool's picture). */
   function requestOf(result) {
@@ -485,7 +534,7 @@ export function drawApp(ctx) {
         const fitted = await fitBase(ctx.win, blob, (shown?.params?.width || 832) * (shown?.params?.height || 1216));
         d.close();
         await drawMany({...requestOf(shown), params: {...state().params, ...pick(shown?.params), seed: -1}, base: {image: fitted.image, width: fitted.width, height: fitted.height, strength, noise: .1},
-          name: 'NovelAI', label: '变体'}, n, true);
+          name: 'NovelAI', label: '变体'}, n, true, shown?.portraitJob);
       } catch (error) { ctx.notify(error.message, {error: true}); }
     });
   }
@@ -511,7 +560,7 @@ export function drawApp(ctx) {
         const [, width, height] = size, base = await scaledPicture(ctx.win, blob, width, height);
         d.close();
         await drawMany({...requestOf(shown), params: {...state().params, ...pick(shown?.params), steps: 28, seed: -1}, base: {image: base.image, width, height, strength, noise: 0},
-          name: 'NovelAI', label: `增强 ×${size[0]}`}, 1, true);
+          name: 'NovelAI', label: `增强 ×${size[0]}`}, 1, true, shown?.portraitJob);
       } catch (error) { ctx.notify(error.message, {error: true}); }
     });
   }
@@ -528,9 +577,11 @@ export function drawApp(ctx) {
   const shownBlob = async () => { const r = results[current]; const photo = r && await api.getPhoto(r.photoId); if (!photo?.blob) throw Error('这张图已经不在相册里了'); return photo.blob; };
   /** A tool's picture joins the column like a drawing. */
   async function runTool(input) {
+    const portraitJob = results[current]?.portraitJob;
     busy = true; render();
     try {
       const result = await api.naiTool({...input, name: 'NovelAI'});
+      if (portraitJob) result.portraitJob = portraitJob;
       results.unshift(result); results = results.slice(0, MAX_RESULTS); current = 0; newest = true;
       refreshSubscription(true);
     } catch (error) { if (!error.cancelled) ctx.notify(error.message, {error: true}); }

@@ -533,26 +533,28 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     await ctx.saveChat();
     return {id, url};
   }
-  async function suggestPrompt() {
+  function promptSettings(illustration) {
+    const s = settings();
+    return illustration && s.draw.comic.enabled ? {...s,draw:{...s.draw,comic:{...s.draw.comic,enabled:false}}} : s;
+  }
+  async function suggestPrompt(illustration = false) {
     // The same text model as everything else in the phone (引擎 → 文字模型): the tavern's model without its story
     // preset, or the custom API. The tavern's quiet generation would carry the whole story preset, and with it a
     // chain of thought or XML template the model then writes out.
-    const ctx = context(), chat = ctx.chat || [];
-    const prompt = suggestRequest(settings(), {before: before(chat.length, 6), only: castNow()});
-    const reply = await backend.generateText(ctx, {prompt, plainText: true, trimNames: false, responseLength: promptLength(settings())});
-    const result = readSuggestion(settings(), reply);
+    const ctx = context(), chat = ctx.chat || [], s = promptSettings(illustration);
+    const prompt = suggestRequest(s, {before: before(chat.length, 6), only: castNow()});
+    const reply = await backend.generateText(ctx, {prompt, plainText: true, trimNames: false, responseLength: promptLength(s)});
+    const result = readSuggestion(s, reply);
     if (!result.prompt) throw Error('模型没有写出提示词，再试一次');
-    return withCount(result);
+    return fillUp(s, null, result);
   }
   /**
    * A line written up to the NovelAI budget. Models cannot count tokens and often stop at half: the line is counted
    * with NovelAI's own tokenizer and, while it holds less than three quarters of the room, the model is asked (twice at
    * most) to add detail. A longer answer that would go over the limit is not taken. {prompt, people, tokens, budget}.
    */
-  /** The line with how many NovelAI tokens it holds, and the room it had ({tokens, budget}; none without NovelAI). */
-  async function withCount(result, cast = []) { return fillUp(null, result, cast); }
-  async function fillUp(prompt, first, cast = []) {
-    const s = settings(), b = s.draw?.engine === 'nai' ? tokenBudget(s.draw.params?.model) : null;
+  async function fillUp(s, prompt, first, cast = []) {
+    const b = s.draw?.engine === 'nai' ? tokenBudget(s.draw.params?.model) : null;
     if (s.draw?.comic?.enabled) return first;
     if (!b) return first;
     let count = estimateTokens;
@@ -575,14 +577,16 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     return {...result, tokens: used, budget: left};
   }
   /** 帮我写: a prompt line for what the user describes (a few words, Chinese is fine). */
-  async function writePrompt(idea, cast = []) {
+  async function writePrompt(idea, cast = [], illustration = false) {
     if (!String(idea || '').trim()) throw Error('先说说想画什么');
-    const names = (Array.isArray(cast) ? cast : []).map(String).slice(0, 8), prompt = writeRequest(settings(), {idea, cast: names, only: castNow()});
-    const reply = await backend.generateText(context(), {prompt, plainText: true, trimNames: false, responseLength: promptLength(settings())});
-    const result = readSuggestion(settings(), reply);
+    const names = (Array.isArray(cast) ? cast : []).map(String).slice(0, 8), s = promptSettings(illustration);
+    const prompt = writeRequest(s, {idea, cast: names, only: castNow()});
+    const reply = await backend.generateText(context(), {prompt, plainText: true, trimNames: false, responseLength: promptLength(s)});
+    const result = readSuggestion(s, reply);
     if (!result.prompt) throw Error('模型没有写出提示词，再试一次');
     // Filled up to the limit only when the idea asks for it; otherwise a precise line of whatever length it takes.
-    return /写满|填满|上限|尽量(多|长|详细)|越(多|长)越好|\d{3,4}\s*token/i.test(String(idea)) ? fillUp(prompt, result, names) : withCount(result, names);
+    const expand = /写满|填满|上限|尽量(多|长|详细)|越(多|长)越好|\d{3,4}\s*token/i.test(String(idea));
+    return fillUp(s, expand ? prompt : null, result, names);
   }
   const subscriptionLabel = sub => sub ? `${TIER_NAMES[sub.tier] || '未知档位'} · Anlas ${sub.anlas}` : '';
 
