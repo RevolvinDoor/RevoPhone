@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {normalizeVnPortrait,pickVnPortrait,vnPortraitBackground,vnPortraitRequest,vnPortraitSeed,vnTagList} from '../core/vn-portraits.js';
-import {cutPortraitAt,cutPortraitBackground,transparentPortrait} from '../core/vn-cutout.js';
+import {cutPortraitAt,cutPortraitBackground,portraitBackground,portraitBounds,restorePortraitStroke,transparentPortrait} from '../core/vn-cutout.js';
 import {buildImageRequest,unzipFirstImage} from '../core/novelai.js';
 import {createVisualNovel,extractVnAppearanceTags,visibleStoryPages,vnAppearancePreview,vnSteps,vnTavernNames,vnVoiceLine} from '../host-vn.js';
 import {normalizeNarration} from '../core/narration.js';
@@ -105,6 +105,45 @@ test('立绘去底保留与边缘隔开的同色区域，可以手动点掉残�
   assert.equal(alpha(4,4),0);
   assert.equal(alpha(3,4),255);
   assert.equal(transparentPortrait(data),true);
+});
+
+test('高置信度彩底能去掉发缝、减轻色边，也能切回只清相连底色', () => {
+  const width = 12, height = 10, index = (x,y) => (y*width+x)*4;
+  const cases = [
+    {name:'绿',background:[34,196,54],fringe:[94,164,105],channel:1},
+    {name:'蓝',background:[34,54,196],fringe:[94,105,164],channel:2},
+    {name:'品红',background:[201,32,174],fringe:[160,100,157],channel:0}
+  ];
+  for (const {name,background,fringe,channel} of cases) {
+    const source = new Uint8ClampedArray(width*height*4);
+    for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
+      const body = x>=2 && x<=9 && y>=2 && !(x===6 && y===4);
+      source.set([...(body ? [228,216,203] : background),255],index(x,y));
+    }
+    source.set([...fringe,255],index(2,4));
+    const auto = source.slice();
+    assert.ok(portraitBackground(source,width,height).key,name);
+    assert.ok(cutPortraitBackground(auto,width,height,36)>0,name);
+    assert.equal(auto[index(6,4)+3],0,name);
+    assert.equal(auto[index(6,5)+3],255,name);
+    assert.ok(auto[index(2,4)+3]>0 && auto[index(2,4)+3]<255,name);
+    assert.ok(auto[index(2,4)+channel]<source[index(2,4)+channel],name);
+    const conservative = source.slice();
+    cutPortraitBackground(conservative,width,height,36,{edgeOnly:true});
+    assert.equal(conservative[index(0,0)+3],0,name);
+    assert.equal(conservative[index(6,4)+3],255,name);
+  }
+});
+
+test('补回笔刷恢复原图颜色和透明度，裁边保留像素范围和留白', () => {
+  const width = 16, height = 16, index = (x,y) => (y*width+x)*4;
+  const original = new Uint8ClampedArray(width*height*4), data = original.slice();
+  for (let x=3;x<=12;x++) original.set([150,120,67,200],index(x,8));
+  assert.equal(portraitBounds(data,width,height),null);
+  assert.ok(restorePortraitStroke(data,original,width,height,{x:4,y:8},{x:11,y:8},1)>0);
+  assert.deepEqual(data.slice(index(8,8),index(8,8)+4),original.slice(index(8,8),index(8,8)+4));
+  assert.equal(data[index(4,7)+3],0);
+  assert.deepEqual(portraitBounds(data,width,height,2),{x:1,y:6,width:14,height:5});
 });
 
 test('NovelAI 连接直接返回 JPEG 或 WebP 时保留图片格式', async () => {
