@@ -738,8 +738,9 @@ export interface BackendFacade {
     listPhotos(): Promise<MediaMetadata[]>;
     addPhoto(value: PhotoInput): Promise<Photo>;
     getPhoto(id: string): Promise<Photo | null>;
-    deletePhoto(id: string): Promise<boolean>;
-    /** Deletes several album photos at once; 朋友圈 and 查手机 pictures among them go back to «not drawn». */
+    portraitPhotoUsage(id: string): { labels: string[]; confirmation: string };
+    deletePhoto(id: string, confirmation?: string): Promise<boolean>;
+    /** Deletes selected album photos, keeping every photo used as a visual novel portrait. */
     deletePhotos(ids: string[]): Promise<number>;
     listNotes(): Promise<Note[]>;
     saveNote(value: NoteInput): Promise<Note>;
@@ -756,7 +757,7 @@ export interface BackendFacade {
     storageBudget(): Promise<{ quota: number; library: number; voice: number; persisted: boolean }>;
     /** Album photos made by drawing (the workbench and in-text pictures). */
     /** The photos the phone drew, by where: 绘图 App (draw), 正文图片 (chat), 查手机 (peek), 朋友圈 (moments). */
-    generatedPhotos(): Promise<{ count: number; bytes: number; sources: Record<'draw' | 'chat' | 'peek' | 'moments' | 'chatapp' | 'assistant', { label: string; count: number; bytes: number }> }>;
+    generatedPhotos(): Promise<{ count: number; bytes: number; sources: Record<'draw' | 'chat' | 'peek' | 'moments' | 'chatapp' | 'assistant', { label: string; count: number; bytes: number; protectedCount: number }> }>;
     /** Deletes those photos from the album; returns how many were deleted. Imported photos stay. */
     /** Deletes the drawn photos of those sources (all when none); what showed them goes back to «not drawn». */
     deleteGeneratedPhotos(sources?: Array<'draw' | 'chat' | 'peek' | 'moments' | 'chatapp' | 'assistant'>): Promise<number>;

@@ -11,7 +11,8 @@ const NEGATIVE = 'multiple views, cropped head, scenery, text, watermark';
 export function normalizeVnPortrait(row) {
   const name = trim(row?.name,80), card = trim(row?.card,300);
   if (!name) return null;
-  const photo = trim(row.photo,512), base = trim(row.base,1800);
+  const wardrobeId = trim(row.wardrobeId,120);
+  const photo = trim(row.photo,512), base = wardrobeId ? '' : trim(row.base,1800);
   const variants = [...new Map((Array.isArray(row.variants) ? row.variants : []).flatMap(variant=>{
     const id = trim(variant?.id,100), label = trim(variant?.label,60), photo = trim(variant?.photo,512);
     if (!id || !label || !photo) return [];
@@ -22,8 +23,45 @@ export function normalizeVnPortrait(row) {
   const style = photo && row.style ? {
     artist:trim(row.style.artist,2500),positive:trim(row.style.positive,2500),negative:trim(row.style.negative,2500)
   } : null;
-  return {card,name,photo,base,seed:photo ? seedOf(row.seed) : -1,engine:photo ? trim(row.engine,20) : '',
+  return {card,name,...(wardrobeId ? {wardrobeId} : {}),photo,base,seed:photo ? seedOf(row.seed) : -1,engine:photo ? trim(row.engine,20) : '',
     model:photo ? trim(row.model,100) : '',style,variants};
+}
+
+export function findVnPortrait(portraits,card,name,wardrobeId='') {
+  return portraits?.find(row=>row.card===card && row.name===name && (row.wardrobeId || '')===wardrobeId);
+}
+
+/** An outfit may leave slots open. Match every listed piece, most specific first. */
+export function matchingVnWardrobeSets(sets,outfit) {
+  if (!outfit) return [];
+  return (sets || []).map(set=>({set,pieces:Object.entries(set.pieces)}))
+    .filter(({pieces})=>pieces.length && pieces.every(([slot,id])=>outfit[slot+'ItemId']===id))
+    .sort((a,b)=>b.pieces.length-a.pieces.length).map(({set})=>set);
+}
+
+export function vnPortraitChoices(xeno,{card,name,outfit,line='',...how}) {
+  const portraits = xeno.vnSprites || [];
+  const keys = [...matchingVnWardrobeSets(xeno.wardrobeSets,outfit).map(set=>set.id),''];
+  return [...new Set(keys.flatMap(key=>{
+    const row = findVnPortrait(portraits,card,name,key);
+    return row ? [pickVnPortrait(row,line,{...how,name}),row.photo].filter(Boolean) : [];
+  }))];
+}
+
+/** All references, including inactive cards and every wardrobe group's action variants. */
+export function vnPhotoBindings(xeno) {
+  const used = new Map(), sets = new Map((xeno.wardrobeSets || []).map(set=>[set.id,set.name]));
+  for (const row of xeno.vnSprites || []) {
+    const wardrobe = row.wardrobeId ? sets.get(row.wardrobeId) || '已移除的衣柜搭配' : '';
+    const looks = [{photo:row.photo,id:'',label:'默认立绘'},...(row.variants || [])];
+    for (const look of looks) {
+      if (!look.photo) continue;
+      const bindings = used.get(look.photo) || [];
+      bindings.push({card:row.card,name:row.name,wardrobeId:row.wardrobeId || '',wardrobe,lookId:look.id,label:look.label});
+      used.set(look.photo,bindings);
+    }
+  }
+  return used;
 }
 
 export function vnTagList(text) {

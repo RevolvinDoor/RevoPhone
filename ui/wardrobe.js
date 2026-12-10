@@ -313,7 +313,11 @@ export function wardrobeApp(ctx) {
       const set = xeno.wardrobeSets?.find(row=>row.id===el.dataset.id);
       if (!set) return;
       if (act === 'apply-set') outfitSheet(targetKey,{set});
-      else if (await ctx.confirm('删除搭配',set.name)) await api.xenoAct('deleteWardrobeSet',{id:set.id});
+      else {
+        const bound = xeno.vnSprites?.some(row=>row.wardrobeId===set.id);
+        const note = bound ? '删除后，视觉小说会解除这套搭配的立绘绑定，图片保留在相册。' : '';
+        if (await ctx.confirm('删除「'+set.name+'」搭配？',note)) await api.xenoAct('deleteWardrobeSet',{id:set.id});
+      }
       return;
     }
     if (act === 'item-tags') {

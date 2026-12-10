@@ -1,4 +1,4 @@
-import {normalizeVnPortrait} from './vn-portraits.js';
+import {findVnPortrait, normalizeVnPortrait, vnPhotoBindings} from './vn-portraits.js';
 import {databaseOn, databaseView, switchCharacterDatabase, changeCharacterDatabase, queueCharacterChange, stripCurrentCharacterFacts} from './character-database.js';
 import {selectableModel} from './voice-models.js';
 import {withProxyHeaders} from './proxy-url.js';
@@ -1280,15 +1280,20 @@ export class TTSBackend {
                     return xeno;
                 }
                 case 'deleteWardrobeSet':
-                    xeno.wardrobeSets = (xeno.wardrobeSets || []).filter(set=>set.id!==p.id);
+                    if (p.id) {
+                        xeno.wardrobeSets = (xeno.wardrobeSets || []).filter(set=>set.id!==p.id);
+                        xeno.vnSprites = (xeno.vnSprites || []).filter(row=>row.wardrobeId!==p.id);
+                    }
                     return xeno;
                 case 'setVnBase':
                 case 'setVnSprite': {
                     if (p.cardKey !== cardKey || p.chatKey !== (this.activeChatKey || '')) throw Error('聊天或角色卡已切换');
                     const name = String(p.name || '').trim().slice(0,80);
                     if (!name) throw Error('请选择立绘角色');
-                    const current = (xeno.vnSprites || []).find(row=>row.card===cardKey && row.name===name);
-                    const draft = {card:cardKey,name,...current};
+                    const wardrobeId = action==='setVnSprite' ? String(p.wardrobeId || '').trim() : '';
+                    if (wardrobeId && !xeno.wardrobeSets?.some(set=>set.id===wardrobeId)) throw Error('这套衣柜搭配已删除，请重新选择');
+                    const current = findVnPortrait(xeno.vnSprites,cardKey,name,wardrobeId);
+                    const draft = {card:cardKey,name,wardrobeId,...current};
                     if (action==='setVnBase') draft.base = p.base;
                     else if (p.previousPhoto!==undefined) {
                         const sprite = p.variant?.id ? draft.variants?.find(row=>row.id===p.variant.id) : draft;
@@ -1304,7 +1309,8 @@ export class TTSBackend {
                     }
                     const portrait = normalizeVnPortrait(draft);
                     const others = (xeno.vnSprites || []).filter(row=>row!==current);
-                    xeno.vnSprites = portrait ? [portrait,...others].slice(0,150) : others;
+                    if (portrait && others.length>=150) throw Error('立绘搭配组已满，请先解除一组绑定');
+                    xeno.vnSprites = portrait ? [portrait,...others] : others;
                     return xeno;
                 }
                 case 'startPossession': return xenoStartPossession(xeno, p);
@@ -2951,9 +2957,11 @@ export class TTSBackend {
      */
     async generatedPhotos() {
         const rows = await this.library.listPhotos(), sources = {}, all = [];
+        const used = vnPhotoBindings(this.settings.xeno);
         for (const [key, label, pattern] of DRAWN_SOURCES) {
             const mine = rows.filter(row => pattern.test(row.name || ''));
-            sources[key] = { label, count: mine.length, bytes: mine.reduce((n, row) => n + (row.size || 0), 0), ids: mine.map(row => row.id) };
+            sources[key] = { label, count: mine.length, bytes: mine.reduce((n, row) => n + (row.size || 0), 0),
+                ids: mine.map(row => row.id), protectedCount: mine.filter(row=>used.has(row.id)).length };
             all.push(...mine);
         }
         return { count: all.length, bytes: all.reduce((n, row) => n + (row.size || 0), 0), ids: all.map(row => row.id), sources };
@@ -2966,15 +2974,21 @@ export class TTSBackend {
     async deleteGeneratedPhotos(sources = null) {
         const found = await this.generatedPhotos();
         const keys = Array.isArray(sources) && sources.length ? sources.filter(k => found.sources[k]) : Object.keys(found.sources);
-        const gone = new Set(keys.flatMap(k => found.sources[k].ids));
-        for (const id of gone) await this.library.deletePhoto(id);
-        this.noteGone('photos', [...gone]);
-        if (gone.size) await this.#forgetPhotos(gone);
-        this.emit('library', { collection: 'photos' });
-        this.emit('phone', { preferences: await this.getPhone() });
-        return gone.size;
+        return this.deletePhotos(keys.flatMap(k=>found.sources[k].ids));
     }
     async #forgetPhotos(gone) {
+        const next = this.getState(), avatars = { ...next.chat.avatars };
+        let changed = false;
+        for (const [key, a] of Object.entries(avatars)) if (a.kind === 'photo' && gone.has(a.photoId)) { delete avatars[key]; changed = true; }
+        if (gone.has(next.chat.profile.backgroundPhoto)) { next.chat.profile = { ...next.chat.profile, backgroundPhoto: '' }; changed = true; }
+        const sprites = (next.xeno.vnSprites || []).map(row=>normalizeVnPortrait({...row,
+            photo:gone.has(row.photo) ? '' : row.photo,
+            variants:row.variants.filter(variant=>!gone.has(variant.photo))})).filter(Boolean);
+        if (JSON.stringify(sprites)!==JSON.stringify(next.xeno.vnSprites || [])) {
+            next.xeno.vnSprites = sprites;
+            changed = true;
+        }
+        if (changed) { next.chat.avatars = avatars; this.save(next); }
         let posts = 0;
         for (const post of await this.moments.list()) {
             if (![post.photoId, ...(post.imageVersions || [])].some(id => gone.has(id))) continue;
@@ -3000,18 +3014,6 @@ export class TTSBackend {
         const snaps = (await this.apps.list('peek')).filter(doc => [...(doc.photos || []), doc.wallpaper].some(p => p && gone.has(p.photoId)));
         const strip = p => { if (!p || !gone.has(p.photoId)) return p; const { photoId, state, note, ...rest } = p; return rest; };
         if (snaps.length) await this.appsMutate('peek', () => this.apps.put(snaps.map(doc => ({ ...doc, photos: (doc.photos || []).map(strip), ...(doc.wallpaper ? { wallpaper: strip(doc.wallpaper) } : {}) }))));
-        const next = this.getState(), avatars = { ...next.chat.avatars };
-        let changed = false;
-        for (const [key, a] of Object.entries(avatars)) if (a.kind === 'photo' && gone.has(a.photoId)) { delete avatars[key]; changed = true; }
-        if (gone.has(next.chat.profile.backgroundPhoto)) { next.chat.profile = { ...next.chat.profile, backgroundPhoto: '' }; changed = true; }
-        const sprites = (next.xeno.vnSprites || []).map(row=>normalizeVnPortrait({...row,
-            photo:gone.has(row.photo) ? '' : row.photo,
-            variants:row.variants.filter(variant=>!gone.has(variant.photo))})).filter(Boolean);
-        if (JSON.stringify(sprites)!==JSON.stringify(next.xeno.vnSprites || [])) {
-            next.xeno.vnSprites = sprites;
-            changed = true;
-        }
-        if (changed) { next.chat.avatars = avatars; this.save(next); }
     }
     /** The shared cloud queue from the drawing settings, or null when it is off or incomplete. */
     cloudQueue() {
@@ -3198,15 +3200,48 @@ export class TTSBackend {
         this.emit('phone', { preferences: { ...phone, theme: this.settings.theme } });
         return { ...phone, theme: this.settings.theme };
     }
-    /** Deletes album photos; whatever showed them lets go (朋友圈 and 查手机 pictures go back to «not drawn»). */
-    async deletePhotos(ids) {
-        const gone = new Set((Array.isArray(ids) ? ids : [ids]).map(String).filter(Boolean));
-        for (const id of gone) await this.library.deletePhoto(id);
-        this.noteGone('photos', [...gone]);
-        if (gone.size) await this.#forgetPhotos(gone);
-        this.emit('library', { collection: 'photos' });
-        this.emit('phone', { preferences: await this.getPhone() });
-        return gone.size;
+    #queuePhotoChange(work) {
+        const pending = (this.photoChanges || Promise.resolve()).then(work);
+        this.photoChanges = pending.then(()=>{},()=>{});
+        return pending;
+    }
+    portraitPhotoUsage(id,used=vnPhotoBindings(this.settings.xeno)) {
+        const bindings = used.get(String(id)) || [];
+        return {labels:bindings.map(({card,name,wardrobe,label})=>[name,wardrobe,label,card!==this.cardKey() ? '其他角色卡' : ''].filter(Boolean).join(' · ')),
+            confirmation:bindings.length ? JSON.stringify(bindings.map(row=>JSON.stringify(row)).sort()) : ''};
+    }
+    bindVnPhoto(payload) {
+        const input = clone(payload || {});
+        return this.#queuePhotoChange(async()=>{
+            this.assertOpen();
+            if (input.photo && !(await this.library.getPhoto(input.photo))?.blob) throw Error('相册中的图片已不存在，请重新选图');
+            return this.xenoAct('setVnSprite',input);
+        });
+    }
+    /** Bulk deletion keeps every picture used as a portrait. Single deletion must confirm the current bindings. */
+    deletePhotos(ids,{single=false,confirmation=''}={}) {
+        const wanted = [...new Set((Array.isArray(ids) ? ids : [ids]).map(String).filter(Boolean))];
+        return this.#queuePhotoChange(async()=>{
+            this.assertOpen();
+            const used = vnPhotoBindings(this.settings.xeno);
+            if (single && this.portraitPhotoUsage(wanted[0],used).confirmation!==confirmation) {
+                throw Error('照片的立绘绑定需要确认，请在相册中查看后重新删除');
+            }
+            const gone = new Set();
+            try {
+                for (const id of wanted) {
+                    if ((single || !used.has(id)) && await this.library.deletePhoto(id)) gone.add(id);
+                }
+            } finally {
+                if (gone.size) {
+                    this.noteGone('photos',[...gone]);
+                    await this.#forgetPhotos(gone);
+                    this.emit('library',{collection:'photos'});
+                    this.emit('phone',{preferences:await this.getPhone()});
+                }
+            }
+            return gone.size;
+        });
     }
     async mutateLibrary(collection, method, ...args) {
         const result = await this.library[method](...args.map(clone));
@@ -3300,7 +3335,8 @@ export class TTSBackend {
             getFavorite: id => this.library.getFavorite(id), playFavorite: id => this.playFavorite(id),
             deleteFavorite: id => this.mutateLibrary('favorites', 'deleteFavorite', id),
             listPhotos: () => this.library.listPhotos(), addPhoto: value => this.mutateLibrary('photos', 'addPhoto', value),
-            getPhoto: id => this.library.getPhoto(id), deletePhoto: id => this.deletePhotos([id]).then(n => n > 0), deletePhotos: ids => this.deletePhotos(ids),
+            getPhoto: id => this.library.getPhoto(id), portraitPhotoUsage: id => this.portraitPhotoUsage(id),
+            deletePhoto: (id,confirmation) => this.deletePhotos([id],{single:true,confirmation}).then(n=>n>0), deletePhotos: ids => this.deletePhotos(ids),
             listNotes: () => this.library.listNotes(), saveNote: value => this.mutateLibrary('notes', 'saveNote', value), deleteNote: id => this.mutateLibrary('notes', 'deleteNote', id),
             getPhone: () => this.getPhone(), savePhone: patch => this.savePhone(patch), libraryStats: () => this.library.stats(), storageBudget: () => this.budget.read(),
             generatedPhotos: () => this.generatedPhotos().then(({ count, bytes, sources }) => ({ count, bytes, sources: Object.fromEntries(Object.entries(sources).map(([k, { ids, ...rest }]) => [k, rest])) })), deleteGeneratedPhotos: sources => this.deleteGeneratedPhotos(sources),
@@ -3355,7 +3391,7 @@ export class TTSBackend {
             statusChatKey: () => this.activeChatKey || '',
             characterStorage: () => ({database:databaseOn(this), error:this.characterDbError || ''}),
             switchCharacterStorage: enabled => switchCharacterDatabase(this,enabled),
-            saveXeno: patch => this.saveXeno(patch), xenoAct: (action, payload) => this.xenoAct(action, payload), buyXenoItem: (itemId, options) => this.buyXenoItem(itemId, clone(options || {})),
+            saveXeno: patch => this.saveXeno(patch), xenoAct: (action, payload) => action==='setVnSprite' ? this.bindVnPhoto(payload) : this.xenoAct(action, payload), buyXenoItem: (itemId, options) => this.buyXenoItem(itemId, clone(options || {})),
             saveXenoPreset: preset => this.saveXenoPreset(preset), deleteXenoPreset: id => this.deleteXenoPreset(id), selectXenoPreset: id => this.selectXenoPreset(id), previewXenoPrompt: preset => this.previewXenoPrompt(preset),
             sendPaid: (threadId, message) => this.sendPaid(threadId, message), takeSent: (threadId, messageId, accept) => this.takeSent(threadId, messageId, accept !== false),
             shopCatalog: () => clone({ premium: PREMIUM, kinds: DECOR_KINDS, gifts: shopGifts(this.settings.chat.wallet), ledgerKinds: LEDGER_KINDS }), saveContact: contact => this.saveContact(contact), deleteContact: id => this.deleteContact(id), chatContacts: all => clone(all ? chatContacts(this.cardState()) : this.contacts()), addRoleContact: name => this.addRoleContact(name),

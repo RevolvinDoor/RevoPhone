@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeVnPortrait,pickVnPortrait,vnPortraitBackground,vnPortraitRequest,vnPortraitSeed,vnTagList} from '../core/vn-portraits.js';
+import {findVnPortrait,normalizeVnPortrait,pickVnPortrait,vnPortraitBackground,vnPortraitChoices,vnPortraitRequest,vnPortraitSeed,vnTagList} from '../core/vn-portraits.js';
 import {cutPortraitAt,cutPortraitBackground,portraitBackground,portraitBounds,restorePortraitStroke,transparentPortrait} from '../core/vn-cutout.js';
 import {buildImageRequest,unzipFirstImage} from '../core/novelai.js';
 import {createVisualNovel,extractVnAppearanceTags,visibleStoryPages,vnAppearancePreview,vnSteps,vnTavernNames,vnVoiceLine} from '../host-vn.js';
 import {normalizeNarration} from '../core/narration.js';
 import {normalizeRoute} from '../core/routes.js';
 import {freshState} from '../core/state.js';
+import {TTSBackend} from '../core/backend.js';
+import {wardrobePreview} from '../core/wardrobe-sets.js';
 
 test('旧版立绘沿用相册引用，变体按可见台词匹配且未命中回落默认图', () => {
   const portrait = normalizeVnPortrait({card:'card',name:'林遥',photo:'old'});
@@ -23,6 +25,98 @@ test('动作匹配会参考角色旁边的可见叙述，忽略其他人的动�
   assert.equal(pickVnPortrait(portrait,'我们走吧',{...opts,after:'林遥挥了挥手。'}),'wave');
   assert.equal(pickVnPortrait(portrait,'我们走吧',{...opts,after:'许舟挥了挥手。'}),'old');
   assert.equal(pickVnPortrait(portrait,'我们走吧',{...opts,emotion:'happy'}),'smile');
+});
+
+test('穿齐搭配单品后优先取更完整的搭配动作和默认图，通用立绘可兜底', () => {
+  const card = 'card', name = '林遥';
+  const vnSprites = [
+    {card,name,photo:'base',base:'silver hair',variants:[{id:'wave',label:'招手',photo:'base-wave',triggers:'挥手'}]},
+    {card,name,wardrobeId:'hat',photo:'hat'},
+    {card,name,wardrobeId:'school',photo:'school',variants:[{id:'wave',label:'招手',photo:'school-wave',triggers:'挥手'}]},
+    {card:'other',name,wardrobeId:'school',photo:'other-school'}
+  ].map(normalizeVnPortrait);
+  const wardrobeSets = [{id:'hat',pieces:{accessories:'cap'}},{id:'school',pieces:{outerwear:'uniform',accessories:'cap'}}];
+  const xeno = {vnSprites,wardrobeSets}, outfit = {outerwearItemId:'uniform',accessoriesItemId:'cap',underwearItemId:'shirt'};
+  const args = {card,name,outfit,line:'我们走吧。',after:'林遥挥了挥手。',names:[name]};
+  assert.deepEqual(vnPortraitChoices(xeno,args),['school-wave','school','hat','base-wave','base']);
+  assert.deepEqual(vnPortraitChoices(xeno,{...args,after:''}),['school','hat','base']);
+  assert.deepEqual(vnPortraitChoices(xeno,{...args,outfit:{accessoriesItemId:'cap'}}),['hat','base-wave','base']);
+  assert.deepEqual(vnPortraitChoices(xeno,{...args,outfit:{outerwearItemId:'uniform'}}),['base-wave','base']);
+});
+
+function portraitLibrary(ids) {
+  const photos = new Map(ids.map((id,i)=>[id,{id,name:`NovelAI-${i}.png`,size:1,blob:new Blob([id],{type:'image/png'})}]));
+  const settings = freshState();
+  settings.xeno.items.push({id:'uniform-item',owned:true,name:'校服',category:'apparel',slot:'outerwear'});
+  settings.xeno.wardrobeSets = [{id:'uniform',name:'校服搭配',pieces:{outerwear:'uniform-item'}}];
+  const backend = new TTSBackend({settings,library:{listPhotos:async()=>[...photos.values()],getPhoto:async id=>photos.get(id),
+    deletePhoto:async id=>photos.delete(id),getPhone:async()=>({})}});
+  backend.setSpace({key:'card',name:'卡片'},{syncRoles:false});
+  backend.moments.list = backend.chats.list = backend.apps.list = async()=>[];
+  return {backend,photos,api:backend.api(),scope:{cardKey:'card',chatKey:'',name:'林遥'}};
+}
+
+test('衣柜穿戴确实改变舞台搭配，删除搭配只解除该组绑定并保留照片', async () => {
+  const {api,photos,scope} = portraitLibrary(['base','uniform-base','uniform-wave']);
+  await api.xenoAct('addTarget',{name:scope.name});
+  await api.xenoAct('setVnBase',{...scope,base:'silver hair'});
+  await api.xenoAct('setVnSprite',{...scope,photo:'base'});
+  const uniform = {...scope,wardrobeId:'uniform'};
+  await api.xenoAct('setVnSprite',{...uniform,photo:'uniform-base',seed:44,engine:'nai',model:'nai-diffusion-5-full'});
+  await api.xenoAct('setVnSprite',{...uniform,photo:'uniform-wave',variant:{id:'wave',label:'招手',triggers:'挥手'}});
+  const choices = () => {
+    const {xeno} = api.getState(), entity = xeno.targets.find(row=>row.name===scope.name);
+    return vnPortraitChoices(xeno,{card:scope.cardKey,name:scope.name,outfit:entity.outfit,line:'挥手'});
+  };
+  assert.deepEqual(choices(),['base']);
+  const pieces = {outerwear:'uniform-item'};
+  const plan = wardrobePreview(api.getState().xeno,scope.name,pieces);
+  await api.xenoAct('wearWardrobeSet',{targetKey:scope.name,chatKey:scope.chatKey,pieces,signature:plan.signature});
+  assert.deepEqual(choices(),['uniform-wave','uniform-base','base']);
+  assert.equal(findVnPortrait(api.getState().xeno.vnSprites,'card',scope.name).base,'silver hair');
+  await api.xenoAct('deleteWardrobeSet',{id:'uniform'});
+  assert.deepEqual(choices(),['base']);
+  assert.equal(api.getState().xeno.targets.find(row=>row.name===scope.name).outfit.outerwearItemId,'uniform-item');
+  assert.equal(photos.size,3);
+  await assert.rejects(api.xenoAct('setVnSprite',{...uniform,photo:'uniform-base'}),/搭配已删除/);
+});
+
+test('照片清理跳过默认和搭配变体，单删按最新绑定确认', async () => {
+  const {api,backend,photos,scope} = portraitLibrary(['base','wave','spare','other']);
+  await api.xenoAct('setVnBase',{...scope,base:'silver hair'});
+  await api.xenoAct('setVnSprite',{...scope,photo:'base'});
+  await api.xenoAct('setVnSprite',{...scope,wardrobeId:'uniform',photo:'wave',variant:{id:'wave',label:'招手',triggers:'挥手'}});
+  backend.setSpace({key:'other-card',name:'另一张卡'},{syncRoles:false});
+  await api.xenoAct('setVnSprite',{...scope,cardKey:'other-card',photo:'other'});
+  backend.setSpace({key:'card',name:'卡片'},{syncRoles:false});
+  assert.equal((await api.generatedPhotos()).sources.draw.protectedCount,3);
+  assert.equal(await api.deleteGeneratedPhotos(['draw']),1);
+  assert.deepEqual([...photos.keys()],['base','wave','other']);
+  assert.equal(await api.deletePhotos(['base','wave','other']),0);
+  await assert.rejects(api.deletePhoto('wave'),/立绘绑定需要确认/);
+  const usage = api.portraitPhotoUsage('wave');
+  assert.deepEqual(usage.labels,['林遥 · 校服搭配 · 招手']);
+  await api.xenoAct('setVnSprite',{...scope,wardrobeId:'uniform',photo:'wave'});
+  await assert.rejects(api.deletePhoto('wave',usage.confirmation),/立绘绑定需要确认/);
+  assert.equal(await api.deletePhoto('wave',api.portraitPhotoUsage('wave').confirmation),true);
+  assert.equal(findVnPortrait(api.getState().xeno.vnSprites,'card',scope.name,'uniform'),undefined);
+  assert.equal(findVnPortrait(api.getState().xeno.vnSprites,'card',scope.name).photo,'base');
+  assert.deepEqual([...photos.keys()],['base','other']);
+});
+
+test('删除进行中不能把刚删的图片绑定成立绘', async () => {
+  const {api,backend,photos,scope} = portraitLibrary(['remove']);
+  let announce, release;
+  const started = new Promise(resolve=>{announce=resolve;});
+  const finish = new Promise(resolve=>{release=resolve;});
+  backend.library.deletePhoto = async id=>{announce();await finish;return photos.delete(id);};
+  const deletion = api.deletePhotos(['remove']);
+  await started;
+  const binding = assert.rejects(api.xenoAct('setVnSprite',{...scope,photo:'remove'}),/图片已不存在/);
+  release();
+  assert.equal(await deletion,1);
+  await binding;
+  assert.equal(findVnPortrait(api.getState().xeno.vnSprites,'card',scope.name),undefined);
 });
 
 test('视觉小说只分镜已渲染文字和图，部分隐藏的台词无法交给配音', () => {

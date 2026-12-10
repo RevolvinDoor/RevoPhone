@@ -727,6 +727,30 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     return !skip && voice.on() && options.voice && voice.available(s) && (!s.narrated || options.narrate);
   }
 
+  function showSpeaker(s,refresh=false) {
+    const name = s.role, previous = actors.get(name)?.url || '';
+    const saved = lookOf.get(name);
+    const query = (s.part || refresh) && saved ? saved.query
+      : {emotion:s.emotion,context:said,after:storyAfter(s),names:people(),line:s.text,last:previous};
+    const choice = s.user ? '' : s.part && !refresh && saved ? saved.choice : sprite(name,query);
+    const entry = {query,choice};
+    lookOf.set(name,entry);
+    const display = url => {
+      if (alone && url && cgPages>2) {alone=false;root.setAttribute('data-soft','');}
+      return drawSpeaker(s,name,url);
+    };
+    if (typeof choice?.then!=='function') return display(choice);
+    const actor = display(previous);
+    choice.then(url=>{
+      if (closed || step!==s || lookOf.get(name)!==entry || !canRead()) return;
+      entry.choice = url;
+      display(url);
+      const page = seen.at(-1);
+      if (page?.s===s) page.cast = castState();
+    }).catch(()=>{});
+    return actor;
+  }
+
   function show(s, {again = false} = {}) {
     step = s;
     const say = s.kind === 'say', name = say ? s.role : '';
@@ -738,24 +762,7 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     let actor = null;
     if (!again && cg) cgPages++;
     if (say) {
-      const previous = actors.get(name)?.url || '';
-      const choice = s.user ? '' : s.part && lookOf.has(name) ? lookOf.get(name)
-        : sprite(name,{emotion:s.emotion, context:said, after:storyAfter(s), names:people(), line:s.text, last:previous});
-      const display = url => {
-        if (alone && url && cgPages>2) {alone=false;root.setAttribute('data-soft','');}
-        lookOf.set(name,url);
-        return drawSpeaker(s,name,url);
-      };
-      if (typeof choice?.then==='function') {
-        actor = display(previous);
-        lookOf.set(name,choice);
-        choice.then(url=>{
-          if (closed || step!==s || !canRead()) return;
-          display(url);
-          const page = seen.at(-1);
-          if (page?.s===s) page.cast = castState();
-        }).catch(()=>{});
-      } else actor = display(choice);
+      actor = showSpeaker(s);
       if (actor && !s.part) { actor.el.removeAttribute('data-sink'); delete actor.el.dataset.pose; }
     } else {
       if (!again) root.removeAttribute('data-memory');
@@ -1050,8 +1057,12 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     more() { if (!canRead()) return; if (ended || waiting) { ended = false; next(); } },
     /** The reply could not be written (stopped or failed): back to the box. */
     failed() { if (closed || !waiting) return; waiting = false; ended = false; theEnd(); },
-    /** The settings changed (in the phone's 视觉小说 app). */
-    refresh() { if (!closed) applyLook(); },
+    /** Refresh the current speaker without replaying the page or its audio. */
+    refresh() {
+      if (closed) return;
+      applyLook();
+      if (step?.kind==='say' && !step.user && canRead(step.id)) showSpeaker(step,true);
+    },
     /** Where the story is, for tests and the host: {id, kind, text, ended}. */
     state() { return {id: lastId, kind: step?.kind || '', text: textEl.dataset.full || '', ended, waiting, auto, skip}; },
     advance, back,

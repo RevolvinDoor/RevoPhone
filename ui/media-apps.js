@@ -4,6 +4,7 @@ import {openAlbum} from './album-viewer.js';
 import {swipeRow, mountSwipeList} from './swipe-list.js';
 import {saveFile, shareFile, canShareFiles, zipFiles} from '../download.js';
 import {decodeMono, joinClips, encodeWav, JOIN_RATE} from '../core/audio-join.js';
+import {vnPhotoBindings} from '../core/vn-portraits.js';
 
 const NOTE_COLORS = ['#fff4b0', '#ffd9e6', '#d9ecff', '#e3f5d9', '#efe0ff', '#ffe6cc'];
 const hash = text => [...String(text)].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7);
@@ -151,8 +152,10 @@ export function galleryApp(ctx) {
         {key: 'download', icon: 'download', label: '下载', run: async id => { const {source, name} = await photoFile(id); const [file] = await pictureCopies(ctx, [{blob: source, name}]) || []; if (file) await saveAs(ctx, file); }},
         ...(canShareFiles(ctx.win) ? [{key: 'share', icon: 'share', label: '分享', run: async id => { const {source, name} = await photoFile(id); try { await shareFile(ctx.doc, source, name); } catch (error) { ctx.notify(error.message, {error: !/已取消/.test(error.message)}); } }}] : []),
         {key: 'delete', icon: 'trash', label: '删除', danger: true, run: async id => {
-          if (!await ctx.confirm('删除这张照片？', '使用它的壁纸和图标会恢复默认。')) return;
-          await api.deletePhoto(id); changed = true; ctx.notify('已删除');
+          const usage = api.portraitPhotoUsage(id);
+          const portraits = usage.labels.length ? '删除会解除以下立绘绑定。\n'+usage.labels.map(label=>'• '+label).join('\n')+'\n\n' : '';
+          if (!await ctx.confirm('删除这张照片？',portraits+'使用它的壁纸和图标会恢复默认。')) return;
+          await api.deletePhoto(id,usage.confirmation); changed = true; ctx.notify('已删除');
           return 'removed';
         }}
       ],
@@ -202,9 +205,14 @@ export function galleryApp(ctx) {
       case 'select-all': selecting = selecting.size === shown.length ? new Set() : new Set(shown); syncSelection(); break;
       case 'select-delete': {
         const ids = [...selecting];
-        if (!ids.length || !await ctx.confirm(`删除这 ${ids.length} 张照片？`, '用它们当的壁纸、图标、头像和聊天背景会恢复默认；朋友圈配图和查手机照片变回「没画」，想要可以再画。')) break;
-        const n = await v.busy(el, () => api.deletePhotos(ids));
-        selecting = null; await render(); ctx.notify(`已删除 ${n} 张`);
+        if (!ids.length) break;
+        const used = vnPhotoBindings(api.getState().xeno), removable = ids.filter(id=>!used.has(id));
+        if (!removable.length) {ctx.notify('选中的照片都在用作立绘，可打开单张照片查看绑定再删除');break;}
+        const kept = ids.length-removable.length;
+        const note = kept ? `选中照片里有 ${kept} 张立绘会保留。\n\n` : '';
+        if (!await ctx.confirm(`批量删除 ${removable.length} 张照片？`,note+'用已删除照片的壁纸、图标、头像和聊天背景会恢复默认。朋友圈配图和查手机照片可以再画。')) break;
+        const n = await v.busy(el, () => api.deletePhotos(removable));
+        selecting = null; await render(); ctx.notify(`已删除 ${n} 张${n<ids.length ? ` · 跳过 ${ids.length-n} 张` : ''}`);
         break;
       }
     }

@@ -1,4 +1,4 @@
-import {pickVnPortrait,vnTagList} from './core/vn-portraits.js';
+import {findVnPortrait,vnPortraitChoices,vnTagList} from './core/vn-portraits.js';
 import {NARRATOR} from './core/narration.js';
 import {tagTextAnswer} from './core/draw.js';
 import {effectiveEntityView,getEntity,resolveLineRoute} from './core/xeno.js';
@@ -75,7 +75,7 @@ export function vnTavernNames(ctx) {
 
 function appearanceData(ctx,state,cardKey,name) {
   const xeno = state.xeno;
-  const saved = xeno.vnSprites?.find(row=>row.card===cardKey && row.name===name)?.base;
+  const saved = findVnPortrait(xeno.vnSprites,cardKey,name)?.base;
   const role = state.routes.find(row=>row.name===name);
   const entity = getEntity(xeno,name) || (name==='主角' ? xeno.protagonist : null);
   const view = xeno.enabled && entity ? effectiveEntityView(xeno,entity,{forDrawing:true}) : entity;
@@ -341,15 +341,17 @@ export function createVisualNovel({doc = document, context, backend, messageLine
       return pending;
     }
     function sprite(name,how) {
-      const portrait = state.xeno.vnSprites?.find(row=>row.card===card && row.name===name);
-      const id = pickVnPortrait(portrait,how.line,{...how,name});
-      const entity = [state.xeno.protagonist,...state.xeno.targets].find(row=>row.name===name);
+      const xeno = state.xeno;
+      const entity = getEntity(xeno,name) || (name==='主角' ? xeno.protagonist : null);
+      const ids = vnPortraitChoices(xeno,{...how,card,name,outfit:entity?.outfit});
       const fallback = pictureUrl(entity?.portraitData,doc.baseURI);
-      if (!id) return fallback;
-      const base = portrait.photo;
-      const useBase = () => base && id!==base ? Promise.resolve(photo(base)).then(url=>url || fallback) : fallback;
-      const primary = photo(id);
-      return typeof primary==='string' ? primary || useBase() : primary.then(url=>url || useBase());
+      function firstAvailable(index) {
+        if (index>=ids.length) return fallback;
+        const choice = photo(ids[index]);
+        const next = () => firstAvailable(index+1);
+        return typeof choice==='string' ? choice || next() : choice.then(url=>url || next());
+      }
+      return firstAvailable(0);
     }
 
     function send(text) {

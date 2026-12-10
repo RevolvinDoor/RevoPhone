@@ -1,18 +1,20 @@
 import {createView, esc, heading} from './common.js';
 import {getEntity} from '../core/xeno.js';
 import {STATUS_OUTFIT_FIELDS} from '../core/character-status.js';
-import {vnPortraitRequest,vnTagList,VN_DEFAULT_POSE} from '../core/vn-portraits.js';
+import {findVnPortrait,matchingVnWardrobeSets,vnPortraitRequest,vnTagList,VN_DEFAULT_POSE} from '../core/vn-portraits.js';
 import {reviewPortraitBackground} from './vn-cutout.js';
 
 export function visualNovelApp(ctx) {
   const {api} = ctx, v = createView(ctx,'vn');
-  let selected = '', selectedLook = '', uploadScope = null;
+  let selected = '', selectedWardrobe = '', selectedLook = '', uploadScope = null;
   const state = () => api.getState();
   const cast = s => [...new Set([s.xeno.protagonist.name || '主角',...s.xeno.targets.map(row=>row.name),
     ...api.vnTavernNames(),...s.routes.filter(row=>row.roleType!=='narrator').map(row=>row.name)].filter(Boolean))];
-  const portraitOf = (s,scope) => s.xeno.vnSprites?.find(row=>row.card===scope.cardKey && row.name===scope.name);
+  const portraitOf = (s,scope) => findVnPortrait(s.xeno.vnSprites,scope.cardKey,scope.name,scope.wardrobeId);
+  const wearer = (s,name) => getEntity(s.xeno,name) || (name==='主角' ? s.xeno.protagonist : null);
+  const wardrobeOf = (s,id) => s.xeno.wardrobeSets?.find(set=>set.id===id);
   function binding() {
-    const scope = {name:selected,cardKey:api.vnCardKey(),chatKey:api.statusChatKey()};
+    const scope = {name:selected,cardKey:api.vnCardKey(),chatKey:api.statusChatKey(),wardrobeId:selectedWardrobe};
     const variant = portraitOf(state(),scope)?.variants?.find(row=>row.id===selectedLook);
     return variant ? {...scope,variant} : scope;
   }
@@ -20,6 +22,7 @@ export function visualNovelApp(ctx) {
     if (v.disposed || api.statusChatKey?.()!==scope.chatKey || api.vnCardKey()!==scope.cardKey) {
       throw Error('聊天或角色卡已切换，请重新操作');
     }
+    if (scope.wardrobeId && !wardrobeOf(state(),scope.wardrobeId)) throw Error('这套衣柜搭配已删除，请重新选择');
   }
   async function bind(scope,photo,details={}) {
     checkScope(scope);
@@ -43,7 +46,10 @@ export function visualNovelApp(ctx) {
   v.refresh = () => {
     const s = state(), names = cast(s);
     if (!names.includes(selected)) selected = names[0];
-    const portrait = portraitOf(s,{cardKey:api.vnCardKey(),name:selected});
+    const sets = s.xeno.wardrobeSets || [];
+    if (!sets.some(set=>set.id===selectedWardrobe)) selectedWardrobe = '';
+    const matching = new Set(matchingVnWardrobeSets(sets,wearer(s,selected)?.outfit).map(set=>set.id));
+    const portrait = portraitOf(s,{cardKey:api.vnCardKey(),name:selected,wardrobeId:selectedWardrobe});
     const variants = portrait?.variants || [];
     if (!variants.some(row=>row.id===selectedLook)) selectedLook = '';
     const ref = selectedLook ? variants.find(row=>row.id===selectedLook) : portrait;
@@ -69,6 +75,10 @@ export function visualNovelApp(ctx) {
         <label class="field"><span>角色立绘</span><select class="xeno-select" data-vn-cast>
           ${names.map(name=>`<option value="${esc(name)}" ${name===selected?'selected':''}>${esc(name)}</option>`).join('')}
         </select></label>
+        ${sets.length ? `<label class="field"><span>立绘搭配</span><select class="xeno-select" data-vn-wardrobe>
+          <option value="">通用立绘</option>
+          ${sets.map(set=>`<option value="${esc(set.id)}" ${selectedWardrobe===set.id?'selected':''}>${esc(set.name)}${matching.has(set.id)?' · 当前穿着':''}</option>`).join('')}
+        </select></label>` : ''}
         <label class="field"><span>立绘版本</span><select class="xeno-select" data-vn-look>
           <option value="">默认立绘</option>
           ${variants.map(row=>`<option value="${esc(row.id)}" ${selectedLook===row.id?'selected':''}>${esc(row.label)}</option>`).join('')}
@@ -83,15 +93,18 @@ export function visualNovelApp(ctx) {
         <button class="xeno-mini-btn" data-vn="draw">生成立绘</button>
         ${ref?.photo ? '<button class="xeno-mini-btn" data-vn="view">查看立绘</button><button class="xeno-mini-btn" data-vn="cutout">去背景</button><button class="xeno-mini-btn" data-vn="clear">解除绑定</button>' : ''}</div>
         <input type="file" accept="image/png,image/jpeg,image/webp,image/avif" data-vn-file hidden>
-        <p class="hint">${ref?.photo?'当前版本已有绑定立绘。':'可上传透明 PNG，或使用已有的角色形态图。'}</p>
+        <p class="hint">${selectedWardrobe ? '穿齐这套搭配里的单品时，舞台会优先选用这组图。' : sets.length ? '没有匹配的搭配立绘时使用通用立绘。' : '在衣柜存一套搭配后，可以给它单独绑定立绘。'}</p>
       </section>`);
   };
   function outfitFor(s,scope) {
-    const entity = getEntity(s.xeno,scope.name) || (scope.name==='主角' ? s.xeno.protagonist : null);
+    const entity = wearer(s,scope.name), set = wardrobeOf(s,scope.wardrobeId);
     return STATUS_OUTFIT_FIELDS.map(slot=>{
-      const item = s.xeno.items.find(row=>row.id===entity?.outfit?.[slot+'ItemId']);
+      const worn = entity?.outfit?.[slot+'ItemId'];
+      const id = set ? set.pieces[slot] : worn;
+      const item = s.xeno.items.find(row=>row.id===id);
+      if (slot==='outerwear' && id===worn && entity?.outfit?.coatPose==='open' && item?.drawPromptOpen) return item.drawPromptOpen;
+      if (set) return item?.drawPrompt || item?.appearance || item?.name || '';
       const current = entity?.outfit?.[slot] || '';
-      if (slot==='outerwear' && entity?.outfit?.coatPose==='open' && item?.drawPromptOpen) return item.drawPromptOpen;
       return item?.drawPrompt || (/^(?:无|真空（无内衣）)$/.test(current) ? '' : current);
     }).filter(Boolean).join(', ');
   }
@@ -172,7 +185,8 @@ export function visualNovelApp(ctx) {
   function draw(scope) {
     const s = state(), variant = scope.variant, portrait = portraitOf(s,scope);
     const appearance = api.vnAppearance(scope.name);
-    const d = ctx.dialog('生成立绘 · '+scope.name,
+    const wardrobe = wardrobeOf(s,scope.wardrobeId);
+    const d = ctx.dialog(['生成立绘',scope.name,wardrobe?.name].filter(Boolean).join(' · '),
       `${variant ? `<label class="field"><span>版本名称</span><input class="xeno-input" data-portrait="label" maxlength="60" value="${esc(variant.label || '')}"></label>
       <label class="field"><span>触发词（在该角色可见台词中匹配，逗号分隔）</span><input class="xeno-input" data-portrait="triggers" maxlength="300" value="${esc(variant.triggers || '')}"></label>` : ''}
       ${baseField(appearance)}
@@ -195,12 +209,13 @@ export function visualNovelApp(ctx) {
         const seedFrom = d.body.querySelector('[data-portrait-seed]')?.checked
           ? {engine:portrait.engine,model:portrait.model,seed:portrait.seed} : null;
         ctx.openDraw({...request,characters:request.characters.map(row=>({...row,name:scope.name})),portrait:{
-          name:scope.name,label:label || '默认立绘',seedFrom,verify:()=>checkScope(target),
+          name:scope.name,label:[wardrobe?.name,label || '默认立绘'].filter(Boolean).join(' · '),seedFrom,verify:()=>checkScope(target),
           use:async(result,style)=>{
             const photo = await api.getPhoto(result.photoId);
             const details = {seed:result.seed,engine:result.engine,model:result.params?.model,style};
             if (!await bindPicture(target,photo,{details})) return false;
             selected = target.name;
+            selectedWardrobe = target.wardrobeId;
             selectedLook = target.variant?.id || '';
             ctx.notify('已绑定立绘');
           }
@@ -209,7 +224,8 @@ export function visualNovelApp(ctx) {
     };
   }
 
-  v.on('change','[data-vn-cast]',el=>{selected=el.value;selectedLook='';v.refresh();});
+  v.on('change','[data-vn-cast]',el=>{selected=el.value;selectedWardrobe='';selectedLook='';v.refresh();});
+  v.on('change','[data-vn-wardrobe]',el=>{selectedWardrobe=el.value;selectedLook='';v.refresh();});
   v.on('change','[data-vn-narrator]',el=>{api.selectVnNarrator(el.value);v.refresh();});
   v.on('change','[data-vn-look]',el=>{selectedLook=el.value;v.refresh();});
   v.on('change','[data-vn-file]',async el=>{
@@ -251,7 +267,8 @@ export function visualNovelApp(ctx) {
       const photos = await api.listPhotos();
       if (!photos.length) throw Error('相册还没有图片，请先上传');
       if (v.disposed) return;
-      const d = ctx.dialog('为 '+scope.name+' 选择立绘',
+      const wardrobe = wardrobeOf(current,scope.wardrobeId);
+      const d = ctx.dialog(['选择立绘',scope.name,wardrobe?.name].filter(Boolean).join(' · '),
         `<label class="field"><span>图片</span><select class="xeno-select">${photos.map(photo=>`<option value="${esc(photo.id)}">${esc(photo.name)}</option>`).join('')}</select></label>
          <div class="actions"><button class="primary" type="button" data-apply>用作立绘</button></div>`);
       d.body.querySelector('[data-apply]').onclick = async event => {

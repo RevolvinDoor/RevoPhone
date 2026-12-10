@@ -171,8 +171,9 @@ export function settingsApp(ctx) {
     const drawn = await api.generatedPhotos();
     const rows = Object.entries(drawn.sources).filter(([, x]) => x.count);
     if (!rows.length) { ctx.notify('相册里没有画出来的图'); return; }
-    const d = ctx.dialog('清除相册里的绘图', `<p class="help-copy">勾上要清的。自己导入的照片不会动；正文里的图片存在酒馆，不受影响。清掉的朋友圈配图和查手机照片会变回「没画」，想要可以再画。</p>
-      <div class="group">${rows.map(([key, x]) => `<label class="setting-row"><span>${esc(x.label)}<small> · ${x.count} 张 · ${size(x.bytes)}</small></span><input type="checkbox" data-drawn="${key}" checked></label>`).join('')}</div>
+    if (rows.every(([,x])=>x.count<=x.protectedCount)) {ctx.notify('这些绘图都在用作立绘，已全部保留');return;}
+    const d = ctx.dialog('清除相册里的绘图', `<p class="help-copy">勾选要清理的图片来源。在用的角色立绘会自动保留。清掉的朋友圈配图和查手机照片可以再画。</p>
+      <div class="group">${rows.map(([key, x]) => `<label class="setting-row"><span>${esc(x.label)}<small> · ${x.count} 张 · ${size(x.bytes)}${x.protectedCount ? ` · ${x.protectedCount} 张立绘会保留` : ''}</small></span><input type="checkbox" data-drawn="${key}" ${x.count>x.protectedCount ? 'checked' : 'disabled'}></label>`).join('')}</div>
       <div class="actions">${btn('drawn-go', icon('trash') + '清除', 'danger')}</div>`);
     d.body.addEventListener('click', async e => {
       const go = e.target.closest('[data-action=drawn-go]');
