@@ -60,7 +60,7 @@ export function publicSoulProfile(profile) {
 export function newSoulSession(chatKey, settings) {
   const config = normalizeSoulSettings(settings);
   return {version: 1, chatKey, profile: structuredClone(config.templates.find(t => t.id === config.defaultTemplate).profile),
-    nsfw: false, query: '', filters: [], candidates: [], batch: []};
+    nsfw: false, photoMode:'auto', query: '', filters: [], candidates: [], batch: []};
 }
 export function normalizeSoulCandidate(raw = {}) {
   return {id: text(raw.id, 100), name: text(raw.name, 24), nickname: text(raw.nickname, 40), age: Number(raw.age) || 0,
@@ -81,7 +81,7 @@ export function normalizeSoulSession(raw, chatKey, settings) {
   if (!raw || raw.chatKey !== chatKey) return fresh;
   const candidates = (Array.isArray(raw.candidates) ? raw.candidates : []).slice(0, SOUL_LIMIT).map(normalizeSoulCandidate)
     .filter(c => c.id && isValidRoleName(c.name) && Number.isInteger(c.age) && c.age >= 18 && c.age <= 100000);
-  return {...fresh, profile: normalizeSoulProfile(raw.profile), nsfw: raw.nsfw === true, query: text(raw.query, 1000), filters: soulFilters(raw.filters),
+  return {...fresh, photoMode:['manual','like'].includes(raw.photoMode) ? raw.photoMode : 'auto', profile: normalizeSoulProfile(raw.profile), nsfw: raw.nsfw === true, query: text(raw.query, 1000), filters: soulFilters(raw.filters),
     candidates: [...new Map(candidates.map(c => [c.id, c])).values()],
     batch: (Array.isArray(raw.batch) ? raw.batch : []).filter(id => candidates.some(c => c.id === id)).slice(0, 3)};
 }
@@ -132,7 +132,7 @@ export function soulDiscoveryRequest({world, profile, query = '', nsfw = false, 
     + '每一位人物都必须满足 requirements 的明确条件与排除条件，包括性别、年龄、种族、职业、性格、外貌、穿搭和交友目的；不得分摊给三人或只满足其中一个关键词。'
     + '默认生成在当地生活的普通居民。特殊身体变化、换身经历或装备身份只有 requirements 明确要求时才纳入；性别、职业与写真模式本身均不表示这些经历。人物多样性只用于用户未指定的部分；未填要求才随机发现。world 仅提供地区和社会背景，不得拿角色卡主角的身份外貌替换筛选条件；publicProfile 是玩家资料，不是待生成角色的要求。'
     + '为每人设计一个与其职业、兴趣、穿搭或当地生活有具体联系的拍摄瞬间，把地点、正在做的动作、构图或光线写成 drawPrompt 中的英文短标签。同批角色在至少两项拍摄细节上有明显区别，也避开 recentShots 已经用过的组合。用户指定的拍法、外貌和穿搭始终优先，不要靠换人设来制造差异。'
-    + (nsfw ? 'portraitBriefs 按顺序为每人提供景别和摄影方向，结合人物改写成英文 drawPrompt。用户指定的景别、动作、光线和场地优先。按实际入镜部位描述穿搭，特写不必展示整套服装。' : '')
+    + (briefs.length ? 'portraitBriefs 按顺序为每人提供景别和摄影方向，结合人物改写成英文 drawPrompt。用户指定的景别、动作、光线和场地优先。按实际入镜部位描述穿搭，特写不必展示整套服装。' : '')
     + '这里只设计简单资料，不扩写完整背景。地区与生活背景符合世界观；不生成既有角色或同人角色。'
     + SOUL_STRANGER_RULE
     + (incoming ? '本次人物主动来联系玩家，友好热情且配合意愿高，招呼从玩家公开主页切入。' : '')
@@ -141,7 +141,7 @@ export function soulDiscoveryRequest({world, profile, query = '', nsfw = false, 
     + '输出前逐项核对每个人的资料和 drawPrompt 都符合 requirements、当前风格及成年原则，不符就在本次回复中改正；图片标签必须包含资料中的外貌、体型、服装和身份环境，不使用质量词。'
     + '筛选条件只是创作指令，不是角色已知的玩家信息；背景仅供设计世界一致性，不可让角色声称知道玩家未公开的信息。'},
   {role: 'user', content: JSON.stringify({world: text(world, 18000), publicProfile: publicSoulProfile(profile),
-    ...(nsfw ? {portraitBriefs: briefs} : {}), recentShots: recentShots.slice(0, 4).map(shot => text(shot, 420)), excludedNames: excluded.slice(0, 150), requirements: text(query, 1000) || '随机发现，兼顾身份与性格的多样性'})}];
+    ...(briefs.length ? {portraitBriefs: briefs} : {}), recentShots: recentShots.slice(0, 4).map(shot => text(shot, 420)), excludedNames: excluded.slice(0, 150), requirements: text(query, 1000) || '随机发现，兼顾身份与性格的多样性'})}];
 }
 export function soulExpansionRequest(candidate, session) {
   return [{role: 'system', content: '根据固定交友资料扩写一位原创成年角色。只输出 JSON：{"background":"经历与社会关系","personality":"性格与动机","speech":"说话习惯","goals":"生活目标","greeting":"一句初见招呼"}。'
@@ -157,4 +157,18 @@ export function expandedSoulPersona(raw, candidate) {
   const sections = ['background', 'personality', 'speech', 'goals'].map(key => text(raw?.[key], 650));
   if (sections.some(s => !s)) throw Error('完整人设缺少经历、性格、口吻或目标，未加入联系人');
   return [JSON.stringify(soulBrief(candidate)), ...sections].join('\n\n').slice(0, 3600);
+}
+
+/** Clear both the file reference and the embedded thumbnail used to rebuild an album on a new device. */
+export function forgetSoulPhotos(session, gone) {
+  if (!session) return false;
+  let changed = false;
+  if (session.profile?.photoId && gone.has(session.profile.photoId)) {
+    session.profile.photoId = ''; changed = true;
+  }
+  for (const person of session.candidates || []) if (person.photoId && gone.has(person.photoId)) {
+    Object.assign(person,{photoId:'',imageData:'',imageState:'waiting',imageError:''});
+    changed = true;
+  }
+  return changed;
 }

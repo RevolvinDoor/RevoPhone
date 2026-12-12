@@ -731,7 +731,7 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     const name = s.role, previous = actors.get(name)?.url || '';
     const saved = lookOf.get(name);
     const query = (s.part || refresh) && saved ? saved.query
-      : {emotion:s.emotion,context:said,after:storyAfter(s),names:people(),line:s.text,last:previous};
+      : {floorId:s.id,emotion:s.emotion,context:said,after:storyAfter(s),names:people(),line:s.text,last:previous};
     const choice = s.user ? '' : s.part && !refresh && saved ? saved.choice : sprite(name,query);
     const entry = {query,choice};
     lookOf.set(name,entry);

@@ -324,6 +324,12 @@ test('角色读取只返回可解析的独立衣物草稿，排除已收录款�
   const saved = structuredClone(xeno);
   const drafts = await host.readWornClothes(entity.id);
   assert.deepEqual(drafts, [{name:'墨绿披肩', shortName:'墨绿披肩', category:'apparel', slot:'outerwear', text:pack('墨绿披肩')}]);
+  const review = await host.readWornClothes(entity.id,{review:true,visible:()=> '遥刚披上墨绿披肩。'});
+  assert.ok(review[0].known);
+  assert.equal(review[1].evidence,'正文 #0 · 遥刚披上墨绿披肩。');
+  const hidden = await host.readWornClothes(entity.id,{review:true,visible:()=> '已过滤'});
+  assert.equal(hidden[1].evidence,'');
+  assert.doesNotMatch(JSON.stringify(JSON.parse(calls.at(-1).prompt[1].content).story),/披肩/);
   const data = JSON.parse(calls[0].prompt[1].content);
   assert.equal(data.role, '遥'); assert.match(data.story.join(''), /刚披上/);
   assert.equal(data.outfit.outerwear, '墨绿披肩'); assert.match(data.phone[0].text, /胸针/);

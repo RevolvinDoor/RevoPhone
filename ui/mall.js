@@ -5,6 +5,7 @@
 //    generate new <skin_suit_design> / <flesh_ring_design> / <apparel_design> items and put them on the shelves.
 // 3. 4 Shelves: 皮躯专柜, 肉躯专柜, 服饰与饰品, 异构道具与消耗品.
 
+import {catalogImportPlan} from '../core/catalog-import.js';
 import {createView, esc, heading} from './common.js';
 import {icon} from './icons.js';
 import {getEntity, formatVoiceRoleLabel, activeXenoPreset, xenoPromptEntryText, activeMallPoseEntryId, MALL_POSE_ENTRIES, XENO_PROMPT_DEFAULTS, itemVoiceRef} from '../core/xeno.js';
@@ -156,7 +157,7 @@ export function mallApp(ctx) {
         </label>
         <label style="display:flex;align-items:center;gap:6px;margin:4px 0;font-size:12px;cursor:pointer">
           <input type="checkbox" data-batch-replace>
-          <span>覆盖替换现有进货单品（不勾选则为增量合并/更新同 ID 商品）</span>
+          <span>替换未购买的进货单品（不勾选则为增量合并/更新同 ID 商品）</span>
         </label>
         <input type="file" accept=".json,application/json,text/plain" data-batch-file hidden>
         <div class="actions" style="flex-wrap:wrap;gap:6px">
@@ -181,6 +182,8 @@ export function mallApp(ctx) {
         : (parsed && typeof parsed === 'object' && parsed.name ? [parsed] : null);
       if (!list || !list.length) throw Error('未在 JSON 中找到有效的商品列表（items）');
       const replaceRestock = !!d.body.querySelector('[data-batch-replace]')?.checked;
+      const {summary} = catalogImportPlan(xenoState(),list,replaceRestock);
+      if (!await ctx.confirm('确认导入商品？', summary + ' 保留本地购买记录、配图和绑定。')) return;
       await api.xenoAct('importItems', {items: list, replaceRestock});
       d.close(true);
       ctx.notify(`已批量导入 ${list.length} 件商品（不含图片，已保留本地配图）`);

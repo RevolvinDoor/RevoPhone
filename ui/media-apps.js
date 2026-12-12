@@ -152,9 +152,9 @@ export function galleryApp(ctx) {
         {key: 'download', icon: 'download', label: '下载', run: async id => { const {source, name} = await photoFile(id); const [file] = await pictureCopies(ctx, [{blob: source, name}]) || []; if (file) await saveAs(ctx, file); }},
         ...(canShareFiles(ctx.win) ? [{key: 'share', icon: 'share', label: '分享', run: async id => { const {source, name} = await photoFile(id); try { await shareFile(ctx.doc, source, name); } catch (error) { ctx.notify(error.message, {error: !/已取消/.test(error.message)}); } }}] : []),
         {key: 'delete', icon: 'trash', label: '删除', danger: true, run: async id => {
-          const usage = api.portraitPhotoUsage(id);
-          const portraits = usage.labels.length ? '删除会解除以下立绘绑定。\n'+usage.labels.map(label=>'• '+label).join('\n')+'\n\n' : '';
-          if (!await ctx.confirm('删除这张照片？',portraits+'使用它的壁纸和图标会恢复默认。')) return;
+          const usage = await api.photoUsage(id);
+          const portraits = usage.labels.length ? '删除会解除以下引用。\n'+usage.labels.map(label=>'• '+label).join('\n')+'\n\n' : '';
+          if (!await ctx.confirm('删除这张照片？',portraits+'壁纸和图标会恢复默认，Soul 发现缩略图会一并移除。已另存的角色头像保留。')) return;
           await api.deletePhoto(id,usage.confirmation); changed = true; ctx.notify('已删除');
           return 'removed';
         }}

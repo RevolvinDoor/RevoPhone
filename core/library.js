@@ -165,13 +165,15 @@ export class LocalLibrary {
   return this.#mutate(({rows,put})=>{const now=this.#time(),row={id,name,blob,type:blob.type,size:blob.size,...(info?.length?{info}:{}),createdAt:rows[store].get(id)?.createdAt??now,updatedAt:now};put(store,row);return publicRow(row);});
  }
  async getPhoto(id){return publicRow(await this.#read('photos',identifier(id)));}
- async deletePhoto(id){
-  identifier(id);return this.#mutate(({rows,put,remove})=>{
-   const removed=remove('photos',id),phone=rows.phone.get('preferences');
+ async deletePhoto(id){return (await this.deletePhotos([id])).length>0;}
+ async deletePhotos(ids){
+  ids.forEach(id=>identifier(id));
+  return this.#mutate(({rows,put,remove})=>{
+   const removed=ids.filter(id=>remove('photos',id)),gone=new Set(removed),phone=rows.phone.get('preferences');
    if(phone){let changed=false;const next=structuredClone(phone);
     // The theme's own wallpaper comes back, not always 晴空.
-    if(next.wallpaper.kind==='photo'&&next.wallpaper.photoId===id){next.wallpaper={kind:'builtin',key:PHONE_WALLPAPERS.includes(next.skin)?next.skin:'sky'};changed=true;}
-    for(const [app,icon] of Object.entries(next.icons))if(icon.kind==='photo'&&icon.photoId===id){delete next.icons[app];changed=true;}
+    if(next.wallpaper.kind==='photo'&&gone.has(next.wallpaper.photoId)){next.wallpaper={kind:'builtin',key:PHONE_WALLPAPERS.includes(next.skin)?next.skin:'sky'};changed=true;}
+    for(const [app,icon] of Object.entries(next.icons))if(icon.kind==='photo'&&gone.has(icon.photoId)){delete next.icons[app];changed=true;}
     if(changed){next.updatedAt=this.#time();put('phone',next);}
    }
    return removed;

@@ -12,3 +12,31 @@ export class MemoryStore {
   async remove(id) { this.rows.delete(id); return true; }
   async removeMany(ids) { ids.forEach(id => this.rows.delete(id)); return true; }
 }
+
+// A small asynchronous IndexedDB surface: exercise the real ChatStore serializer and transactions.
+export function memoryIDB() {
+  const rows = new Map();
+  const db = {close() {}, createObjectStore: () => ({createIndex() {}}), transaction() {
+    let pending = 0, ended = false;
+    const tx = {abort() {ended = true; queueMicrotask(() => tx.onabort?.());}};
+    const complete = () => {if (!pending && !ended) {ended = true; tx.oncomplete?.();}};
+    const request = action => {
+      const req = {}; pending++;
+      queueMicrotask(() => {
+        try {req.result = structuredClone(action()); req.onsuccess?.();}
+        catch (error) {tx.error = error; tx.abort();}
+        pending--; queueMicrotask(complete);
+      });
+      return req;
+    };
+    const store = {
+      get: key => request(() => rows.get(JSON.stringify(key))),
+      put: row => request(() => {rows.set(JSON.stringify([row.scope, row.id]), structuredClone(row)); return row.id;}),
+      delete: key => request(() => rows.delete(JSON.stringify(key))),
+      clear: () => request(() => rows.clear()),
+      index: () => ({getAll: scope => request(() => [...rows.values()].filter(r => r.scope === scope))})
+    };
+    tx.objectStore = () => store; queueMicrotask(complete); return tx;
+  }};
+  return {open() {const req = {}; queueMicrotask(() => {req.result = db; req.onupgradeneeded?.(); req.onsuccess?.();}); return req;}};
+}

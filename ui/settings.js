@@ -100,7 +100,7 @@ export function settingsApp(ctx) {
     if (v.disposed || ticket !== epoch) return;
     const s = api.getState(), n = (value, unit) => value === null || value === undefined ? '读不到' : `${value} ${unit}`;
     const counts = {settings: `${s.routes.length} 个角色 · ${s.presets.length} 个配音预设`, chats: n(threads?.length, '段'), memories: '各段聊天的摘要、阶段总结和长期总览', assistant: n(assistant?.length, '段会话'), moments: n(moments?.length, '条'), notes: n(library?.notes, '条'), photos: n(library?.photos, '张'), favorites: n(library?.favorites, '段'), vibes: library ? `${library.vibes} 个 · ${s.draw.vibe.groups.length} 组` : '读不到', keys: savedKeys() ? `这台浏览器里的 ${savedKeys()} 个密钥` : '这台浏览器里还没有密钥'};
-    v.draw(heading('备份', help('备份是一个 .json 文件，可以存在电脑、手机或网盘里。\n聊天记录和聊天记忆可以分别选择；助手会话连同各自的记忆一起保存。助手已发送的图片和文字附件随会话保存，生成的图片需同时勾选「相册」。向量检索缓存不备份，恢复后需要时重建。\n密钥默认不放进去；打开「密钥」后会用你设的密码加密，恢复时输入同一个密码才能取出来，没有密码的人拿到文件也看不到密钥。\n语音缓存不备份，需要时会重新生成。相册、收藏和 Vibe 多的话，文件会比较大。'), 'Backup')
+    v.draw(heading('备份', help('手机备份不包含逐聊天的剧情快照、Soul 发现记录、查手机或外部数据库。迁移剧情时请另行保存酒馆聊天文件。\n备份是一个 .json 文件，可以存在电脑、手机或网盘里。\n聊天记录和聊天记忆可以分别选择；助手会话连同各自的记忆一起保存。助手已发送的图片和文字附件随会话保存，生成的图片需同时勾选「相册」。向量检索缓存不备份，恢复后需要时重建。\n密钥默认不放进去；打开「密钥」后会用你设的密码加密，恢复时输入同一个密码才能取出来，没有密码的人拿到文件也看不到密钥。\n语音缓存不备份，需要时会重新生成。相册、收藏和 Vibe 多的话，文件会比较大。'), 'Backup')
       + `<div class="group">${Object.entries(api.backupParts()).map(([key, label]) => key === 'keys' && !savedKeys() ? `<div class="setting-row"><span class="row-text"><strong>${esc(label)}</strong><small>这台浏览器里还没有密钥</small></span></div>` : partRow(key, label, counts[key], backup.parts.has(key))).join('')}</div>`
       + (backup.parts.has('keys') ? keyPasswordFields() : '')
       + `<div class="actions">${btn('make-backup', icon('download') + '生成备份文件', 'primary', canBackup() ? '' : 'disabled')}</div>`);
@@ -117,9 +117,13 @@ export function settingsApp(ctx) {
   function renderRestore() {
     const {info, parts, replace} = restore, sum = info.summary, labels = api.backupParts();
     const counts = {settings: sum.settings && `${sum.settings.roles} 个角色 · ${sum.settings.presets} 个配音预设`, chats: sum.chats !== null && `${sum.chats} 段`, memories: sum.memories != null && `${sum.memories} 份记忆`, assistant: sum.assistant != null && `${sum.assistant} 段会话`, moments: sum.moments != null && `${sum.moments} 条`, notes: sum.notes !== null && `${sum.notes} 条`, photos: sum.photos !== null && `${sum.photos} 张`, favorites: sum.favorites !== null && `${sum.favorites} 段`, vibes: sum.vibes != null && `${sum.vibes.vibes} 个 · ${sum.vibes.groups} 组`, keys: sum.keys != null && `${sum.keys} 个密钥（要输入备份时的密码）`};
+    const missing = parts.has('settings') ? (info.portraits || []).filter(p=>!parts.has('photos') || !p.inAlbum) : [];
     const when = info.createdAt ? new Date(info.createdAt).toLocaleString('zh-CN', {hour12: false}) : '未知';
     v.draw(heading('恢复', '', 'Restore')
       + `<div class="group pad"><p class="help-copy">备份时间：${esc(when)}${info.version ? ` · 插件 ${esc(info.version)}` : ''}</p></div>`
+      + `<div class="group pad"><p class="help-copy">手机备份不含剧情快照、Soul 发现、查手机及外部数据库。替换相册会保留仍绑定的立绘。</p>
+        ${info.chats?.length ? '<p class="help-copy">聊天分组 · '+esc(info.chats.slice(0,6).join('、'))+(info.chats.length>6?' 等 '+info.chats.length+' 组':'')+'</p>' : ''}
+        ${missing.length ? '<p class="help-copy">按当前选项将缺少 '+missing.length+' 张立绘。'+esc(missing.flatMap(p=>p.labels).slice(0,8).join('、'))+'。可选中相册一并恢复，或在恢复后重新选图。</p>' : ''}</div>`
       + groupTitle('要恢复的内容')
       + `<div class="group">${Object.entries(labels).map(([key, label]) => counts[key] ? partRow(key, label, counts[key], parts.has(key)) : `<div class="setting-row"><span class="row-text"><strong>${esc(label)}</strong><small>备份里没有</small></span></div>`).join('')}</div>`
       + (parts.has('keys') ? `<div class="group pad">${field('备份密码', input('restore-password', restore.password || '', 'password', 'autocomplete="current-password"'), '输入备份时设的密码，才能取出里面的密钥。')}</div>` : '')
@@ -272,6 +276,9 @@ export function settingsApp(ctx) {
       + `<div class="group">${toggle('floatingEnabled', '悬浮入口', s.general.floatingEnabled, '在酒馆里显示可以拖动的小球，点开再点一次进入手机。')}
           ${toggle('autoRoleInit', '自动初始化角色', s.general.autoRoleInit !== false, '每张角色卡首次初始化时，把角色卡的角色设为旁白角色，把酒馆当前 user 人设设为主角。群聊选择当前发言卡，未指定时选第一个成员。保留已有音色和手动添加的其他角色；初始化后可自由修改，不会反复重置。关闭后由你手动管理角色。')}
           <div class="setting-row"><span class="row-text"><strong>按角色卡分开${help('打开后，每张角色卡（群聊是每个群）一部手机：聊天记录、朋友圈、论坛、查手机各管各的，换卡就换手机；联系人只有这张卡的角色、在这张卡剧情里说过话的角色，和在这张卡里手动加的联系人。「我」跟着酒馆给这张卡锁定的人设走。\n\n打开之前就有的聊天和动态没有归属，每张卡都看得到；不想要的可以删掉。关掉分区后，所有东西又会一起显示。')}</strong><small>${space.key ? '现在是' + esc(space.name || '这张角色卡') + (s.chat.partition === 'card' ? ' 的手机' : '') : '没有打开角色卡'}</small></span><input class="switch" type="checkbox" data-field="partition" aria-label="按角色卡分开" ${s.chat.partition === 'card' ? 'checked' : ''}></div></div>`
+      + groupTitle('正文上下文')
+      + `<div class="group">${api.characterStorage?.().database ? '' : toggle('compactContext','精简角色与衣柜资料',s.xeno?.compactContext === true,'始终保留主角、锁定、特殊状态与待确认操作。按最近 6 条正文选出场角色，换装或购物时附上相关单品。可能漏掉久未出场的人物，关闭后恢复完整发送。')}
+        <button class="list-row" data-action="story-report"><span><strong>本轮发给模型</strong><small>查看各模块注入的文字与字数</small></span>${icon('next')}</button></div>`
       + groupTitle('资料')
       + `<div class="group">${syncRows()}
           <button class="list-row" data-action="backup"><span><strong>备份到文件</strong><small>换设备或误删时能找回</small></span>${icon('next')}</button>
@@ -288,6 +295,7 @@ export function settingsApp(ctx) {
   v.on('input', '[data-field=volume]', el => { el.previousElementSibling.querySelector('output').textContent = el.value + '%'; });
   v.on('change', '[data-field]', async el => {
     const key = el.dataset.field;
+    if (key === 'compactContext') { try { await api.saveXeno({compactContext:el.checked}); } finally { await render(); } return; }
     if (key === 'storyRewrite') { try { api.setStoryRewriteAuto(el.checked); } finally { await render(); } return; }
     if (appearance) {
       if (key === 'iconStyle') appearance.iconStyle = el.value;
@@ -352,6 +360,15 @@ export function settingsApp(ctx) {
   });
   v.on('click', '[data-action]', async el => {
     switch (el.dataset.action) {
+      case 'story-report': {
+        const report = api.storyReport();
+        if (!report) { ctx.notify('本次打开聊天后尚未生成正文'); break; }
+        ctx.dialog('本轮发给模型',`<p class="help-copy">${esc(report.chat)} · ${esc(report.mode)} · ${esc(new Date(report.at).toLocaleTimeString())}</p>
+          <p>手机注入共 ${report.total.toLocaleString()} 字符</p>
+          <p class="hint">只统计最近一次正文生成时手机交给酒馆的提示。酒馆可能继续裁剪或改写。这里不含其他扩展、世界书及正文历史，字符数不能直接换算为计费 Token。</p>
+          ${report.parts.map(part=>part.chars ? `<details class="group pad"><summary>${esc(part.name)} · ${part.chars.toLocaleString()} 字符</summary><div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(part.text)}</div></details>` : `<p class="hint">${esc(part.name)} · 未注入</p>`).join('')}`);
+        break;
+      }
       case 'character-storage': {
         const enabled = !api.characterStorage().database;
         const info = enabled ? '请先在当前聊天应用 1.5.0 的 RevoPhone 角色三表模板。手机将迁入角色、本体、当前穿戴和控制关系；库存与商城继续由手机管理。' : '将当前数据库的角色外观和穿戴读回本地。';
@@ -400,7 +417,8 @@ export function settingsApp(ctx) {
         break;
       case 'restore-mode': restore.replace = el.dataset.value === 'replace'; await render(); break;
       case 'do-restore': {
-        const {replace, parts, file} = restore;
+        const {replace, parts, file, info} = restore;
+        const missing = parts.has('settings') && info.portraits?.some(p=>!parts.has('photos') || !p.inAlbum);
         if (parts.has('keys') && !restore.password) { ctx.notify('要取出密钥，先输入备份时设的密码（不需要密钥的话，把「密钥」关掉）'); break; }
         const sure = await ctx.confirm(replace ? '替换成备份里的内容？' : '恢复备份？', replace ? '选中的内容会先被清空，再换成备份里的。这一步不能撤销，想留着现在的内容可以先备份一次。' : '现在的内容会保留，备份里同一条会覆盖现在的；设置和预设会整体换成备份里的。');
         if (!sure) break;
@@ -408,6 +426,7 @@ export function settingsApp(ctx) {
         restore = null;
         await render();
         ctx.notify('已恢复：' + (restored(done) || '没有内容'));
+        if (missing && await ctx.confirm('有立绘缺少图片','现在打开视觉小说，为缺少图片的角色重新选图？')) ctx.open('vn');
         break;
       }
       case 'copy-report': {

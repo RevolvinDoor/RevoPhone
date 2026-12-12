@@ -6,35 +6,8 @@ import {ChatStore} from '../core/chats.js';
 import {createSoulHost} from '../host-soul.js';
 import {createChatHost} from '../host-chat.js';
 import {normalizeSoulSession, defaultSoulSettings, soulDiscoveryRequest, newSoulSession} from '../core/soul.js';
-import {MemoryStore} from './helpers.mjs';
+import {MemoryStore, memoryIDB} from './helpers.mjs';
 
-// A small asynchronous IndexedDB surface: exercise the real ChatStore serializer and transactions.
-function memoryIDB() {
-  const rows = new Map();
-  const db = {close() {}, createObjectStore: () => ({createIndex() {}}), transaction() {
-    let pending = 0, ended = false;
-    const tx = {abort() {ended = true; queueMicrotask(() => tx.onabort?.());}};
-    const complete = () => {if (!pending && !ended) {ended = true; tx.oncomplete?.();}};
-    const request = action => {
-      const req = {}; pending++;
-      queueMicrotask(() => {
-        try {req.result = structuredClone(action()); req.onsuccess?.();}
-        catch (error) {tx.error = error; tx.abort();}
-        pending--; queueMicrotask(complete);
-      });
-      return req;
-    };
-    const store = {
-      get: key => request(() => rows.get(JSON.stringify(key))),
-      put: row => request(() => {rows.set(JSON.stringify([row.scope, row.id]), structuredClone(row)); return row.id;}),
-      delete: key => request(() => rows.delete(JSON.stringify(key))),
-      clear: () => request(() => rows.clear()),
-      index: () => ({getAll: scope => request(() => [...rows.values()].filter(r => r.scope === scope))})
-    };
-    tx.objectStore = () => store; queueMicrotask(complete); return tx;
-  }};
-  return {open() {const req = {}; queueMicrotask(() => {req.result = db; req.onupgradeneeded?.(); req.onsuccess?.();}); return req;}};
-}
 function storage(name) {
   let saved;
   return {ref: {kind: 'character', fileName: name}, read: async () => structuredClone(saved || null), readLegacy: async () => null,
@@ -83,7 +56,10 @@ test('刷新严格三人三图，只有喜欢后才扩写、入角色与状态�
   assert.equal(requests.length, 1); assert.equal(images.length, 3);
   assert.equal(b.settings.routes.length, 0); assert.equal(b.settings.xeno.targets.length, 0);
   assert.ok(first.candidates.every(c => !c.persona && !c.accepted));
-  assert.ok(images.every(i => /full body/.test(i.prompt) && !/masterpiece/.test(i.prompt)));
+  assert.ok(images.every(i => !/masterpiece/.test(i.prompt)));
+  assert.ok(images[0].prompt.includes('full body'));
+  assert.ok(images[1].prompt.includes('medium shot') && !images[1].prompt.includes('full body'));
+  assert.ok(images[2].prompt.includes('close-up') && !images[2].prompt.includes('full body'));
   assert.ok(images.every(i => i.params.width < i.params.height));
   const id = first.batch[0];
   const [thread, again] = await Promise.all([host.accept(id), host.accept(id)]);
@@ -314,7 +290,7 @@ test('写真以本聊天最近的公开照片为构图参考，补画不强加�
   await open(b, 'a', storage('a')); await host.discover({query:'统一在湖边'});
   await host.discover({query:'统一在湖边'});
   const data = JSON.parse(requests.at(-1).prompt[1].content);
-  assert.deepEqual(data.recentShots, ['side view', 'side view', 'side view']);
+  assert.deepEqual(data.recentShots, ['side view', 'medium shot, side view', 'close-up, side view']);
   assert.match(data.requirements, /湖边/);
   assert.doesNotMatch(JSON.stringify(data.recentShots), /PRIVATE_STORY_SECRET|PRIVATE_PERSONA/);
   assert.doesNotMatch(images.at(-1).prompt, /standing|everyday scene|confident pose/);
@@ -359,4 +335,16 @@ test('写真三人得到不同景别，补画复用已保存的构图', async ()
   assert.equal(new Set(plans.map(([crop]) => crop)).size, 3);
   assert.equal(new Set(images.map(image => image.prompt)).size, 3);
   images.forEach((image, index) => {assert.ok(image.prompt.includes(plans[index][0])); assert.doesNotMatch(image.prompt, /full body/);});
+});
+
+test('Soul 仅资料、按人生成和喜欢后出图逐聊天保存，已画过的照片不重复画',async()=>{
+  for (const photoMode of ['manual','like']) {
+    const {b,host,images}=fixture(),file=storage('a');await open(b,'a',file);
+    await b.saveSoul({photoMode});
+    const {batch}=await host.discover();
+    assert.equal(images.length,0);assert.equal(file.saved().soul.photoMode,photoMode);
+    await host.accept(batch[0]);assert.equal(images.length,photoMode==='like'?1:0);
+    await host.picture(batch[1]);const count=images.length;
+    await host.accept(batch[1]);assert.equal(images.length,count);
+  }
 });

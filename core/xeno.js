@@ -8,7 +8,7 @@ import {roleTypeOf, isValidRoleName, findRoute} from './routes.js';
 import {encodeBoundVoiceRef, parseBoundVoiceRef} from './xeno-voice.js';
 import {lineEffect} from './voice-fx.js';
 import {normalizeCosplayCharacter, applyLowerBodyDrawState} from './xeno-wear.js';
-import {STATUS_OUTFIT_FIELDS, enforceStatusLocks, normalizeStatusLocks, statusLockText, normalizeOrgans, organRecordText, applyOrganUpdates, migrateLowerBody, normalizeLowerBodyRecords, effectiveLowerBodyStatus, LEGACY_ORGAN_SYNC_RULE, ORGAN_SYNC_RULE} from './character-status.js';
+import {syncOutfitLabel, STATUS_OUTFIT_FIELDS, enforceStatusLocks, normalizeStatusLocks, statusLockText, normalizeOrgans, organRecordText, applyOrganUpdates, migrateLowerBody, normalizeLowerBodyRecords, effectiveLowerBodyStatus, LEGACY_ORGAN_SYNC_RULE, ORGAN_SYNC_RULE} from './character-status.js';
 import {normalizeWearMount, syncWearMount, wearLayers, resolveWear, itemOccupant, wearDrawingTags, wearDrawingAppearance, itemVoiceRef, extensionEnabled, extensionMode, normalizeCharacterDrawPrompt, normalizeOrganDrawPrompt, splitItemDrawPrompts, parseItemTextBlock} from './xeno-wear.js';
 export {wearLayers, resolveWear, itemOccupant, itemVoiceRef, normalizeCharacterDrawPrompt, normalizeOrganDrawPrompt, splitItemDrawPrompts, parseItemTextBlock};
 export {XENO_PROMPT_DEFAULTS, DEFAULT_XENO_ENTRIES, defaultXenoPreset};
@@ -316,6 +316,7 @@ export function defaultXeno() {
   return {
     enabled: true,
     autoUpdateTag: true,
+    compactContext: false,
     autoWardrobe: true,
     wardrobePending: null,
     wardrobePurchases: [],
@@ -476,6 +477,7 @@ export function normalizeXeno(raw) {
   return {
     enabled: raw.enabled !== false,
     autoUpdateTag: raw.autoUpdateTag !== false,
+    compactContext: raw.compactContext === true,
     autoWardrobe: raw.autoWardrobe !== false,
     wardrobePending: raw.wardrobePending?.itemId && byId.has(raw.wardrobePending.itemId) ? {
       itemId: clip(raw.wardrobePending.itemId, 120),
@@ -2176,6 +2178,7 @@ export function xenoEquipItem(state, {targetKey = '__protagonist__', itemId, mod
     if (entity.statusLocks?.[slot]) throw Error('该衣物栏已锁定，请先到角色状态解锁');
     entity.outfit[slot] = `${item.name}（${item.summary}）`;
     entity.outfit[slot + 'ItemId'] = item.id;
+    if (slot === 'outerwear') entity.outfit.coatPose = 'cover';
     if (/风衣/.test(item.name) && (mode === 'open' || mode === 'cover')) {
       entity.outfit.coatPose = mode;
     }
@@ -2239,6 +2242,7 @@ export function xenoUnequipSlot(state, {targetKey = '__protagonist__', slot, ite
   } else if (['outerwear', 'underwear', 'privacyCover', 'accessories'].includes(slot)) {
     entity.outfit[slot] = slot === 'underwear' ? '真空（未穿内衣裤）' : '无';
     entity.outfit[slot + 'ItemId'] = '';
+    if (slot === 'outerwear') entity.outfit.coatPose = 'cover';
     next.pendingActionNote = `【本轮衣柜操作：脱下衣物】「${entity.name}」脱下了${{outerwear: '外搭衣物', underwear: '内衣裤装', privacyCover: '隐私遮挡', accessories: '附加饰品'}[slot]}。`;
   }
   return next;
@@ -2362,14 +2366,14 @@ export function xenoPromptPlan(xeno, presetOverride = null, {chat = [], input = 
 
   // 1. Always inject the live Protagonist & Active Targets Status Overview (replacing TavernDB tables)
   const pView = effectiveEntityView(state, state.protagonist);
-  const protNeedSync = !pView.appearance && !pView.bodyBuild && !pView.physiology;
+  const protNeedSync = state.autoUpdateTag && !pView.appearance && !pView.bodyBuild && !pView.physiology;
   const statusLines = [
     '【异构终端 · 实时状态数据库（最高优先级事实基准，替代原数据库表）】',
     carrierNote,
     '',
     `■ 主角状态栏（${pView.name || '主角'}）：`,
     `- 姓名：${pView.name || '（跟随当前角色卡/用户设定）'} ｜ 身份：${pView.identity || '（跟随当前角色卡/用户设定）'} ｜ 当前显性性别：${pView.gender || '（跟随当前角色卡/用户设定）'}`,
-    `- 外貌特征：${pView.appearance || '（待同步：请严格跟随当前角色卡、角色卡世界书、开场白与用户人设中的主角外观设定，并在本轮末尾 <xeno_update> 第一行补全主角状态栏）'}`,
+    `- 外貌特征：${pView.appearance || (state.autoUpdateTag ? '（待同步：请严格跟随当前角色卡、角色卡世界书、开场白与用户人设中的主角外观设定，并在本轮末尾 <xeno_update> 第一行补全主角状态栏）' : '（跟随当前角色卡与用户人设）')}`,
     `- 体型身材：${pView.bodyBuild || '（待同步：请严格跟随当前角色卡与人设中的主角身高/体型/身材设定）'}`,
     `- 生理特征：${pView.physiology || '（待同步：请严格跟随当前角色卡与人设中的主角生理特征设定）'}`,
     `- 下体记录（JSON数据）：${organRecordText(state.protagonist, pView)}`,
@@ -2599,8 +2603,8 @@ export function applyXenoUpdateFromText(state, text, options = {}) {
       if (appearance) ent.appearance = clip(appearance, 1000);
       if (bodyBuild) ent.bodyBuild = clip(bodyBuild, 1000);
       if (physiology) ent.physiology = clip(physiology, 1000);
-      if (outerwear) ent.outfit.outerwear = clip(outerwear, 500);
-      if (underwear) ent.outfit.underwear = clip(underwear, 500);
+      syncOutfitLabel(next,ent,'outerwear',outerwear);
+      syncOutfitLabel(next,ent,'underwear',underwear);
       changed = true;
     }
   }

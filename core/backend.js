@@ -2,7 +2,9 @@ import {findVnPortrait, normalizeVnPortrait, vnPhotoBindings} from './vn-portrai
 import {databaseOn, databaseView, switchCharacterDatabase, changeCharacterDatabase, queueCharacterChange, stripCurrentCharacterFacts} from './character-database.js';
 import {selectableModel} from './voice-models.js';
 import {withProxyHeaders} from './proxy-url.js';
-import {editCharacterStatus} from './character-status.js';
+import {forgetSoulPhotos} from './soul.js';
+import {catalogImportPlan} from './catalog-import.js';
+import {editCharacterStatus, manualChanges, restoreStatusField, STATUS_OUTFIT_FIELDS} from './character-status.js';
 import {clothingItems, wardrobePreview} from './wardrobe-sets.js';
 import {getEntity, effectiveEntityView, normalizeWardrobeSet, normalizeWardrobeTags} from './xeno.js';
 import { normalizeNarration, NARRATOR } from './narration.js';
@@ -19,13 +21,16 @@ import { normalizeMoments, buildMomentsRequest } from './moments.js';
 import { normalizeCalls, buildCallRequest } from './call.js';
 import { normalizeText, activeText, customRequest, listModels, streamText, asMessages, tavernTextRequest, answerRoom, assertOrderedChatSupport, TEXT_PRESET_ID } from './llm.js';
 import {vertexSettings} from './vertex.js';
-import {wardrobeActionPlan, applyWardrobeReply} from './xeno-actions.js';
+import {statusHistory,undoStatus} from './status-history.js';
+import {storyBlocks,describeStory} from './story-context.js';
+import {storyVisit,sameVisit} from './story-scope.js';
+import {applyWardrobeReply} from './xeno-actions.js';
 import {captureItemVoice, freezeItemVoices} from './xeno.js';
 import {hasComicPage, compileComicPage} from './comic.js';
 import { normalizeEmbed, embedReady, embedTexts } from './embed.js';
 import { bookId, emptyBook, cleanBook, removeNode, pruneBook } from './memory.js';
 import { normalizeMemoryBooks, normalizeAssistantThreads } from './data-transfer.js';
-import { normalizeSync, runSync, removeSync, joinGone, SYNC_PARTS } from './sync.js';
+import { normalizeSync, runSync, removeSync, syncMarkers, SYNC_PARTS } from './sync.js';
 import { normalizePool } from './auto-voice.js';
 import { normalizeSounds, soundRow, readPack, missingKey, soundName, packRows, PACK_FORMAT, SOUND_LIMITS, SOUND_KINDS } from './sounds.js';
 import { decodeMono, encodeWav } from './audio-join.js';
@@ -58,7 +63,7 @@ import { vibeKey, readVibeFile, imageVibe, mergeVibe, encodingFor, withEncoding,
 import {
     normalizeXeno, normalizeCatalogItem, ensureTarget, syncXenoWithRoutes, extractXenoSession, mergeXenoSession,
     applyXenoUpdateFromText,
-    defaultXenoPreset, normalizeXenoPreset, activeXenoPreset, xenoPromptPlan,
+    defaultXenoPreset, normalizeXenoPreset, activeXenoPreset,
     xenoStartPossession, xenoSetPossessionMode, xenoToggleOrganSync, xenoReleasePossession, xenoBodySwap,
     xenoStartFusion, xenoSetFusionMode, xenoToggleFusionController, xenoReleaseFusion, xenoRestoreFromLivingItem,
     xenoStartParasite, xenoUpdateParasite, xenoReleaseParasite,
@@ -377,7 +382,14 @@ export class TTSBackend {
     async inspectBackup(file) {
         this.assertOpen();
         const backup = await readBackup(file);
-        return { version: backup.version, createdAt: backup.createdAt, summary: backup.summary };
+        const pictures = new Set((backup.library.photos || []).map(row=>row.id));
+        const bindings = vnPhotoBindings(backup.settings?.xeno || this.settings.xeno);
+        const available = new Set(bindings.size ? (await this.library.listPhotos()).map(row=>row.id) : []);
+        const portraits = [...bindings].filter(([id])=>!available.has(id)).map(([id,rows])=>({
+            inAlbum:pictures.has(id), labels:rows.map(r=>[r.name,r.wardrobe,r.label].filter(Boolean).join(' · '))
+        }));
+        const chats = [...new Set((backup.chats || []).map(t=>t.storyChatKey || t.space || '旧版未分组'))];
+        return {version:backup.version,createdAt:backup.createdAt,summary:backup.summary,chats,portraits};
     }
     /**
      * Restores the chosen parts of a backup. replace: those kinds of data are emptied first; otherwise rows with the
@@ -400,7 +412,20 @@ export class TTSBackend {
         for (const part of want) for (const store of PART_STORES[part]) if (backup.library[store]) rows[store] = backup.library[store];
         // One transaction for the library: photos land before the phone's look that uses them, references before the
         // settings that point at them.
-        if (Object.keys(rows).length) Object.assign(done, await this.library.importRows(rows, { replace }));
+        if (Object.keys(rows).length) {
+            const retained = new Set(vnPhotoBindings(settings?.xeno || this.settings.xeno).keys());
+            const imported = new Set(rows.photos?.map(row=>row.id));
+            const merge = (current,name) => name === 'photos'
+                ? [...rows.photos, ...current.filter(r=>retained.has(r.id) && !imported.has(r.id))] : rows[name];
+            const removed = replace && rows.photos ? (await this.library.listPhotos()).filter(r=>!retained.has(r.id) && !imported.has(r.id)) : [];
+            Object.assign(done, await this.library.importRows(rows, {replace,merge}));
+            for (const part of ['photos','notes']) if (rows[part]) this.reviveSync(part,rows[part].map(r=>r.id));
+            if (removed.length) {
+                const ids = removed.map(r=>r.id);
+                this.noteGone('photos',ids);
+                await this.#forgetPhotos(new Set(ids));
+            }
+        }
         if (settings) { this.save(settings); done.settings = true; await this.loadReferences(); }
         if (want.has('vibes') && backup.library.vibes) {
             // The groups: replace takes the backup's; merge keeps the current ones and adds or overwrites by id.
@@ -413,8 +438,12 @@ export class TTSBackend {
             this.emit('draw', { vibes: true });
             done.vibeGroups = this.settings.draw.vibe.groups.length;
         }
-        if (want.has('chats') && backup.chats) { done.chats = await this.chats.importThreads(backup.chats, { replace }); this.emit('chat', { threadId: '' }); }
-        if (want.has('moments') && backup.moments) { done.moments = await this.moments.importPosts(backup.moments, { replace }); this.emit('moments', {}); }
+        if (want.has('chats') && backup.chats) { done.chats = await this.chats.importThreads(backup.chats, { replace });
+            this.reviveSync('chats',backup.chats.flatMap(t=>[t.id,...(t.messages || []).map(m=>t.id+'/'+m.id)]));
+            this.emit('chat', { threadId: '' }); }
+        if (want.has('moments') && backup.moments) { done.moments = await this.moments.importPosts(backup.moments, { replace });
+            this.reviveSync('moments',backup.moments.flatMap(t=>[t.id,...(t.comments || []).map(m=>t.id+'/'+m.id)]));
+            this.emit('moments', {}); }
         if (want.has('memories') && backup.memories) done.memories = await this.importChatMemories(backup.memories, {replace, restoring: true});
         if (want.has('assistant') && backup.assistant) done.assistant = await this.importAssistantThreads(backup.assistant, {replace, restoring: true});
         if (keys) { let count = 0; for (const [engine, key] of Object.entries(keys)) { try { this.setKey(engine, key); count++; } catch { /* an engine this version does not know */ } } done.keys = count; }
@@ -716,13 +745,13 @@ export class TTSBackend {
     // ---------- 钱包 and 商城 ----------
     wallet() { return clone(this.settings.chat.wallet); }
     /** Money in (+) or out (-) of the wallet, with a line in its 明细. Out with too little left: code 'BROKE'. */
-    walletMove(amount, { kind = 'topup', note = '', who = '' } = {}) {
+    walletMove(amount, { kind = 'topup', note = '', who = '', receipt = '' } = {}) {
         const value = cents(amount);
         if (!Number.isFinite(value) || value === 0) throw Error('金额无效');
         const next = this.getState(), w = next.chat.wallet;
         if (value < 0 && w.balance + value < -0.001) throw Object.assign(Error(`零钱不够了：还剩 ¥${yuan(w.balance)}，要 ¥${yuan(-value)}`), { code: 'BROKE' });
         w.balance = cents(w.balance + value);
-        w.ledger.unshift({ id: crypto.randomUUID(), at: Date.now(), amount: value, kind: String(kind).slice(0, 20), note: String(note).slice(0, 60), who: String(who).slice(0, 40) });
+        w.ledger.unshift({ id: receipt || crypto.randomUUID(), at: Date.now(), amount: value, kind: String(kind).slice(0, 20), note: String(note).slice(0, 60), who: String(who).slice(0, 40) });
         w.ledger.length = Math.min(w.ledger.length, WALLET_LIMITS.ledger);
         this.save(next);
         this.emit('wallet', { balance: this.settings.chat.wallet.balance });
@@ -897,6 +926,7 @@ export class TTSBackend {
         const epoch = (this.xenoChatEpoch || 0) + 1;
         this.xenoChatEpoch = epoch;
         this.soulNavigating = true;
+        this.lastStory = null;
         const outgoing = this.activeChatKey && this.activeChatKey !== nextKey ? this.persistActiveChatXeno() : Promise.resolve();
         const pending = (this.xenoChatNavigation || Promise.resolve()).catch(() => {}).then(async () => {
             await outgoing;
@@ -1140,14 +1170,20 @@ export class TTSBackend {
         if (floors[fid].activeSwipe === sid && floors[fid].texts?.[sid] === messageText) return this.cardState().xeno;
         const baseSession = floors[fid].before || extractXenoSession(databaseOn(this) ? this.cardState().xeno : this.settings.xeno);
         floors[fid].operationId ||= crypto.randomUUID();
-        const prepared = this.prepareXenoStory(baseSession);
+        const fresh = !databaseOn(this) && !options.replay && floors[fid].activeSwipe == null;
+        const live = fresh ? extractXenoSession(this.settings.xeno) : baseSession;
+        const changed = fresh ? manualChanges(baseSession,live) : new Map();
+        const prepared = this.prepareXenoStory(live);
         const baseXeno = prepared.xeno;
         const syncOptions = {routes: this.routesHere(), protagonistName: options.protagonistName, cardMembers: this.space?.members || []};
-        const updated = messageText
+        const syncStatus = databaseOn(this) || (baseXeno.enabled && baseXeno.autoUpdateTag);
+        const updated = syncStatus && messageText
             ? applyXenoUpdateFromText(baseXeno, messageText, {...syncOptions, skipLowerBody: true})
             : null;
         const applied = applyWardrobeReply(updated || baseXeno, messageText, {
-            ...options, balance: prepared.balance, operationId: `${floors[fid].operationId}:${sid}`, baseline: baseXeno
+            ...options, protectedWearers: new Set([...changed].filter(([,fields]) =>
+                fields.some(f => STATUS_OUTFIT_FIELDS.includes(f) || f === 'livingMount')).map(([id])=>id)),
+            balance: prepared.balance, operationId: `${floors[fid].operationId}:${sid}`, baseline: baseXeno
         });
         let finalXeno = applied.state;
         for (const entity of [finalXeno.protagonist, ...finalXeno.targets]) {
@@ -1158,8 +1194,15 @@ export class TTSBackend {
             }
         }
         // Validate lower-body state after this reply's actual wardrobe changes.
-        finalXeno = applyXenoUpdateFromText(finalXeno, messageText, {...syncOptions, lowerBodyOnly: true}) || finalXeno;
-        finalXeno.pendingActionNote = '';
+        if (syncStatus) finalXeno = applyXenoUpdateFromText(finalXeno, messageText, {...syncOptions, lowerBodyOnly: true}) || finalXeno;
+        for (const entity of [finalXeno.protagonist, ...finalXeno.targets]) {
+            const fields = changed.get(entity.id);
+            if (!fields) continue;
+            const original = [live.protagonist, ...live.targets].find(e=>e.id===entity.id);
+            for (const field of fields) restoreStatusField(entity,original,field);
+        }
+        finalXeno.pendingActionNote = fresh && live.pendingActionNote !== baseSession.pendingActionNote ? live.pendingActionNote : '';
+        if (fresh) floors[fid].before = live;
         const result = this.saveXenoStory(finalXeno, Boolean(floors[fid].activeSwipe != null || options.replay));
         const finish = saved => {
             floors[fid].swipes ||= {};
@@ -1236,17 +1279,25 @@ export class TTSBackend {
         const baseline = deleted.map(k=>floors[k]?.before).find(Boolean);
         const clear = () => {
             for (const k of deleted) delete floors[k];
-            if (databaseOn(this)) this.persistActiveChatXeno().catch(()=>{});
+            this.persistActiveChatXeno().catch(()=>{});
         };
         if (!baseline && lastFloor >= 0) { clear(); return null; }
         const result = this.saveXenoStory(this.prepareXenoStory(baseline || null).xeno,true);
         if (result?.then) return result.then(value=>{clear();return value;});
         clear(); return result;
     }
+    statusHistory(id,visible,chat) {
+        if (databaseOn(this)) return [];
+        const visit = storyVisit(this);
+        return statusHistory(this.settings.xeno,this.getChatFloors(),id,visible,chat).map(row=>({...row,visit}));
+    }
     xenoAct(action, payload = {}) {
         const p = payload && typeof payload === 'object' ? clone(payload) : {};
+        if (action==='undoStatus' && (databaseOn(this) || !sameVisit(this,p.visit))) throw Error('请在原本地聊天中重新打开历史记录');
+        if (action==='equipItem' && p.chatKey!==undefined && p.chatKey!==this.activeChatKey) throw Error('请在原聊天中重新读取装备');
         return this.saveXeno((xeno, nextState, cardKey) => {
             switch (action) {
+                case 'undoStatus': return undoStatus(xeno,this.getChatFloors(),p);
                 case 'editCharacterStatus': {
                     if (p.chatKey !== undefined && p.chatKey !== (this.activeChatKey || '')) throw Error('聊天已切换，请重新打开编辑');
                     const entity = getEntity(xeno, p.targetKey || '__protagonist__');
@@ -1428,38 +1479,7 @@ export class TTSBackend {
                     return xeno;
                 }
                 case 'importItems': {
-                    const incoming = Array.isArray(p.items) ? p.items : [];
-                    const replaceRestock = p.replaceRestock === true;
-                    const existingById = new Map((xeno.items || []).map(i => [i.id, i]));
-                    const existingByName = new Map((xeno.items || []).map(i => [`${i.category}:${i.name}`, i]));
-                    let list = replaceRestock
-                        ? (xeno.items || []).filter(i => i.source !== 'restock')
-                        : (xeno.items || []).slice();
-                    const byId = new Map(list.map((item, idx) => [item.id, idx]));
-                    xeno.itemVoiceBindings ||= {};
-                    for (const rawItem of incoming) {
-                        if (!rawItem || typeof rawItem !== 'object') continue;
-                        const matched = (rawItem.id && existingById.get(rawItem.id)) || existingByName.get(`${rawItem.category || 'apparel'}:${rawItem.name || ''}`) || null;
-                        const item = normalizeCatalogItem({
-                            ...(matched || {}),
-                            ...rawItem,
-                            id: rawItem.id || matched?.id || ('restock_' + crypto.randomUUID()),
-                            source: rawItem.source || matched?.source || 'restock',
-                            // Never import base64 images in bulk text import; keep any existing local image
-                            imageData: matched?.imageData || ''
-                        });
-                        if (item.voiceRole) xeno.itemVoiceBindings[item.id] = item.voiceRole;
-                        if (byId.has(item.id)) {
-                            list[byId.get(item.id)] = item;
-                        } else {
-                            byId.set(item.id, list.length);
-                            list.unshift(item);
-                            // Recompute index map after unshift
-                            byId.clear();
-                            list.forEach((it, idx) => byId.set(it.id, idx));
-                        }
-                    }
-                    xeno.items = list.slice(0, 200);
+                    xeno.items = catalogImportPlan(xeno, p.items, p.replaceRestock === true).list;
                     return xeno;
                 }
                 case 'clearPendingNote': xeno.pendingActionNote = ''; return xeno;
@@ -1533,11 +1553,21 @@ export class TTSBackend {
             return xeno;
         },{localOnly:true});
     }
+    recordStory(entries, type, dryRun) {
+        if (!type || dryRun || ['quiet','impersonate'].includes(type) || this.soulNavigating) return;
+        const parts = describeStory(entries);
+        this.lastStory = {visit:storyVisit(this),chat:this.activeChatKey,at:Date.now(),parts,
+            mode:databaseOn(this) ? '外部角色资料' : this.settings.xeno.compactContext ? '本地精简' : '本地完整',
+            total:parts.reduce((n,row)=>n+row.chars,0)};
+    }
+    storyReport() {
+        return this.lastStory && sameVisit(this,this.lastStory.visit) ? clone(this.lastStory) : null;
+    }
     previewXenoPrompt(preset, triggerContext = {}) {
         const state = this.cardState();
         const xeno = { ...clone(state.xeno), enabled: true };
-        const blocks = [...xenoPromptPlan(xeno, preset || activeXenoPreset(xeno), triggerContext),
-            ...wardrobeActionPlan(xeno, {...triggerContext, balance: state.chat?.wallet?.balance || 0})];
+        const blocks = storyBlocks(xeno,preset || activeXenoPreset(xeno),{...triggerContext,local:!databaseOn(this),
+            balance:state.chat?.wallet?.balance || 0,routes:state.routes});
         const p = preset ? normalizeXenoPreset(preset) : activeXenoPreset(xeno);
         const getEntry = id => (p.entries || []).find(e => e.id === id);
         const mallCategory = ['skin_suit', 'flesh_ring', 'apparel', 'consumable'].includes(triggerContext.mallCategory) ? triggerContext.mallCategory : 'skin_suit';
@@ -1591,17 +1621,33 @@ export class TTSBackend {
         if (m.state !== 'sent') return thread;
         const state = m.kind === 'redpacket' ? 'opened' : accept ? 'accepted' : 'returned';
         if (m.kind === 'redpacket' && !accept) throw Error('红包不能退还');
-        await this.chatMutate(threadId, () => this.chats.updateMessage(threadId, messageId, { state, openedBy: 'me' }));
-        if (accept && m.kind !== 'gift') this.walletMove(Number(m.amount), { kind: m.kind, note: m.text, who: m.from });
-        if (accept && m.kind === 'gift') {
-            const next = this.getState(), list = next.chat.wallet.received;
-            list.unshift({ id: crypto.randomUUID(), at: Date.now(), from: m.from, name: m.gift.name, emoji: m.gift.emoji, note: m.text || '' });
-            list.length = Math.min(list.length, WALLET_LIMITS.received);
-            this.save(next);
-            this.emit('wallet', {});
+        await this.soulThread(threadId);
+        // Compare-and-set in the same IndexedDB write transaction, including across tabs.
+        const expected = {state:'sent',from:m.from,kind:m.kind,amount:m.amount};
+        try {
+            await this.chats.updateMessage(threadId,messageId,{state,openedBy:'me'},expected);
+        } catch (error) {
+            if (error.code === 'ALREADY_TAKEN') return this.chats.get(threadId);
+            throw error;
+        }
+        const receipt = 'take:' + messageId;
+        try {
+            if (accept && m.kind !== 'gift' && !this.settings.chat.wallet.ledger.some(row=>row.id===receipt)) {
+                this.walletMove(Number(m.amount), {kind:m.kind,note:m.text,who:m.from,receipt});
+            }
+            if (accept && m.kind === 'gift' && !this.settings.chat.wallet.received.some(row=>row.id===receipt)) {
+                const next = this.getState(), list = next.chat.wallet.received;
+                list.unshift({id:receipt, at:Date.now(), from:m.from, name:m.gift.name, emoji:m.gift.emoji, note:m.text || ''});
+                list.length = Math.min(list.length, WALLET_LIMITS.received);
+                this.save(next);
+                this.emit('wallet', {});
+            }
+        } catch (error) {
+            await this.chats.updateMessage(threadId,messageId,{state:'sent',openedBy:''},{state,openedBy:'me'});
+            throw error;
         }
         const text = { opened: '领取了{对方}的红包', accepted: m.kind === 'gift' ? '收下了{对方}的礼物' : '收下了{对方}的转账', returned: m.kind === 'gift' ? '退还了{对方}的礼物' : '退还了{对方}的转账' }[state];
-        return this.chatMutate(threadId, () => this.chats.append(threadId, [{ from: 'me', kind: 'notice', target: m.from, text }], { read: true }));
+        return this.chatMutate(threadId, () => this.chats.append(threadId, [{ from: 'me', kind: 'notice', target: m.from, text }], { read: true }), {allowOtherChat:true});
     }
 
     // ---------- 保存到酒馆 ----------
@@ -1609,12 +1655,20 @@ export class TTSBackend {
     setSyncFiles(files) { this.syncFiles = files; }
     #syncMemory(value) {
         const key = 'st-iphonie-sync:' + this.settings.scope;
+        // Keep deletion/restore intent for this visit even when browser storage is temporarily unavailable.
+        if (value !== undefined) this.syncFallback = {key,value};
+        const fallback = this.syncFallback?.key === key ? this.syncFallback.value : {};
         try {
             const storage = this.syncStorage();
-            if (value === undefined) return JSON.parse(storage?.getItem(key) || 'null') || {};
-            storage?.setItem(key, JSON.stringify(value));
-        } catch { /* private window: this device starts from the tavern's copy again next time */ }
-        return {};
+            if (value === undefined) {
+                if (this.syncFallback?.dirty && this.syncFallback.key === key) return fallback;
+                return JSON.parse(storage?.getItem(key) || 'null') || fallback;
+            }
+            storage?.setItem(key,JSON.stringify(value));
+        } catch {
+            if (value !== undefined) this.syncFallback.dirty = true;
+        }
+        return fallback;
     }
     #device() {
         try {
@@ -1629,13 +1683,16 @@ export class TTSBackend {
         const list = [...new Set((keys || []).map(String).filter(Boolean))];
         if (!list.length) return;
         const memory = this.#syncMemory(), now = Math.max(Date.now(), after + 1);
-        this.#syncMemory({ ...memory, gone: joinGone([memory.gone, { [part]: Object.fromEntries(list.map(key => [key, now])) }], now) });
+        const gone = {[part]:Object.fromEntries(list.map(id=>[id,Math.max(now,(memory.revived?.[part]?.[id] || 0)+1)]))};
+        this.#syncMemory({...memory,...syncMarkers([memory,{gone}])});
     }
     reviveSync(part, ids) {
-        const memory = this.#syncMemory(), keys = new Set(ids), gone = {...memory.gone, [part]: {...memory.gone?.[part]}};
-        for (const key of Object.keys(gone[part])) if (keys.has(key) || [...keys].some(id => key.startsWith(id + '/'))) delete gone[part][key];
-        this.#syncMemory({...memory, gone});
+        if (!ids.length) return;
+        const memory = this.#syncMemory(), now = Date.now();
+        const revived = {[part]:Object.fromEntries(ids.map(id=>[id,Math.max(now,(memory.gone?.[part]?.[id] || 0)+1)]))};
+        this.#syncMemory({...memory,...syncMarkers([memory,{revived}])});
     }
+    syncDeletions() { return this.syncStorage && this.#syncMemory().gone || {}; }
     /** Runs a deletion of a part's items and remembers which went. */
     async dropping(part, list, task) {
         const before = new Set((await list()).map(x => String(x.id))), result = await task();
@@ -1695,9 +1752,13 @@ export class TTSBackend {
         this.emit('sync', this.syncStatus());
         this.syncState.running = (async () => {
             try {
-                const result = await runSync({ stores, files: this.syncFiles, memory: this.#syncMemory(), readGone: () => this.#syncMemory().gone, device: this.#device(), deviceName: deviceName || this.syncDeviceName || '' });
+                const result = await runSync({ stores, files: this.syncFiles, memory: this.#syncMemory(), readGone: () => this.#syncMemory().gone, readRevived: () => this.#syncMemory().revived, device: this.#device(), deviceName: deviceName || this.syncDeviceName || '' });
                 // Deletions made while it ran are kept too.
-                this.#syncMemory({ ...result.memory, gone: joinGone([result.memory.gone, this.#syncMemory().gone]) });
+                const markers = syncMarkers([result.memory,this.#syncMemory()]);
+                this.#syncMemory({...result.memory,...markers});
+                if ([...result.pulled,...result.merged].includes('photos') && markers.gone.photos) {
+                    await this.#forgetPhotos(new Set(Object.keys(markers.gone.photos)));
+                }
                 const preferences = [...result.pulled, ...result.merged].includes('photos') ? await this.getPhone() : null;
                 this.syncState = { ...this.syncState, error: '', lastAt: Date.now(), remote: result.remote, lastResult: { pulled: result.pulled, pushed: result.pushed, merged: result.merged } };
                 // Only these refresh notifications came from syncing. User writes during network waits stay dirty.
@@ -2977,6 +3038,7 @@ export class TTSBackend {
         return this.deletePhotos(keys.flatMap(k=>found.sources[k].ids));
     }
     async #forgetPhotos(gone) {
+        const affected = new Set();
         const next = this.getState(), avatars = { ...next.chat.avatars };
         let changed = false;
         for (const [key, a] of Object.entries(avatars)) if (a.kind === 'photo' && gone.has(a.photoId)) { delete avatars[key]; changed = true; }
@@ -2988,7 +3050,18 @@ export class TTSBackend {
             next.xeno.vnSprites = sprites;
             changed = true;
         }
+        for (const template of next.soul?.templates || []) if (forgetSoulPhotos(template,gone)) changed = true;
         if (changed) { next.chat.avatars = avatars; this.save(next); }
+        if (forgetSoulPhotos(this.soulSession,gone)) {
+            affected.add(this.activeChatKey);
+            this.emit('soul',{});
+        }
+        for (const [key,record] of this.xenoChatRecords) {
+            if (key !== this.activeChatKey && forgetSoulPhotos(record.soul,gone)) {
+                record.updatedAt = Date.now();
+                affected.add(key);
+            }
+        }
         let posts = 0;
         for (const post of await this.moments.list()) {
             if (![post.photoId, ...(post.imageVersions || [])].some(id => gone.has(id))) continue;
@@ -2999,21 +3072,15 @@ export class TTSBackend {
         }
         if (posts) this.emit('moments', {});
         // Photos in the phone chats: a drawn one can be drawn again; one of the album goes back to its words.
-        for (const summary of await this.chats.list()) {
-            await this.chatMutate(summary.id, async () => {
-                const thread = await this.chats.get(summary.id);
-                const hit = (thread?.messages || []).filter(m => m.kind === 'photo' && [m.photoId, ...(m.imageVersions || [])].some(id => gone.has(id)));
-                for (const m of hit) {
-                    const imageVersions = [...new Set([...(m.imageVersions || []), m.photoId].filter(id => id && !gone.has(id)))];
-                    const photoId = gone.has(m.photoId) ? imageVersions.at(-1) || '' : m.photoId;
-                    await this.chats.updateMessage(thread.id, m.id, {photoId, imageVersions, imageState: photoId ? 'done' : 'failed', imageNote: photoId ? '' : '图片已清理'});
-                }
-                if (hit.length) this.emit('chat', { threadId: thread.id });
-            }, {allowOtherChat: true});
+        for (const thread of await this.chats.photoThreads(gone,{forget:true})) {
+            if (thread.storyChatKey) affected.add(thread.storyChatKey);
+            this.emit('chat',{threadId:thread.id});
         }
         const snaps = (await this.apps.list('peek')).filter(doc => [...(doc.photos || []), doc.wallpaper].some(p => p && gone.has(p.photoId)));
         const strip = p => { if (!p || !gone.has(p.photoId)) return p; const { photoId, state, note, ...rest } = p; return rest; };
+        for (const doc of snaps) if (doc.chatKey) affected.add(doc.chatKey);
         if (snaps.length) await this.appsMutate('peek', () => this.apps.put(snaps.map(doc => ({ ...doc, photos: (doc.photos || []).map(strip), ...(doc.wallpaper ? { wallpaper: strip(doc.wallpaper) } : {}) }))));
+        for (const key of affected) if (key) await this.persistActiveChatXeno(key);
     }
     /** The shared cloud queue from the drawing settings, or null when it is off or incomplete. */
     cloudQueue() {
@@ -3210,6 +3277,27 @@ export class TTSBackend {
         return {labels:bindings.map(({card,name,wardrobe,label})=>[name,wardrobe,label,card!==this.cardKey() ? '其他角色卡' : ''].filter(Boolean).join(' · ')),
             confirmation:bindings.length ? JSON.stringify(bindings.map(row=>JSON.stringify(row)).sort()) : ''};
     }
+    async photoUsage(id) {
+        const {labels,confirmation} = this.portraitPhotoUsage(id);
+        const uses = new Set(labels.map(label=>'立绘 · '+label));
+        const phone = await this.getPhone();
+        if (phone.wallpaper?.photoId===id) uses.add('手机壁纸');
+        for (const [app,icon] of Object.entries(phone.icons || {})) if (icon.photoId===id) uses.add('图标 · '+app);
+        for (const [name,a] of Object.entries(this.settings.chat.avatars)) if (a.photoId===id) uses.add('头像 · '+name);
+        if (this.settings.chat.profile.backgroundPhoto===id) uses.add('朋友圈背景');
+        const includes = row=>row.photoId===id || row.imageVersions?.includes(id);
+        for (const post of await this.moments.list()) if (includes(post)) uses.add('朋友圈 · '+[post.author,post.text?.slice(0,25)].filter(Boolean).join(' '));
+        for (const thread of await this.chats.photoThreads([id])) {
+            uses.add('私聊或群聊 · '+(thread.name || thread.members.join('、'))+(thread.storyChatKey!==this.activeChatKey?'（其他聊天）':''));
+        }
+        for (const doc of await this.apps.list('peek')) if ([...(doc.photos || []),doc.wallpaper].some(p=>p?.photoId===id)) uses.add('查手机 · '+(doc.name || doc.owner || '照片或壁纸'));
+        const sessions = (await this.apps.list('xeno-chat')).filter(r=>r.chatKey!==this.activeChatKey).map(r=>r.soul);
+        for (const session of [this.soulSession,...sessions,...(this.settings.soul.templates || [])]) {
+            if (session?.profile?.photoId===id) uses.add('Soul 公开主页 · '+(session.profile.nickname || '我'));
+            for (const person of session?.candidates || []) if (person.photoId===id) uses.add('Soul · '+person.name);
+        }
+        return {labels:[...uses],confirmation};
+    }
     bindVnPhoto(payload) {
         const input = clone(payload || {});
         return this.#queuePhotoChange(async()=>{
@@ -3229,9 +3317,10 @@ export class TTSBackend {
             }
             const gone = new Set();
             try {
-                for (const id of wanted) {
-                    if ((single || !used.has(id)) && await this.library.deletePhoto(id)) gone.add(id);
-                }
+                const targets = wanted.filter(id=>single || !used.has(id));
+                if (this.library.deletePhotos && targets.length) {
+                    for (const id of await this.library.deletePhotos(targets)) gone.add(id);
+                } else for (const id of targets) if (await this.library.deletePhoto(id)) gone.add(id);
             } finally {
                 if (gone.size) {
                     this.noteGone('photos',[...gone]);
@@ -3335,7 +3424,7 @@ export class TTSBackend {
             getFavorite: id => this.library.getFavorite(id), playFavorite: id => this.playFavorite(id),
             deleteFavorite: id => this.mutateLibrary('favorites', 'deleteFavorite', id),
             listPhotos: () => this.library.listPhotos(), addPhoto: value => this.mutateLibrary('photos', 'addPhoto', value),
-            getPhoto: id => this.library.getPhoto(id), portraitPhotoUsage: id => this.portraitPhotoUsage(id),
+            getPhoto: id => this.library.getPhoto(id), portraitPhotoUsage: id => this.portraitPhotoUsage(id), photoUsage:id=>this.photoUsage(id),
             deletePhoto: (id,confirmation) => this.deletePhotos([id],{single:true,confirmation}).then(n=>n>0), deletePhotos: ids => this.deletePhotos(ids),
             listNotes: () => this.library.listNotes(), saveNote: value => this.mutateLibrary('notes', 'saveNote', value), deleteNote: id => this.mutateLibrary('notes', 'deleteNote', id),
             getPhone: () => this.getPhone(), savePhone: patch => this.savePhone(patch), libraryStats: () => this.library.stats(), storageBudget: () => this.budget.read(),
@@ -3388,6 +3477,7 @@ export class TTSBackend {
             saveChatOptions: patch => this.saveChatOptions(clone(patch)),
             wallet: () => this.wallet(), buyDecoration: (kind, key) => this.buyDecoration(kind, key), saveGift: gift => this.saveGift(gift), deleteGift: id => this.deleteGift(id),
             walletTopup: (amount, note) => this.walletTopup(amount, note),
+            storyReport: () => this.storyReport(),
             statusChatKey: () => this.activeChatKey || '',
             characterStorage: () => ({database:databaseOn(this), error:this.characterDbError || ''}),
             switchCharacterStorage: enabled => switchCharacterDatabase(this,enabled),

@@ -125,11 +125,13 @@ export function createMemoryHost({context, settings, backend, notice = () => {}}
 
   // 正文: the phone chats with the people of the open card (their memory and the last messages), ready before inject()
   // asks, since the story's prompt is put together without waiting.
+  const currentStory = () => JSON.stringify([cardKey(),backend.activeChatKey,backend.xenoChatEpoch]);
   function refreshStory(delay = 300) {
     clearTimeout(storyTimer);
-    storyFor = cardKey();
+    if (storyFor !== currentStory()) storyText = '';
+    storyFor = currentStory();
     // Only the latest run writes: an older one still reading (for the card open before) would put back its answer.
-    const run = ++storyRun, put = text => { if (run === storyRun) storyText = text; };
+    const run = ++storyRun, put = text => { if (run === storyRun && storyFor === currentStory()) storyText = text; };
     let finish;
     storyDone = new Promise(resolve => { finish = resolve; });
     storyTimer = setTimeout(async () => {
@@ -186,12 +188,12 @@ export function createMemoryHost({context, settings, backend, notice = () => {}}
   /** Waits (a little) for the story memory being worked out, so a story request right after changing cards has it. */
   function storyReady(limit = 1500) {
     // Worked out for another card (the card changed and the tavern has not said so yet): again, now.
-    if (storyFor !== cardKey()) refreshStory(0);
+    if (storyFor !== currentStory()) refreshStory(0);
     return Promise.race([storyDone, new Promise(r => setTimeout(r, limit))]);
   }
   /** Prompt entries for inject(): the phone memory for the story, placed like 带进剧情. */
   function storyPlan() {
-    if (!storyText) return [];
+    if (!storyText || backend.soulNavigating || storyFor !== currentStory()) return [];
     const i = activeChatPreset(settings().chat).injection, inChat = i.position === 'in_chat';
     return [{key: 'sttts.entry.memory', text: storyText, position: {in_chat: 1, in_prompt: 0, before_prompt: 2}[i.position], depth: inChat ? i.depth : 0, role: inChat ? {system: 0, user: 1, assistant: 2}[i.role] : 0}];
   }

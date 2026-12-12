@@ -1,6 +1,7 @@
 // 自动挑音色, tavern side: when a character speaks for the first time (or 重新挑 in the 角色 App), the text model picks
 // their voice — from the 候选音色池 first, else from the voice library of the engine most roles use — and the route is
 // saved marked as picked automatically (autoVoice, with the reason). One character at a time.
+import {storyVisit,checkVisit} from './core/story-scope.js';
 import {normalizePool, poolLine, voiceProfile, pickRequest, parsePick, searchRequest, parseSearch, matchesPoolLanguage, detectSpokenLanguage} from './core/auto-voice.js';
 import {plainStory} from './core/chat.js';
 import {findRoute} from './core/routes.js';
@@ -28,12 +29,14 @@ export function createVoiceHost({context, settings, backend, saidBy = () => [], 
     for (const r of settings().routes) if (r.voice && ['fish', 'mini', 'eleven'].includes(r.engine)) counts[r.engine] = (counts[r.engine] || 0) + 1;
     return Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'fish';
   }
-  async function fromLibrary(profile, engine, language = '') {
+  async function fromLibrary(profile, engine, language, valid) {
     const want = parseSearch(await ask(searchRequest(profile, engine, settings().promptRules, language)));
+    valid();
     const connection = settings().connections[engine];
     let found = [];
     if (engine === 'fish') {
       for (const word of want.words.length ? want.words : ['']) {
+        valid();
         try { found.push(...(await backend.voices('fish', connection, {search: word})).voices); } catch { /* one search failing leaves the others */ }
       }
       const seen = new Set();
@@ -45,13 +48,18 @@ export function createVoiceHost({context, settings, backend, saidBy = () => [], 
       if (found.length > 60) found = [...found.filter(fits), ...found.filter(v => !fits(v))];
       found = found.slice(0, 60);
     }
+    valid();
     if (!found.length) return null;
     const candidates = found.map(v => ({engine, voice: v.id, model: '', name: v.name, label: v.info ? `${v.name} — ${v.info}` : v.name}));
     const chosen = parsePick(await ask(pickRequest(profile, candidates, {allowNone: false, prompts: settings().promptRules})), candidates.length);
     return chosen ? {...candidates[chosen.index], reason: chosen.reason, from: `${ENGINE_NAMES[engine]} 音色库`} : null;
   }
-  async function choose(name, force) {
-    const route = findRoute(settings().routes, name);
+  async function choose(name, force, visit, route) {
+    const valid = () => {
+      checkVisit(backend,visit);
+      if (JSON.stringify(findRoute(settings().routes,name)) !== JSON.stringify(route)) throw Error('角色资料或音色已修改，保留当前设置');
+    };
+    valid();
     if (route?.voice && !force) return route;
     const detectedLang = detectSpokenLanguage(spokenBy(name));
     const language = String(route?.language || detectedLang || settings().general?.defaultLanguage || 'zh').trim();
@@ -63,7 +71,9 @@ export function createVoiceHost({context, settings, backend, saidBy = () => [], 
       const picked = parsePick(await ask(pickRequest(profile, candidates, {prompts: settings().promptRules})), candidates.length);
       if (picked) chosen = {...candidates[picked.index], reason: picked.reason, from: '候选池'};
     }
-    if (!chosen) chosen = await fromLibrary(profile, libraryEngine(), language);
+    valid();
+    if (!chosen) chosen = await fromLibrary(profile, libraryEngine(), language, valid);
+    valid();
     if (!chosen) throw Error(`没能给「${name}」挑到音色，可以在角色 App 里手动选`);
     const nextLanguage = route?.language || chosen.language || detectedLang || '';
     return backend.saveRoute({...(route || {}), name, engine: chosen.engine, voice: chosen.voice, model: chosen.model || '',
@@ -72,11 +82,13 @@ export function createVoiceHost({context, settings, backend, saidBy = () => [], 
   }
   /** Picks a voice for name (force: again, though they have one). Resolves to the saved route. */
   function pick(name, {force = false} = {}) {
-    if (working.has(name)) return working.get(name);
-    const job = chain.then(() => choose(name, force)).finally(() => working.delete(name));
+    const visit = storyVisit(backend), key = JSON.stringify([visit,name]);
+    if (working.has(key)) return working.get(key);
+    const route = structuredClone(findRoute(settings().routes,name));
+    const job = chain.then(() => choose(name, force, visit, route)).finally(() => working.delete(key));
     chain = job.catch(() => {});
-    working.set(name, job);
+    working.set(key,job);
     return job;
   }
-  return {pick, busy: name => working.has(name)};
+  return {pick, busy: name => working.has(JSON.stringify([storyVisit(backend),name]))};
 }

@@ -1,7 +1,7 @@
 import {openItemEditor} from './xeno-item-editor.js';
 import {createView, esc, heading, help} from './common.js';
 import {icon} from './icons.js';
-import {effectiveEntityView} from '../core/xeno.js';
+import {effectiveEntityView,itemOccupant} from '../core/xeno.js';
 import {STATUS_FIELDS, STATUS_OUTFIT_FIELDS, LOWER_BODY_FIELDS, lowerBodyStates} from '../core/character-status.js';
 
 export function characterStatusApp(ctx) {
@@ -49,7 +49,7 @@ export function characterStatusApp(ctx) {
       <section aria-label="衣物穿戴"><div class="status-section-heading"><h2>衣物穿戴</h2><button type="button" class="status-edit" data-action="read-clothes" ${reading ? 'disabled' : ''}>${reading ? '正在读取…' : '读取当前装备'}</button></div><div class="status-group">${STATUS_OUTFIT_FIELDS.map(row).join('')}</div></section>
       <details class="status-sources" data-group="status-sources-${esc(entity.id)}"><summary><span class="status-source-icon" aria-hidden="true">${icon('layers')}</span><span><strong>来源与变化</strong><small>身体来源 · 穿戴层次 · 变化原因</small></span><span class="status-chevron" aria-hidden="true">${icon('down')}</span></summary>
         <dl>${[['原始身体', view.originalBody], ['当前身体', view.currentBody], ['身体来源', view.bodySource], ['头部来源', view.headSource], ['下体来源', view.organSource], ['生理特征', view.physiology], ['穿戴层次', view.layerText], ['变化原因', view.changeReason]].map(([label, text]) => `<div><dt>${esc(label)}</dt><dd>${esc(text || '未记录')}</dd></div>`).join('')}</dl>
-        <p class="status-note">这里保留当前来源与原因，不是历史日志。</p></details>`);
+        ${api.characterStorage?.().database ? '' : '<button type="button" class="secondary" data-action="history">查看剧情变化与撤销</button>'}</details>`);
   };
   v.on('change', '[data-person]', el => {selected = el.value; v.refresh();});
   v.on('change', '[data-lock]', el => {
@@ -78,6 +78,25 @@ export function characterStatusApp(ctx) {
     });
   });
   v.on('click', '[data-action]', async el => {
+    if (el.dataset.action === 'history') {
+      const rows = api.statusHistory(selected);
+      const d = ctx.dialog('剧情变化',`<p class="hint">仅显示当前聊天保留的最近 25 楼记录。原句按当前可见文字匹配，供核对。撤销只恢复这一项，不改正文、购买记录和余额。</p>
+        ${rows.map((row,i)=>`<section class="group pad"><strong>#${row.floor} · ${esc(row.label)}</strong>
+          <p>${esc(row.old)} → ${esc(row.value)}</p>
+          <p class="hint">${esc(row.evidence || '未找到可核对的原句')}</p>
+          ${row.undo ? `<button type="button" class="secondary" data-undo="${i}">撤销这项变化</button>` : '<small>已有后续变更、锁定或来源限制</small>'}</section>`).join('') || '<p>当前角色暂无剧情变化记录。</p>'}`);
+      d.body.addEventListener('click',async event=>{
+        const button = event.target.closest('[data-undo]');
+        if (!button) return;
+        const row = rows[Number(button.dataset.undo)];
+        try {
+          if (!await ctx.confirm('恢复'+row.label+'？',row.value+' → '+row.old)) return;
+          await api.xenoAct('undoStatus',row);
+          d.close(true); v.refresh(); ctx.notify('已恢复'+row.label);
+        } catch (error) {ctx.notify(error.message,{error:true});}
+      });
+      return;
+    }
     if (el.dataset.action === 'read-clothes') {
       if (reading) return;
       const id = selected, chat = api.statusChatKey();
@@ -90,7 +109,7 @@ export function characterStatusApp(ctx) {
       };
       reading = true; v.refresh();
       try {
-        const drafts = await api.readWornClothes(id);
+        const drafts = await api.readWornClothes(id,{review:true});
         validateReview();
         if (!drafts.length) return ctx.notify('当前剧情里没有可确认的新装备或道具');
         function review(draft) {
@@ -99,12 +118,36 @@ export function characterStatusApp(ctx) {
             onSaved() {drafts.splice(drafts.indexOf(draft), 1); if (drafts.length) choose();}});
         }
         function choose() {
-          if (drafts.length === 1) return review(drafts[0]);
-          const list = ctx.dialog('选择物品进入文本进货', drafts.map((item, i) =>
-            `<button type="button" class="list-row" data-draft="${i}">${esc(item.name)}</button>`).join(''));
-          list.body.addEventListener('click', event => {
-            const button = event.target.closest('[data-draft]');
-            if (button) try {review(drafts[Number(button.dataset.draft)]);} catch (error) {ctx.notify(error.message, {error:true});}
+          const state = api.getState().xeno;
+          const list = ctx.dialog('核对当前装备',drafts.map((item,i)=>{
+            const similar = state.items.filter(old=>old.owned && old.category===item.category && old.slot===item.slot &&
+              old.category!=='consumable' && !itemOccupant(state,old.id)).sort((a,b)=>
+                Number(b.name===item.name)-Number(a.name===item.name));
+            return `<section class="group pad"><strong>${esc(item.name)}</strong>
+              <p class="hint">${esc(item.evidence || '未找到可核对的原句，请对照角色面板确认。')}</p>
+              ${item.known ? '<p>衣柜或商城已有同名物品，请核对后再操作。</p>' : ''}
+              ${similar.length ? `<label>关联衣柜同类单品<select data-existing="${i}"><option value="">选择已有单品</option>${similar.map(old=>`<option value="${esc(old.id)}">${esc(old.name)}</option>`).join('')}</select></label>
+                <button type="button" class="secondary" data-link="${i}">穿戴已有单品</button>` : ''}
+              <button type="button" class="primary" data-draft="${i}">编辑文本进货</button></section>`;
+          }).join(''));
+          list.body.addEventListener('click',async event=>{
+            const button = event.target.closest('[data-draft],[data-link]');
+            if (!button) return;
+            try {
+              validateReview();
+              if (button.dataset.draft!==undefined) {
+                list.close(true); review(drafts[Number(button.dataset.draft)]); return;
+              }
+              const i = Number(button.dataset.link);
+              const itemId = list.body.querySelector(`[data-existing="${i}"]`).value;
+              const old = state.items.find(item=>item.id===itemId);
+              if (!old) throw Error('请先选择衣柜中的单品');
+              const person = current(state);
+              if (!await ctx.confirm('穿戴已有单品？',`让${person.name || '主角'}穿戴「${old.name}」，按衣柜规则替换对应衣物或叠加穿戴，不新增物品。`)) return;
+              validateReview();
+              await api.xenoAct('equipItem',{targetKey:id==='__protagonist__' ? id : person.name,itemId,chatKey:chat});
+              list.close(true);drafts.splice(i,1);if (drafts.length) choose();
+            } catch (error) {ctx.notify(error.message,{error:true});}
           });
         }
         choose();

@@ -1,4 +1,5 @@
-import {normalizeSoulSettings, normalizeSoulSession, normalizeSoulProfile, normalizeSoulCandidate,
+import {prune} from './sync.js';
+import {forgetSoulPhotos, normalizeSoulSettings, normalizeSoulSession, normalizeSoulProfile, normalizeSoulCandidate,
   newSoulSession, soulPerson, soulChatPersona, SOUL_LIMIT} from './soul.js';
 import {databaseOn} from './character-database.js';
 import {normalizeRoute} from './routes.js';
@@ -165,9 +166,11 @@ export function installSoulBackend(Backend) {
     },
     async loadSoulSnapshot(record, chatKey, {hasHistory = false, current = () => true} = {}) {
       const state = normalizeSoulSession(record?.soul, chatKey, this.settings.soul);
+      const gone = this.syncDeletions?.() || {};
+      forgetSoulPhotos(state,new Set(Object.keys(gone.photos || {})));
       if (this.chats?.importThreads && Array.isArray(record?.soulThreads)) {
         const local = new Map((await this.chats.exportThreads()).map(t => [t.id, t]));
-        const incoming = record.soulThreads.filter(t => t.storyChatKey === chatKey
+        const incoming = prune('chats',record.soulThreads,gone.chats).filter(t => t.storyChatKey === chatKey
           && (!local.has(t.id) || (local.get(t.id).updatedAt || 0) < (t.updatedAt || 0)));
         if (!current()) return;
         if (incoming.length) await this.chats.importThreads(incoming);

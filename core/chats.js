@@ -232,10 +232,13 @@ export class ChatStore {
    * Changes one message: {state, openedBy} for a red packet or transfer, or {recall: true} to withdraw it
    * (the message keeps its place and sender and loses its content).
    */
-  async updateMessage(id, messageId, patch = {}) {
+  async updateMessage(id, messageId, patch = {}, expected) {
     return this.#change(id, row => {
       const m = row.messages.find(x => x.id === messageId);
       if (!m) throw fail('这条消息已不存在', 'MISSING');
+      if (expected && Object.keys(expected).some(key => m[key] !== expected[key])) {
+        throw fail('这笔消息已被处理或发生变化', 'ALREADY_TAKEN');
+      }
       m.updatedAt = Math.max(this.#now(), (m.updatedAt || m.at || 0) + 1);
       if (patch.recall) {
         for (const key of Object.keys(m)) if (!['id', 'from', 'at', 'updatedAt'].includes(key)) delete m[key];
@@ -280,6 +283,33 @@ export class ChatStore {
   }
   async unread() {
     return (await this.list()).reduce((n, t) => n + (t.muted ? 0 : t.unread), 0);
+  }
+  /** Find photo references or detach them in one transaction. Only affected summaries leave the store. */
+  async photoThreads(ids,{forget=false}={}) {
+    const gone = new Set(ids);
+    return this.#tx(forget ? 'readwrite' : 'readonly',(store,done,abort)=>{
+      const req = store.index('scope').getAll(this.#scope);
+      req.onsuccess = () => {
+        try {
+          const affected = [];
+          for (const row of req.result) {
+            const hit = row.messages.filter(m=>m.kind==='photo' && [m.photoId,...(m.imageVersions || [])].some(id=>gone.has(id)));
+            if (!hit.length) continue;
+            affected.push({id:row.id,storyChatKey:row.storyChatKey,name:row.name,members:row.members});
+            if (!forget) continue;
+            for (const m of hit) {
+              m.imageVersions = [...new Set([...(m.imageVersions || []),m.photoId].filter(id=>id && !gone.has(id)))];
+              if (gone.has(m.photoId)) m.photoId = m.imageVersions.at(-1);
+              m.updatedAt = Math.max(this.#now(),(m.updatedAt || m.at || 0)+1);
+              if (m.photoId) { m.imageState='done'; delete m.imageNote; }
+              else { delete m.photoId; m.imageState='failed'; m.imageNote='图片已清理'; }
+            }
+            putThread(store,row);
+          }
+          done(affected);
+        } catch (error) { abort(error); }
+      };
+    });
   }
   /** Every thread with its messages, for a backup. */
   async exportThreads() {

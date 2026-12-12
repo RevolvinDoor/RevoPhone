@@ -554,10 +554,12 @@ export interface BackendFacade {
     characterStorage(): {database: boolean; error: string};
     switchCharacterStorage(enabled: boolean): Promise<void>;
     statusChatKey(): string;
+    statusHistory(id: string): Array<{id: string; floor: number; swipe: string; field: string; label: string; old: string; value: string; evidence: string; undo: boolean; visit: string}>;
+    storyReport(): {chat: string; at: number; total: number; mode: string; parts: Array<{name: string; chars: number; text: string}>} | null;
     vnCardKey(): string;
     vnChoices(): Array<{id: number; name: string}>;
     openVn(from: 'first' | 'latest' | number): void;
-    readWornClothes(entityId: string): Promise<Array<{name: string; category: 'skin_suit' | 'flesh_ring' | 'apparel' | 'consumable'; text: string; slot: string}>>;
+    readWornClothes(entityId: string, options?: {review: boolean}): Promise<Array<{evidence?: string; known?: boolean; name: string; category: 'skin_suit' | 'flesh_ring' | 'apparel' | 'consumable'; text: string; slot: string}>>;
     getRequestLogs(): Array<{id: string; at: number; source: string; level: 'info' | 'warn' | 'error'; state: string; duration?: number; request: unknown; response?: unknown}>;
     clearRequestLogs(): void;
     reportDiagnostic(source: string, detail: Record<string, unknown>, level?: 'info' | 'warn' | 'error'): void;
@@ -738,6 +740,7 @@ export interface BackendFacade {
     listPhotos(): Promise<MediaMetadata[]>;
     addPhoto(value: PhotoInput): Promise<Photo>;
     getPhoto(id: string): Promise<Photo | null>;
+    photoUsage(id: string): Promise<{labels: string[]; confirmation: string}>;
     portraitPhotoUsage(id: string): { labels: string[]; confirmation: string };
     deletePhoto(id: string, confirmation?: string): Promise<boolean>;
     /** Deletes selected album photos, keeping every photo used as a visual novel portrait. */

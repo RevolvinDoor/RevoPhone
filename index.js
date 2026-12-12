@@ -1,4 +1,4 @@
-import {createVisualNovel,extractVnAppearanceTags,vnAppearancePreview,vnTavernNames} from './host-vn.js';
+import {visibleStoryPages,createVisualNovel,extractVnAppearanceTags,vnAppearancePreview,vnTavernNames} from './host-vn.js';
 import {installDiagnostics} from './core/runtime-diagnostics.js';
 import {createStoryTools} from './host-tools.js';
 import {saveFile} from './download.js';
@@ -32,8 +32,8 @@ import { createCallIsland } from './call-island.js';
 import { createMessageIsland } from './msg-island.js';
 import { createVoiceIsland } from './voice-island.js';
 import { TIER_NAMES } from './core/novelai.js';
-import { xenoPromptPlan, stripXenoUpdate, applyXenoUpdateFromText, resolveLineRoute } from './core/xeno.js';
-import {wardrobeActionPlan} from './core/xeno-actions.js';
+import { stripXenoUpdate, applyXenoUpdateFromText, resolveLineRoute } from './core/xeno.js';
+import {storyBlocks} from './core/story-context.js';
 import { createXenoHost } from './host-xeno.js';
 import {createSoulHost} from './host-soul.js';
 import { getActiveChatKey, findLastChatMessage, captureXenoChatStorage } from './host-tt.js';
@@ -187,9 +187,26 @@ function speakers(){const ctx=context(),names=new Set(),add=n=>{if(n&&String(n).
  if(ctx.groupId){const group=ctx.groups?.find(g=>g.id===ctx.groupId);for(const member of group?.members||[])add(ctx.characters?.find(c=>c.avatar===member)?.name);}
  const recent=(ctx.chat||[]).filter(m=>m&&!m.is_system).slice(-8);for(const m of recent){if(!m.is_user)add(m.name);for(const line of parsed(m.mes||'').lines)add(line.role);}
  const text=recent.slice(-3).map(m=>m.mes||'').join('\n');for(const r of cardRoutesNow())if(r.name&&text.includes(r.name))add(r.name);return [...names];}
-function inject(type,options,dryRun){clearPrompts();if(!active)return;const s=cardState(),only=speakers(),chat=context()?.chat||[],story=backend.xenoGenerationState(type,chat),input=options&&!options.automatic_trigger&&dryRun!==true&&!['regenerate','swipe','quiet','impersonate','continue'].includes(type)?document.querySelector('#send_textarea')?.value||'':'';for(const p of [...backend.characterStoryEntries(story.xeno),...xenoPromptPlan(story.xeno,null,{chat,input,generationType:type}),...wardrobeActionPlan(story.xeno,{chat:['regenerate','swipe'].includes(type)&&!chat.at(-1)?.is_user?chat.slice(0,-1):chat,input,balance:story.balance}),...(voiceOn()&&s.general.voiceMode!=='separate'?promptPlan(s,modelRules(s,only),only):[]),...drawPromptPlan(s,undefined,backend.drawCast(only)),...(chats?.bringPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(chats?.storyPlan()||[]),...(memoryHost?.storyPlan()||[]),...(soundHost?.promptPlan()||[])]){context().setExtensionPrompt(p.key,p.text,p.position,p.depth,false,p.role);prompts.add(p.key);}
- // Last of all: the rules add to the reply and never cut it down (a card's thinking, 状态栏 and 选项 stay).
- if(prompts.size){context().setExtensionPrompt(KEEP_KEY,KEEP_REPLY,1,0,false,0);prompts.add(KEEP_KEY);}}
+function inject(type,options,dryRun){
+ clearPrompts();
+ if(!active)return;
+ const s=cardState(),only=speakers(),chat=context()?.chat||[],story=backend.xenoGenerationState(type,chat);
+ const input=options&&!options.automatic_trigger&&dryRun!==true&&!['regenerate','swipe','quiet','impersonate','continue'].includes(type)?document.querySelector('#send_textarea')?.value||'':'';
+ const entries=[
+  ...backend.characterStoryEntries(story.xeno),
+  ...storyBlocks(story.xeno,null,{chat,input,generationType:type,balance:story.balance,local:!databaseOn(backend),routes:s.routes}),
+  ...(voiceOn()&&s.general.voiceMode!=='separate'?promptPlan(s,modelRules(s,only),only):[]),
+  ...drawPromptPlan(s,undefined,backend.drawCast(only)),
+  ...(chats?.bringPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(chats?.storyPlan()||[]),
+  ...(memoryHost?.storyPlan()||[]),...(soundHost?.promptPlan()||[])
+ ];
+ if(entries.length)entries.push({key:KEEP_KEY,text:KEEP_REPLY,position:1,depth:0,role:0});
+ for(const p of entries){
+  context().setExtensionPrompt(p.key,p.text,p.position,p.depth,false,p.role);
+  prompts.add(p.key);
+ }
+ backend.recordStory(entries,type,dryRun);
+}
 const KEEP_KEY='sttts.entry.zz-keep';
 function persist(next){return backend.save(next);}
 const voiceOn=()=>settings?.general?.voiceEnabled!==false;
@@ -203,6 +220,13 @@ function latestLines(){const chat=context()?.chat||[];for(let i=chat.length-1,se
 function voiceWindowLines(){if(voiceWindowMessage){if(!unchanged(voiceWindowMessage)||context()?.chat?.at(-1)!==voiceWindowTail)voiceWindowMessage=null;else return {id:voiceWindowMessage.id,name:voiceWindowMessage.message.name||'',lines:messageLines(voiceWindowMessage)};}return latestLines();}
 function openVoiceWindow(id){if(!voiceOn())throw Error('请先打开正文语音');const snap=currentMessage(id);if(!snap||!messageLines(snap).length)throw Error('这层楼还没有配音台词');voiceWindowMessage=snap;voiceWindowTail=context()?.chat?.at(-1);if(!settings.general.voiceIsland)backend.updateGeneral({voiceIsland:true});voiceIsland?.open();}
 
+function visibleFloorText(id){
+ const box=document.querySelector(`#chat .mes[mesid="${Number(id)}"] .mes_text`);
+ const message=context()?.chat?.[id];
+ if(!box || !message || message.is_system)return '';
+ const lines=message.is_user?[]:messageLines({raw:message.mes||''});
+ return visibleStoryPages(box,{id,lines,marker}).map(page=>page.text).join('\n');
+}
 function messageLines(snap){return withMarks(snap.raw,parsed(snap.raw).lines,settings.presets.find(p=>p.id===settings.activePreset)?.marks);}
 function latestMessage(){const chat=context().chat;for(let id=chat.length-1;id>=0;id--){const snap=currentMessage(id);if(snap&&parsed(snap.raw).lines.length)return snap;}return null;}
 function selectedDialogue(){if(selectedMessage&&!unchanged(selectedMessage))selectedMessage=null;return selectedMessage||latestMessage();}
@@ -564,7 +588,8 @@ function connect(source){
   xenoInsight:()=>{check();return xenoHost.insightRecommend();},
   xenoSyncStory:()=>{check();return xenoHost.syncFromStory();},
   mallRestock:options=>{check();return xenoHost.mallRestock(options||{});},
-  readWornClothes:id=>{check();return xenoHost.readWornClothes(id);},
+  statusHistory:id=>{check();return owner.statusHistory(id,visibleFloorText,context()?.chat);},
+  readWornClothes:(id,options)=>{check();return xenoHost.readWornClothes(id,{review:options?.review===true,visible:visibleFloorText});},
   xenoBusy:kind=>{check();return xenoHost.busy(kind);},
   soulDiscover:options=>{check();return soulHost.discover(options||{});},
   soulPicture:(id,options)=>{check();return soulHost.picture(id,options||{});},

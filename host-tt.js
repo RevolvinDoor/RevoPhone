@@ -307,7 +307,7 @@ export async function getChatMetadataExtension(context, {namespace = TT_NAMESPAC
   return ctx?.chatMetadata?.extensions?.[namespace] ?? null;
 }
 
-export async function setChatMetadataExtension(context, value, {namespace = TT_NAMESPACE} = {}) {
+export async function setChatMetadataExtension(context, value, {namespace = TT_NAMESPACE, current = () => true} = {}) {
   const ctx = typeof context === 'function' ? context() : context;
   if (ctx?.chatMetadata) {
     ctx.chatMetadata.extensions ??= {};
@@ -315,6 +315,7 @@ export async function setChatMetadataExtension(context, value, {namespace = TT_N
     else ctx.chatMetadata.extensions[namespace] = value;
   }
   const handle = await getTTChatHandle();
+  if (!current()) return false;
   if (handle?.metadata?.setExtension) {
     try {
       await handle.metadata.setExtension({namespace, value});

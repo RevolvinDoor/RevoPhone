@@ -2,6 +2,7 @@
 // the contact's words are generated with the tavern's connected model (generateRaw) and read aloud with the contact's
 // own voice through the normal player. A missed call gets a short voice message. When the call ends it is kept in
 // the private chat with that contact. Nothing is written into the story.
+import {storyVisit,sameVisit,checkVisit} from './core/story-scope.js';
 import {currentDm} from './core/chats.js';
 import {buildCallRequest, parseCallReply, CALL_LIMITS} from './core/call.js';
 import {chatContacts, activeChatPreset, messageLine, cleanTagged, isCallForbiddenRole} from './core/chat.js';
@@ -59,19 +60,22 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
     if (playing === lines) playing = null;
     if (call?.id === id) { c.speaking = false; emit(); }
   }
-  const live = id => call?.id === id && call.state !== 'ended';
+  const live = id => call?.id === id && call.state !== 'ended' && sameVisit(backend,call.visit);
 
-  async function dmThread(name) {
-    const existing = currentDm(await backend.threads(), name);
-    return existing || backend.chats.create({type: 'dm', members: [name], space: backend.cardKey(), storyChatKey: backend.activeChatKey});
+  async function dmThread(c) {
+    const list = await backend.chats.list();
+    if (backend.deletedXenoChats?.has(c.storyChatKey)) throw Error('原聊天已删除');
+    const existing = currentDm(list.filter(t => (t.storyChatKey || '') === (c.storyChatKey || '')
+      && (!t.space || t.space === c.cardKey)),c.name);
+    return existing || backend.chats.create({type:'dm',members:[c.name],space:c.cardKey,storyChatKey:c.storyChatKey});
   }
   /** Keeps the finished call in the private chat. A missed incoming call counts as unread. */
   async function keep(c, voicemail = []) {
-    const thread = await dmThread(c.name);
+    const thread = await dmThread(c);
     const duration = c.answeredAt ? Math.round((c.endedAt - c.answeredAt) / 1000) : 0;
     const message = {from: c.dir === 'in' ? c.name : 'me', kind: 'call', dir: c.dir, state: c.ended.state, duration, lines: c.lines, voicemail};
-    const saved = await backend.chatMutate(thread.id, () => backend.chats.append(thread.id, [message], {read: !(c.dir === 'in' && c.ended.state === 'missed')}));
-    memory?.after(thread.id);
+    const saved = await backend.chatMutate(thread.id, () => backend.chats.append(thread.id, [message], {read: !(c.dir === 'in' && c.ended.state === 'missed')}),{allowOtherChat:true});
+    if (sameVisit(backend,c.visit)) memory?.after(thread.id);
     return saved;
   }
 
@@ -79,7 +83,9 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
     if (call && call.state !== 'ended') throw Error(call.name === name ? `正在和${name}通话` : `正在和${call.name}通话，先挂断再打`);
     const contact = contactOf(name);
     clearTimeout(ringTimer); clearTimeout(pickTimer);
-    call = {id: ++seq, name, dir, state: 'ringing', since: Date.now(), answeredAt: 0, lines: [], thinking: false, speaking: false, voiced: contact.voice, error: '', reason, auto, contact};
+    const visit = storyVisit(backend);
+    checkVisit(backend,visit);
+    call = {visit, storyChatKey:backend.activeChatKey,cardKey:backend.cardKey(),id: ++seq, name, dir, state: 'ringing', since: Date.now(), answeredAt: 0, lines: [], thinking: false, speaking: false, voiced: contact.voice, error: '', reason, auto, contact};
     return call;
   }
 
@@ -148,8 +154,7 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
 
   async function ask(mode, c) {
     const ctx = context();
-    c.storyChatKey ||= backend.activeChatKey;
-    if (c.storyChatKey && c.storyChatKey !== backend.activeChatKey) throw Error('正文聊天已切换，请重新发起通话');
+    checkVisit(backend,c.visit);
     const s = settings(), preset = activeChatPreset(s.chat), person = backend.soulPerson?.(c.name), soul = person && backend.getSoul();
     const user = person ? soul.profile.nickname || '新朋友' : userName(), thread = currentDm(await backend.threads(), c.name);
     const publicPersona = person ? JSON.stringify(publicSoulProfile(soul.profile)) : userPersona();
@@ -167,10 +172,11 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
     const earlierStory = person ? '' : memory?.recallStory
       ? await memory.recallStory(callQuery, {recentCount: preset.context})
       : (memory?.storyMemory() || '');
+    checkVisit(backend,c.visit);
     const prompt = buildCallRequest({prompts: settings().promptRules, preset, mode, contact: c.contact, lines: c.lines, history, story, user, userPersona: publicPersona,
       voiceFormat, voiceRules: c.voiced ? modelRules(s, [c.name]) : '', reason: c.reason, lore, memory: c.memory || '', earlier: earlierStory});
     const text = cleanTagged(await backend.generateText(ctx, {prompt, trimNames: false}), preset.cleanTags);
-    if (c.storyChatKey && c.storyChatKey !== backend.activeChatKey) throw Error('正文聊天已切换，本次通话回复未写入');
+    checkVisit(backend,c.visit);
     return parseCallReply(text, {name: c.name, user, voiceFormat, voiced: c.voiced});
   }
 
@@ -240,7 +246,13 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
     } catch { /* a call already going on */ }
   }
 
-  function dispose() { clearTimeout(ringTimer); clearTimeout(pickTimer); if (call?.speaking) backend.player.stop(); call = null; }
+  const unsubscribe = backend.subscribe?.(event=>{
+    if (event?.type !== 'soul' || !call || sameVisit(backend,call.visit)) return;
+    if (call.state !== 'ended') hangup().catch(error=>notice(error.message));
+    call = null;
+    emit();
+  });
+  function dispose() { unsubscribe?.(); clearTimeout(ringTimer); clearTimeout(pickTimer); if (call?.speaking) backend.player.stop(); call = null; }
 
   /** A line of the contact's tapped again: read once more (not while the contact is thinking or speaking). */
   async function replay(index) {

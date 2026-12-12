@@ -178,3 +178,50 @@ export function editCharacterStatus(entity, {field, value, locked}, view) {
   }
   return enforceStatusLocks(entity);
 }
+
+// A narrative label and its equipment reference must change together.
+export function syncOutfitLabel(state, entity, slot, label) {
+  if (!STATUS_OUTFIT_FIELDS.includes(slot) || !label || entity.statusLocks?.[slot]) return;
+  const text = label.trim().slice(0,500);
+  if (/^(不变|同上|未提及|未知|保持原样|维持原状|同前|无变化|[-—]+)$/.test(text)) return;
+  const outfit = entity.outfit, idKey = slot + 'ItemId';
+  const item = state.items.find(i => i.id === outfit[idKey]);
+  const compact = s => String(s || '').replace(/[\s（）()【】「」]/g,'');
+  const same = [outfit[slot], item?.name, item?.shortName, item && item.name + item.summary]
+    .some(s => s && compact(s) === compact(text));
+  if (!same) {
+    outfit[idKey] = '';
+    if (slot === 'outerwear') outfit.coatPose = 'cover';
+  }
+  outfit[slot] = text;
+}
+
+export function manualChanges(before, live) {
+  const changes = new Map();
+  const previous = [before.protagonist, ...before.targets];
+  for (const now of [live.protagonist, ...live.targets]) {
+    const old = previous.find(e => e.id === now.id);
+    if (!old) continue;
+    const fields = [];
+    for (const field of [...Object.keys(STATUS_FIELDS), 'identity','name','gender','physiology','lowerBodyRecords','livingMount']) {
+      if (JSON.stringify(statusValue(old,field)) !== JSON.stringify(statusValue(now,field)) ||
+          JSON.stringify(old.statusLocks?.[field]) !== JSON.stringify(now.statusLocks?.[field])) fields.push(field);
+    }
+    if (fields.length) changes.set(now.id,fields);
+  }
+  return changes;
+}
+
+export function statusValue(entity,field) {
+  if (!STATUS_OUTFIT_FIELDS.includes(field)) return entity[field];
+  return {value:entity.outfit[field], itemId:entity.outfit[field+'ItemId'],
+    ...(field==='outerwear' && {coatPose:entity.outfit.coatPose})};
+}
+
+export function restoreStatusField(entity,original,field) {
+  if (STATUS_OUTFIT_FIELDS.includes(field)) {
+    entity.outfit[field] = original.outfit[field];
+    entity.outfit[field+'ItemId'] = original.outfit[field+'ItemId'];
+    if (field==='outerwear') entity.outfit.coatPose = original.outfit.coatPose;
+  } else entity[field] = structuredClone(original[field]);
+}

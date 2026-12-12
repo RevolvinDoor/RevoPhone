@@ -60,6 +60,16 @@ export function joinGone(lists, now = Date.now()) {
   }
   return out;
 }
+// Restores only override older deletions for the exact rows the user imported.
+export function syncMarkers(copies, now = Date.now()) {
+  const gone = joinGone(copies.map(c=>c?.gone),now);
+  const revived = joinGone(copies.map(c=>c?.revived),now);
+  for (const [part, keys] of Object.entries(gone)) for (const [key, at] of Object.entries(keys)) {
+    if (revived[part]?.[key] > at) delete keys[key];
+    else if (revived[part]) delete revived[part][key];
+  }
+  return {gone,revived};
+}
 /** A part's items without what was deleted. */
 export function prune(part, items, gone = {}) {
   const has = key => Object.hasOwn(gone, key);
@@ -137,9 +147,10 @@ export function mergePart(part, local, remote, gone = {}) {
  * files: {read(name, {blob}) → text | Blob | null, write(name, text | Blob), remove(name)}; memory: {hashes, savedAt}.
  * Returns {memory, pulled:[parts], pushed:[parts], merged:[parts], savedAt, remote}.
  */
-export async function runSync({stores, files, memory = {}, readGone = () => memory.gone, device = '', deviceName = '', now = () => Date.now(), parts = Object.keys(SYNC_PARTS)}) {
+export async function runSync({stores, files, memory = {}, readGone = () => memory.gone, readRevived = () => memory.revived, device = '', deviceName = '', now = () => Date.now(), parts = Object.keys(SYNC_PARTS)}) {
   const hashes = {...(memory.hashes || {})}, pulled = [], pushed = [], merged = [];
-  let gone = joinGone([memory.gone], now());
+  let {gone,revived} = syncMarkers([memory],now());
+  const refresh = () => ({gone,revived} = syncMarkers([{gone,revived},{gone:readGone(),revived:readRevived()}],now()));
   let manifest = null;
   const raw = await files.read(MANIFEST);
   if (raw) {
@@ -148,9 +159,9 @@ export async function runSync({stores, files, memory = {}, readGone = () => memo
     if (manifest.format > SYNC_FORMAT) throw Error('酒馆里的数据来自更新版本的插件，请先在这台设备上更新插件');
   }
   const remoteParts = manifest?.parts || {}, next = {};
-  gone = joinGone([gone, manifest?.gone], now());
+  ({gone,revived} = syncMarkers([{gone,revived},manifest],now()));
   for (const part of parts) {
-    gone = joinGone([gone, readGone()], now());
+    refresh();
     let items = await stores.read(part);
     let text = JSON.stringify(canonical(part, items)), hash = await hashText(text);
     const remoteHash = remoteParts[part]?.hash, base = hashes[part];
@@ -159,7 +170,8 @@ export async function runSync({stores, files, memory = {}, readGone = () => memo
       const body = await files.read(partFile(part));
       if (body === null) throw Error(`酒馆里少了 ${partFile(part)}，这次先不同步`);
       const theirs = JSON.parse(body);
-      changedHere = base !== undefined ? hash !== base : items.length > 0;
+      const restoredHere = Object.entries(revived[part] || {}).some(([key,at])=>at > (manifest?.revived?.[part]?.[key] || 0));
+      changedHere = restoredHere || (base !== undefined ? hash !== base : items.length > 0);
       fromRemote = true;
       result = changedHere ? mergePart(part, items, theirs, gone[part]) : prune(part, theirs, gone[part]);
       if (part === 'photos') {
@@ -171,7 +183,7 @@ export async function runSync({stores, files, memory = {}, readGone = () => memo
     if (fromRemote || JSON.stringify(canonical(part, result)) !== text) {
       const before = items;
       await stores.write(part, result, {replace: true, merge: current => {
-        gone = joinGone([gone, readGone()], now());
+        refresh();
         if (JSON.stringify(canonical(part, current)) !== text) changedHere = true;
         return prune(part, rebase(part, before, result, current), gone[part]);
       }});
@@ -193,14 +205,15 @@ export async function runSync({stores, files, memory = {}, readGone = () => memo
     next[part] = {hash, count: items.length};
     hashes[part] = hash;
   }
-  const told = Object.entries(gone).some(([part, keys]) => Object.keys(keys).some(key => !manifest?.gone?.[part]?.[key]));
+  const told = ['gone','revived'].some(kind => Object.entries(kind === 'gone' ? gone : revived).some(([part, keys]) =>
+    Object.entries(keys).some(([key,at]) => at !== manifest?.[kind]?.[part]?.[key])));
   let remote = manifest ? {savedAt: manifest.savedAt, deviceName: manifest.deviceName || '', device: manifest.device || ''} : null;
   if (pushed.length || !manifest || told || manifest.format !== SYNC_FORMAT) {
     remote = {savedAt: now(), deviceName, device};
-    await files.write(MANIFEST, JSON.stringify({app: 'ST-iPhonie', kind: 'sync', format: SYNC_FORMAT, ...remote, parts: {...remoteParts, ...next}, gone}));
+    await files.write(MANIFEST, JSON.stringify({app: 'ST-iPhonie', kind: 'sync', format: SYNC_FORMAT, ...remote, parts: {...remoteParts, ...next}, gone, revived}));
   }
   // The tavern's copy is now what this device holds.
-  return {memory: {hashes, savedAt: remote.savedAt, gone}, pulled, pushed, merged, savedAt: remote.savedAt, remote};
+  return {memory: {hashes, savedAt: remote.savedAt, gone, revived}, pulled, pushed, merged, savedAt: remote.savedAt, remote};
 }
 
 /**

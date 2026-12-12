@@ -49,7 +49,7 @@ export function soulPanel(ctx, {v, frame, render, open}) {
         <div class="soul-card-actions">
           ${!person.accepted ? `<button type="button" class="secondary" data-soul="ignore" data-id="${esc(person.id)}" ${working ? 'disabled' : ''}>略过</button>` : ''}
           <button type="button" class="primary" data-soul="accept" data-id="${esc(person.id)}" ${working ? 'disabled' : ''}>${working ? '正在处理…' : label}</button>
-          ${!available ? `<button type="button" class="secondary" data-soul="picture" data-id="${esc(person.id)}" ${working ? 'disabled' : ''}>补画照片</button>` : ''}
+          ${!available ? `<button type="button" class="secondary" data-soul="picture" data-id="${esc(person.id)}" ${working ? 'disabled' : ''}>${person.imageError ? '补画照片' : '为 TA 画照片'}</button>` : ''}
         </div>
       </div>
     </article>`;
@@ -69,6 +69,9 @@ export function soulPanel(ctx, {v, frame, render, open}) {
         <label class="soul-query"><span>补充要求（可选）</span><textarea id="soul-query" rows="2" maxlength="1000" placeholder="例如：同城、爱旅行、开朗的药剂师；留空随机发现" ${working ? 'disabled' : ''}>${esc(query)}</textarea></label>
         <div class="soul-control-row"><label class="soul-nsfw"><input type="checkbox" data-soul-nsfw ${soul.nsfw ? 'checked' : ''} ${working ? 'disabled' : ''}> NSFW · 成人写真</label>
           <button type="button" class="text-button" data-soul="profile">${esc(soul.profile.nickname || '填写一次公开主页')}</button></div>
+        <label class="soul-control-row"><span>照片生成</span><select data-soul-photo-mode ${working ? 'disabled' : ''}>
+          ${[['auto','自动全部绘制'],['manual','仅资料，手动选人绘制'],['like','喜欢后再画']].map(([key,label])=>`<option value="${key}" ${soul.photoMode===key?'selected':''}>${label}</option>`).join('')}
+        </select></label>
         <div class="soul-main-actions"><button type="button" class="primary" data-soul="discover" ${working ? 'disabled' : ''}>${working ? '正在寻找新朋友…' : '刷新发现 · 3 人'}</button>
           <button type="button" class="secondary" data-soul="incoming" ${working ? 'disabled' : ''}>陌生人来信 · 1 人</button></div>
         <p class="hint">同组多选时符合任一项即可，不同组同时生效。不选标签也可以随机发现。${soul.nsfw ? '当前为成年写真创作者风格：性感穿搭、暧昧签名与粉丝互动。' : '当前为日常交友与生活照。'}刷新后生效，已有资料和照片保留。来信按钮一次带来一位热情的新朋友。</p>
@@ -142,6 +145,10 @@ export function soulPanel(ctx, {v, frame, render, open}) {
     });
   }
   v.on('input', '#soul-query', el => {query = el.value;});
+  v.on('change','[data-soul-photo-mode]',async el=>{
+    try { await api.saveSoul({photoMode:el.value}); } catch (error) { ctx.notify(error.message,{error:true}); }
+    render();
+  });
   v.on('change', '[data-soul-nsfw]', async el => {
     try { await api.saveSoul({nsfw: el.checked}); render(); } catch (error) {ctx.notify(error.message, {error: true}); render();}
   });

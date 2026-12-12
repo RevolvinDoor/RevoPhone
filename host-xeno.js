@@ -11,7 +11,8 @@ import {cardRoutes, findRoute, roleTypeOf} from './core/routes.js';
 import {ensureTarget, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
 import {searchStoryMessages} from './host-tt.js';
 import {buildMallRestockRequest, parseSkinSuitApparel, readEquipmentDrafts} from './core/xeno-restock.js';
-import {organRecordText, STATUS_OUTFIT_FIELDS} from './core/character-status.js';
+import {evidenceLine} from './core/status-history.js';
+import {syncOutfitLabel, organRecordText, STATUS_OUTFIT_FIELDS} from './core/character-status.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
 
 export function createXenoHost({context, settings, backend, notice = () => {}}) {
@@ -36,7 +37,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     return String(await backend.generateText(ctx, {prompt: messages, responseLength, trimNames: false}) || '');
   }
 
-  async function readWornClothes(entityId) {
+  async function readWornClothes(entityId,{review=false,visible}={}) {
     const ctx = context(), chatKey = backend.activeChatKey, epoch = backend.xenoChatEpoch;
     const assertCurrent = () => {
       if (!chatKey || backend.closed || backend.soulNavigating || backend.activeChatKey !== chatKey || backend.xenoChatEpoch !== epoch)
@@ -47,7 +48,19 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     const entity = [xeno.protagonist, ...xeno.targets].find(person => person.id === entityId);
     if (!entity) throw Error('找不到所选角色，请重新打开角色面板');
     const name = entity.name || userName();
-    const lines = storyLines(ctx.chat, 16, userName(), {each: 3500, total: 18000, keepEnd: true});
+    const sources = [];
+    if (review) {
+      let used = 0;
+      for (let id=(ctx.chat?.length || 0)-1; id>=0 && sources.length<16 && used<18000; id--) {
+        const m = ctx.chat[id];
+        if (!m || m.is_system) continue;
+        const text = String(visible ? visible(id) : storyLines([m],1,userName())[0]?.text || '').slice(-Math.min(3500,18000-used));
+        if (!text) continue;
+        used += text.length;
+        sources.push({source:'正文 #'+id,name:m.name || (m.is_user?userName():'旁白'),text});
+      }
+    }
+    const lines = review ? [...sources].reverse() : storyLines(ctx.chat,16,userName(),{each:3500,total:18000,keepEnd:true});
     const dm = currentDm(await backend.threads(), name);
     const thread = dm && await backend.chats.get(dm.id);
     assertCurrent();
@@ -66,12 +79,22 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     const outfit = Object.fromEntries(STATUS_OUTFIT_FIELDS.map(slot => [slot, entity.outfit[slot]]));
     const data = {role: name, outfit, layerText, currentBody, bodySource, phone, story: lines.map(row => row.name + '：' + row.text),
       catalog: xeno.items.filter(item => item.owned || item.listed).map(item => [item.name, item.shortName])};
-    const raw = cleanTagged(await generateRestockText(ctx, [{role:'system', content:system},
+    const instruction = review ? system.replace('排除目录中已有的物品、他人的物品','允许列出同名已有装备供玩家关联，排除他人的物品') : system;
+    const raw = cleanTagged(await generateRestockText(ctx, [{role:'system', content:instruction},
       {role:'user', content:JSON.stringify(data)}], 3000), ['think', 'thinking', 'reasoning']);
     assertCurrent();
     const drafts = readEquipmentDrafts(raw);
     const known = new Set(settings().xeno.items.filter(item => item.owned || item.listed).flatMap(item => [item.name, item.shortName])
       .filter(Boolean).map(name => name.trim().toLowerCase()));
+    if (review) {
+      const corpus = [...sources,...phone.slice().reverse().map(row=>({...row,source:'私聊 · '+row.from}))];
+      return drafts.map(item=>{
+        const terms = [item.name,item.shortName];
+        const evidence = corpus.map(row=>({source:row.source,quote:evidenceLine(row.text,terms)})).find(row=>row.quote);
+        return {...item,evidence:evidence ? evidence.source+' · '+evidence.quote : '',
+          known:terms.some(name=>known.has(name?.trim().toLowerCase()))};
+      });
+    }
     return drafts.filter(item => ![item.name, item.shortName].some(name => known.has(name?.trim().toLowerCase())));
   }
 
@@ -313,8 +336,8 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
           if (appearance) ent.appearance = appearance;
           if (bodyBuild) ent.bodyBuild = bodyBuild;
           if (physiology) ent.physiology = physiology;
-          if (outerwear) ent.outfit.outerwear = outerwear;
-          if (underwear) ent.outfit.underwear = underwear;
+          syncOutfitLabel(xeno,ent,'outerwear',outerwear);
+          syncOutfitLabel(xeno,ent,'underwear',underwear);
           count++;
         }
         const withOrgans = applyXenoUpdateFromText(xeno, raw.replace(/<xeno_update\b[^>]*>[\s\S]*?<\/xeno_update\s*>/gi, ''), {
@@ -330,9 +353,9 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
   }
 
   function captureStoryScope() {
-    const key = backend.activeChatKey, card = backend.cardKey?.();
+    const key = backend.activeChatKey, card = backend.cardKey?.(), epoch = backend.xenoChatEpoch;
     return () => {
-      if (backend.closed || backend.activeChatKey !== key || backend.cardKey?.() !== card || backend.deletedXenoChats?.has(key)) {
+      if (backend.closed || backend.soulNavigating || epoch !== backend.xenoChatEpoch || backend.activeChatKey !== key || backend.cardKey?.() !== card || backend.deletedXenoChats?.has(key)) {
         throw Error('正文聊天已切换或删除，未写入异构结果');
       }
     };

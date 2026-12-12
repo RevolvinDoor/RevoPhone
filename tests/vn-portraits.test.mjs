@@ -52,7 +52,7 @@ function portraitLibrary(ids) {
   const backend = new TTSBackend({settings,library:{listPhotos:async()=>[...photos.values()],getPhoto:async id=>photos.get(id),
     deletePhoto:async id=>photos.delete(id),getPhone:async()=>({})}});
   backend.setSpace({key:'card',name:'卡片'},{syncRoles:false});
-  backend.moments.list = backend.chats.list = backend.apps.list = async()=>[];
+  backend.moments.list = backend.chats.list = backend.chats.photoThreads = backend.apps.list = async()=>[];
   return {backend,photos,api:backend.api(),scope:{cardKey:'card',chatKey:'',name:'林遥'}};
 }
 

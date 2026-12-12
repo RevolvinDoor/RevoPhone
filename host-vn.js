@@ -213,6 +213,17 @@ const LOOK = {speed:2,wait:1,font:'m',box:'night',opacity:.88,effects:true};
 const FLOOR = '#chat .mes[mesid] .mes_text';
 const changed = '正文显示已变化，请重新打开视觉小说';
 
+export function replayOutfit(floors,chat,id,name) {
+  const message = chat?.[id], record = floors?.[id];
+  if (!message || message.is_user || message.is_system ||
+      !chat.slice(id+1).some(m=>m && !m.is_user && !m.is_system)) return null;
+  const swipe = String(message.swipe_id ?? 0);
+  const snapshot = record?.activeSwipe === swipe && record.texts?.[swipe] === message.mes ? record.swipes?.[swipe] : null;
+  const entity = snapshot && (snapshot.protagonist?.name === name || name === '主角'
+    ? snapshot.protagonist : snapshot.targets?.find(e=>e.name===name));
+  return {outfit:entity?.outfit};
+}
+
 export function createVisualNovel({doc = document, context, backend, messageLines, onVoiceStart, marker, notice}) {
   let active = null, stageCode, opening = 0;
   const chatKey = ctx => ctx?.getCurrentChatId?.() ?? ctx?.chatId ?? ctx?.chat;
@@ -340,10 +351,16 @@ export function createVisualNovel({doc = document, context, backend, messageLine
       photos.set(id,pending);
       return pending;
     }
+    let warnedOutfit = false;
     function sprite(name,how) {
       const xeno = state.xeno;
       const entity = getEntity(xeno,name) || (name==='主角' ? xeno.protagonist : null);
-      const ids = vnPortraitChoices(xeno,{...how,card,name,outfit:entity?.outfit});
+      const history = replayOutfit(backend.getChatFloors?.(),context()?.chat,how?.floorId,name);
+      if (history && !history.outfit && !warnedOutfit) {
+        warnedOutfit = true;
+        notice?.('部分旧楼没有匹配的穿搭记录，这些楼层使用当前搭配');
+      }
+      const ids = vnPortraitChoices(xeno,{...how,card,name,outfit:history?.outfit || entity?.outfit});
       const fallback = pictureUrl(entity?.portraitData,doc.baseURI);
       function firstAvailable(index) {
         if (index>=ids.length) return fallback;
