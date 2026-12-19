@@ -713,7 +713,7 @@ export function xenoApp(ctx) {
             <button type="button" role="switch" aria-checked="${xeno.enabled}" class="xeno-switch-btn ${xeno.enabled ? 'on' : ''}" data-action="toggle-xeno-enabled"><i></i></button>
           </div>
           <div class="setting-row">
-            <span>剧情回复自动同步状态栏${help('开启后，模型在剧情发生新角色登场或换装/状态变化时会自动附带隐藏同步块并在后台更新状态栏。')}</span>
+            <span>剧情回复自动同步状态栏${help('开启后，模型在剧情发生新角色登场或外貌、体型等变化时更新状态栏。穿戴由你手动操作，点手机底部「输出到正文」可查看本次变化。')}</span>
             <button type="button" role="switch" aria-checked="${xeno.autoUpdateTag}" class="xeno-switch-btn ${xeno.autoUpdateTag ? 'on' : ''}" data-action="toggle-xeno-autosync"><i></i></button>
           </div>
           <label class="xeno-field-inline">
@@ -722,20 +722,10 @@ export function xenoApp(ctx) {
               ${WORLD_CARRIERS.map(([k, label]) => `<option value="${esc(k)}" ${xeno.worldCarrier === k ? 'selected' : ''}>${esc(label)}</option>`).join('')}
             </select>
           </label>
-          <div class="setting-row">
-            <span>正文自动穿脱与购买确认${help('复用正文模型识别已完成的穿脱，无额外模型请求。衣柜物品直接同步；商店物品先询问名称与价格，确认后才扣费穿戴。')}</span>
-            <button type="button" role="switch" aria-checked="${xeno.autoWardrobe}" class="xeno-switch-btn ${xeno.autoWardrobe ? 'on' : ''}" data-action="toggle-auto-wardrobe"><i></i></button>
-          </div>
           <div class="xeno-row-controls" style="margin-top:6px">
             <button type="button" class="xeno-btn secondary full" data-action="open-xeno-presets">📝 手动修改异构提示词（前往「预设 · 异构」）</button>
           </div>
         </section>
-      ` : ''}
-      ${xeno.pendingActionNote ? `
-        <div class="xeno-pending-bar">
-          <span>⚡ <b>待写入本轮剧情：</b>${esc(xeno.pendingActionNote)}</span>
-          <button type="button" class="xeno-mini-btn" data-action="clear-pending">清除</button>
-        </div>
       ` : ''}
       ${renderStatusBarCard({
         title: '主角状态栏',
@@ -906,8 +896,6 @@ export function xenoApp(ctx) {
     if (act === 'toggle-xeno-settings') { settingsOpen = !settingsOpen; v.refresh(); return; }
     if (act === 'toggle-xeno-enabled') { await api.saveXeno({enabled: !xeno.enabled}); return; }
     if (act === 'toggle-xeno-autosync') { await api.saveXeno({autoUpdateTag: !xeno.autoUpdateTag}); return; }
-    if (act === 'toggle-auto-wardrobe') { await api.saveXeno({autoWardrobe: !xeno.autoWardrobe}); return; }
-    if (act === 'clear-pending') { await api.xenoAct('clearPendingNote'); return; }
     if (act === 'toggle-prot-detail') { showProtDetail = !showProtDetail; v.refresh(); return; }
     if (act === 'toggle-target-detail') { showTargetDetail = !showTargetDetail; v.refresh(); return; }
     if (act === 'reset-prot') {

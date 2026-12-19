@@ -5,7 +5,6 @@ import {normalizeXeno, effectiveEntityView, applyXenoUpdateFromText, xenoPromptP
   xenoEquipItem, xenoUnequipSlot, xenoUpdateMountOption, defaultXenoPreset} from '../core/xeno.js';
 import {freshState} from '../core/state.js';
 import {TTSBackend} from '../core/backend.js';
-import {applyWardrobeReply} from '../core/xeno-actions.js';
 import {characterStatusApp} from '../ui/character-status.js';
 import {APPS, HOME} from '../ui/apps.js';
 
@@ -56,8 +55,8 @@ test('衣柜与剧情穿脱拒绝改动已锁衣物，保留绑定和穿着姿�
   xeno = xenoEquipItem(xeno, {itemId: 'coat'}); lock(xeno, 'outerwear');
   assert.throws(() => xenoUnequipSlot(xeno, {slot: 'outerwear'}), /锁定/);
   assert.throws(() => xenoUpdateMountOption(xeno, {patch: {coatPose: 'open'}}), /锁定/);
-  const result = applyWardrobeReply(xeno, '旅人脱下了旅行外套。<xeno_action>[{"action":"unequip","target":"主角","slot":"outerwear"}]</xeno_action>');
-  assert.equal(result.state.protagonist.outfit.outerwearItemId, 'coat');
+  const result = applyXenoUpdateFromText(xeno, reply+'旅人脱下了旅行外套。<xeno_action>[{"action":"unequip","target":"主角","slot":"outerwear"}]</xeno_action>');
+  assert.equal(result.protagonist.outfit.outerwearItemId, 'coat');
   const next = normalizeXeno(xeno); next.protagonist.outfit.outerwearItemId = '';
   assert.equal(normalizeXeno(next).protagonist.outfit.outerwearItemId, 'coat');
 });

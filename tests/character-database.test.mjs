@@ -144,10 +144,12 @@ test('融合与解除保留双方基础外观',async t=>{
   assert.equal(b.cardState().xeno.targets[0].appearance,'短发');
 });
 
-test('自动穿戴写表、移出衣柜保留商城上架',async t=>{
+test('正文不自动穿戴、手动穿戴写表、移出衣柜保留商城上架',async t=>{
   const {b,db}=fixture(t);
   await switchCharacterDatabase(b,true);
   await b.applyXenoFloorReply(1,0,'你披上了雨青风衣。',{protagonistName:'林遥'});
+  assert.equal(db.prepare('select outerwearItemId from rp_bodies').get().outerwearItemId,'');
+  await b.xenoAct('equipItem',{itemId:'coat'});
   assert.equal(db.prepare('select outerwearItemId from rp_bodies').get().outerwearItemId,'coat');
   await b.xenoAct('discardWardrobeItem',{itemId:'coat'});
   assert.equal(db.prepare('select outerwearItemId from rp_bodies').get().outerwearItemId,'');

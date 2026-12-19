@@ -12,7 +12,7 @@ import {ensureTarget, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoP
 import {searchStoryMessages} from './host-tt.js';
 import {buildMallRestockRequest, parseSkinSuitApparel, readEquipmentDrafts} from './core/xeno-restock.js';
 import {evidenceLine} from './core/status-history.js';
-import {syncOutfitLabel, organRecordText, STATUS_OUTFIT_FIELDS} from './core/character-status.js';
+import {organRecordText, STATUS_OUTFIT_FIELDS} from './core/character-status.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
 
 export function createXenoHost({context, settings, backend, notice = () => {}}) {
@@ -222,8 +222,6 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
         if (profile.bodyBuild && (forceOpening || !p.bodyBuild)) p.bodyBuild = profile.bodyBuild;
         if (profile.physiology && (forceOpening || !p.physiology)) p.physiology = profile.physiology;
       }
-      if (profile.outerwear && !p.outfit.outerwearItemId && (forceOpening || !p.outfit.outerwear)) p.outfit.outerwear = profile.outerwear;
-      if (profile.underwear && !p.outfit.underwearItemId && (forceOpening || !p.outfit.underwear)) p.outfit.underwear = profile.underwear;
       return next;
     });
   }
@@ -321,7 +319,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
         for (const line of lines) {
           const parts = line.split(/[｜|]/).map(s => s.trim());
           if (parts.length < 6) continue;
-          const [kind, name, identity, gender, appearance, bodyBuild, physiology, outerwear, underwear] = parts;
+          const [kind, name, identity, gender, appearance, bodyBuild, physiology] = parts;
           if (!name || name === '姓名' || name === '旁白') continue;
           const matchedRoute = findRoute(scopedRoutes, name);
           if (matchedRoute && roleTypeOf(matchedRoute) === 'narrator') continue;
@@ -336,8 +334,6 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
           if (appearance) ent.appearance = appearance;
           if (bodyBuild) ent.bodyBuild = bodyBuild;
           if (physiology) ent.physiology = physiology;
-          syncOutfitLabel(xeno,ent,'outerwear',outerwear);
-          syncOutfitLabel(xeno,ent,'underwear',underwear);
           count++;
         }
         const withOrgans = applyXenoUpdateFromText(xeno, raw.replace(/<xeno_update\b[^>]*>[\s\S]*?<\/xeno_update\s*>/gi, ''), {

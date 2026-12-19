@@ -66,6 +66,5 @@ export function undoStatus(state,floors,request) {
   if (!match?.undo || match.old!==request.old || match.value!==request.value) throw Error('这项状态已变化、被锁定或装备不可用，请重新检查');
   const current = person(state,id);
   restoreStatusField(current,person(floors[floor].before,id),field);
-  state.pendingActionNote = [state.pendingActionNote,'【玩家更正】'+(current.name || '主角')+'的'+match.label+'恢复为'+match.old+'。'].filter(Boolean).join('\n');
   return state;
 }

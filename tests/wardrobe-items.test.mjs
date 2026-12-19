@@ -5,7 +5,6 @@ import {TTSBackend} from '../core/backend.js';
 import {normalizeXeno, normalizeCatalogItem, xenoRegisterItem, xenoEquipItem, xenoUnequipSlot, xenoUpdateMountOption,
   effectiveEntityView, resolveWear, xenoPromptPlan, extractXenoSession, buildEntityPortraitPrompt,
   parseItemTextBlock, splitItemDrawPrompts} from '../core/xeno.js';
-import {applyWardrobeReply, wardrobeActionPlan, matchWardrobeItems} from '../core/xeno-actions.js';
 import {createXenoHost} from '../host-xeno.js';
 import {createAssistantTools} from '../core/assistant-tools.js';
 import {itemStructureFields, openItemEditor} from '../ui/xeno-item-editor.js';
@@ -134,7 +133,7 @@ test('删除所有初始商品后序列化、重新载入及旧聊天快照均�
   assert.deepEqual(reloaded.protagonist.livingMount.layers, []);
   assert.deepEqual(reloaded.targetPool[0].livingMount.layers, []);
   assert.equal(reloaded.itemVoiceBindings[living.id], undefined);
-  assert.equal(reloaded.wardrobePending, null);
+  assert.equal('wardrobePending' in reloaded, false);
   assert.equal(b.settings.chat.wallet.balance, balance);
   const merged = mergeXenoSession(reloaded, session, 'card:a');
   assert.deepEqual(merged.items, []); assert.deepEqual(merged.protagonist.livingMount.layers, []);
@@ -202,12 +201,8 @@ test('删除自制服饰后清理穿戴；已删除的剧情制作记录不重�
   b.xenoAct('discardWardrobeItem', {itemId: 'coat:delete'});
   assert.equal(b.settings.xeno.protagonist.outfit.outerwearItemId, '');
   assert.equal(b.settings.xeno.protagonist.outfit.outerwear, '无');
-  const first = applyWardrobeReply(b.settings.xeno, command(), {operationId: 'deleted:craft'});
-  b.settings.xeno = first.state;
-  const itemId = b.settings.xeno.items.find(item => item.name === '星霜').id;
-  b.xenoAct('deleteItem', {itemId});
-  const replay = applyWardrobeReply(b.settings.xeno, command(), {operationId: 'deleted:craft'});
-  assert.equal(replay.state.items.some(item => item.id === itemId), false);
+  b.applyXenoFloorReply(1,0,command());
+  assert.ok(!b.settings.xeno.items.some(i=>i.name==='星霜'));
 });
 
 test('同人Tag随商品导入保存，仅随有效身体输出；商品图与形态图去除质量词，保留cosplay括号', async () => {
@@ -312,39 +307,24 @@ test('能力与限制仅由实际穿戴装备提供；内外层都记录，脱�
   assert.doesNotMatch(xenoPromptPlan(state).map(row => row.text).join('\n'), /仅低光环境；不提供透视/);
 });
 
-test('正文完成制作可登记并同轮穿戴，不扣钱包；计划、否定、对话及无依据指令不登记', () => {
-  const state = base();
-  const result = applyWardrobeReply(state, command(undefined, [{action: 'equip', target: '主角', query: '星霜', evidence: '你穿上了星霜。'}]), {operationId: 'floor1', balance: 100});
-  assert.deepEqual(result.messages, []);
-  const created = result.state.items.find(item => item.source === 'crafted');
-  assert.ok(created?.owned); assert.equal(created.listed, false);
-  assert.equal(result.state.protagonist.livingMount.layers[0].itemId, created.id);
-  assert.equal(result.state.wardrobePurchases.length, 0); assert.equal(result.state.wardrobeCrafts.length, 1);
-  for (const evidence of ['你打算制作完成名为星霜的女性皮躯。', '你没有制作完成名为星霜的女性皮躯。', '你制作名为星霜的女性皮躯。']) {
-    assert.equal(applyWardrobeReply(state, command(evidence), {operationId: 'bad'}).state.items.some(item => item.source === 'crafted'), false);
-  }
-  const spoken = '她说道：“你制作完成了名为星霜的女性皮躯。”' + command().slice(command().indexOf('<xeno_action>'));
-  assert.equal(applyWardrobeReply(state, spoken, {operationId: 'spoken'}).state.items.some(item => item.source === 'crafted'), false);
-  for (const example of ['```text\n' + command() + '\n```', '<pre>' + command() + '</pre>', '<script>' + command() + '</script>']) {
-    assert.equal(applyWardrobeReply(state, example, {operationId: 'example'}).state.items.some(item => item.source === 'crafted'), false);
-  }
-  assert.match(wardrobeActionPlan(state)[0].text, /action:"register"/);
-});
-
-test('实际楼层事件重复、切换回复、编辑及删除回退不会重复制作或保留幽灵库存', () => {
-  const b = backendFixture(), text = command();
-  b.applyXenoFloorReply(2, 0, text);
-  const created = b.settings.xeno.items.find(item => item.source === 'crafted');
-  b.applyXenoFloorReply(2, 0, text);
-  assert.equal(b.settings.xeno.items.filter(item => item.source === 'crafted').length, 1);
-  assert.equal(extractXenoSession(b.settings.xeno).wardrobeCrafts.length, 1);
-  b.rollbackXenoOnEdit(2, 0, '你在花园休息。');
-  assert.equal(b.settings.xeno.items.find(item => item.id === created.id).owned, false);
-  assert.equal(matchWardrobeItems(b.settings.xeno, '星霜').length, 0);
-  b.rollbackXenoOnEdit(2, 0, text);
-  assert.equal(b.settings.xeno.items.find(item => item.id === created.id).owned, true);
-  b.rollbackXenoOnDelete(2);
-  assert.equal(b.settings.xeno.items.find(item => item.id === created.id).owned, false);
+test('旧回复中的制作、购买和穿戴指令在收到、重放、编辑与删楼时都不执行', () => {
+  const b=backendFixture(), balance=b.settings.chat.wallet.balance;
+  const before = b.settings.xeno.items.map(i=>[i.id,i.owned]);
+  const text=command(undefined,[
+    {action:'equip',target:'主角',query:'星霜',evidence:'你穿上了星霜。'},
+    {action:'buy',target:'主角',itemId:before[0][0]}
+  ]);
+  b.settings.xeno.autoWardrobe=true;
+  const unchanged = ()=>{
+    assert.deepEqual(b.settings.xeno.items.map(i=>[i.id,i.owned]),before);
+    assert.deepEqual(b.settings.xeno.protagonist.livingMount.layers,[]);
+    assert.equal(b.settings.chat.wallet.balance,balance);
+  };
+  b.applyXenoFloorReply(2,0,text); unchanged();
+  b.applyXenoFloorReply(2,0,text); unchanged();
+  b.rollbackXenoOnSwipe(2,1,text); unchanged();
+  b.rollbackXenoOnEdit(2,1,'花园休息。'); unchanged();
+  b.rollbackXenoOnDelete(2); unchanged();
 });
 
 test('商城工作台保存明确身体类型与特殊能力，保留原 user→assistant→system 顺序', async () => {
@@ -637,7 +617,7 @@ test('手动进货支持整段提示词与设定智能识别导入（XML、标�
   assert.equal(stocked.organDrawPrompt, 'futanari, huge penis, thick shaft, veins, glans, large testicles, dripping precum');
 });
 
-test('购物商城悬轨陈列选购提示词（mallShop）在商城购买或剧情选购时自动按需注入', () => {
+test('购物商城悬轨陈列选购提示词（mallShop）只在正文涉及选购时提供，不再自动注入上次购买', () => {
   const b = backendFixture();
   b.settings.chat.wallet.balance = 5000;
   const shopEntry = b.settings.xeno.presets[0].entries.find(e => e.id === 'mallShop');
@@ -651,30 +631,21 @@ test('购物商城悬轨陈列选购提示词（mallShop）在商城购买或剧
   const idleRules = idlePlan.find(p => p.key === 'sttts.entry.xeno-rules')?.text || '';
   assert.doesNotMatch(idleRules, /自动化机械传输滑轨/);
 
-  // 商城购买后或输入选购关键词时自动注入悬轨陈列室提示词
   const unowned = b.settings.xeno.items.find(i => !i.owned && i.listed !== false);
   b.buyXenoItem(unowned.id);
-  assert.match(b.settings.xeno.pendingActionNote, /悬轨陈列室/);
-  const buyPlan = xenoPromptPlan(b.settings.xeno, null, {input: '继续'});
-  const buyRules = buyPlan.find(p => p.key === 'sttts.entry.xeno-rules')?.text || '';
-  assert.match(buyRules, /自动化机械传输滑轨/);
+  const text = input=>xenoPromptPlan(b.settings.xeno,null,{input}).map(e=>e.text).join('\n');
+  assert.doesNotMatch(text('继续'),/自动化机械传输滑轨|本轮强制执行指令/);
+  assert.match(text('去商城选购'),/自动化机械传输滑轨/);
 });
 
-test('自动穿戴按转折分句同步披衣，同时保护否定、计划和假设', () => {
-  const b = backendFixture();
-  b.xenoAct('registerItem', {name:'红外套', id:'coat:clause', category:'apparel', slot:'outerwear'});
-  const state = b.settings.xeno;
-  const outfit = (text, evidence) => {
-    const block = evidence ? '<xeno_action>' + JSON.stringify([{action:'equip', target:'主角',
-      itemId:'coat:clause', evidence}]) + '</xeno_action>' : '';
-    return applyWardrobeReply(state, text + block).state.protagonist.outfit.outerwearItemId;
-  };
-  for (const evidence of ['', '你披上了红外套']) {
-    assert.equal(outfit('你披上了红外套，却没有戴帽子。', evidence), 'coat:clause');
-    assert.notEqual(outfit('如果你披上了红外套，却没有戴帽子。', evidence), 'coat:clause');
-  }
-  assert.notEqual(outfit('你准备披上红外套。', '披上红外套'), 'coat:clause');
-  assert.notEqual(outfit('你没有披上红外套。', '披上红外套'), 'coat:clause');
+test('即使正文明确描述已穿脱或要求换装，也沿用玩家搭配', () => {
+  const b=backendFixture();
+  b.xenoAct('registerItem',{name:'红外套',id:'coat:clause',category:'apparel',slot:'outerwear'});
+  b.applyXenoFloorReply(1,0,'你披上了红外套。');
+  assert.equal(b.settings.xeno.protagonist.outfit.outerwearItemId,'');
+  b.xenoAct('equipItem',{itemId:'coat:clause'});
+  b.applyXenoFloorReply(2,0,'你脱下了红外套。');
+  assert.equal(b.settings.xeno.protagonist.outfit.outerwearItemId,'coat:clause');
 });
 
 test('读取衣物审查框只在确认后写入选定目录，手改字段和取消均生效', () => {

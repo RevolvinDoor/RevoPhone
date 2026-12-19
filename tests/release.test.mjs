@@ -60,19 +60,23 @@ test('本地新楼保留生成期间的编辑、锁定和脱衣，同时允许�
   const e=b.cardState().xeno.protagonist;
   assert.equal(e.appearance,'金发');assert.ok(e.statusLocks.bodyBuild);
   assert.ok(!e.outfit.outerwearItemId && e.outfit.outerwear==='无');
-  assert.equal(e.outfit.underwear,'白衫');
+  assert.equal(e.outfit.underwear,'');
 });
 test('关闭自动同步后忽略状态块',async()=>{
-  const {b}=fixture(); b.settings.xeno.autoUpdateTag=false;b.settings.xeno.autoWardrobe=false;
+  const {b}=fixture(); b.settings.xeno.autoUpdateTag=false;
   await b.applyXenoFloorReply(2,0,update);
   assert.notEqual(check(b).appearance,'银发');
 });
-test('外搭明确改变时清掉旧绘图与立绘绑定，同名仍保留',async()=>{
+test('自动与手动剧情同步都不替换穿搭、绘图与立绘绑定，玩家仍能改',async()=>{
   for(const manual of [false,true]){
     const {b}=fixture();await equip(b);
     await b.applyXenoFloorReply(2,0,update.replace('红裙','蓝色校服'));
     assert.equal(check(b).id,'uniform');
     if(manual) await mockSync(b); else await b.applyXenoFloorReply(3,0,update);
+    assert.equal(check(b).id,'uniform');assert.match(String(check(b).tags),/blue uniform/);
+    assert.equal(check(b).appearance,'银发');
+    assert.ok(JSON.stringify(check(b).sprite).includes('photo-school'));
+    await b.xenoAct('editCharacterStatus',{field:'outerwear',value:'红裙'});
     const v=check(b); assert.equal(v.wear,'红裙');assert.ok(!v.id);assert.doesNotMatch(String(v.tags),/blue uniform/);
     assert.ok(!JSON.stringify(v.sprite || '').includes('photo-school'));
   }
@@ -200,7 +204,7 @@ test('相册清除 Soul 缩略图，旧快照不会重建照片，未引用的�
   await b.loadSoulSnapshot(record,b.activeChatKey);
   assert.ok(!b.getSoul().candidates[0].photoId);assert.equal((await b.library.listPhotos()).length,1);
 });
-test('精简模式保留锁定与本轮点名的角色，按意图注入库存，报告不跨聊天',async()=>{
+test('精简模式保留锁定与本轮点名的角色，不再注入库存，报告不跨聊天',async()=>{
   const {b}=fixture(),x=b.settings.xeno;
   ensureTarget(x,'未出场');ensureTarget(x,'已点名');
   ensureTarget(x,'已锁定').statusLocks.appearance={value:'黑发',rawValue:'黑发'};
@@ -209,7 +213,7 @@ test('精简模式保留锁定与本轮点名的角色，按意图注入库存�
   x.compactContext=true;
   const compact=plan('已点名打开窗户'),text=JSON.stringify(compact);
   assert.match(text,/已锁定/);assert.match(text,/已点名/);assert.doesNotMatch(text,/未出场|xeno-actions/);
-  assert.ok(JSON.stringify(full).length>text.length);assert.match(JSON.stringify(plan('穿蓝色校服')),/uniform/);
+  assert.ok(JSON.stringify(full).length>text.length);assert.doesNotMatch(JSON.stringify(plan('穿蓝色校服')),/uniform|xeno_action/);
   assert.match(JSON.stringify(storyBlocks(x,null,{local:false})),/未出场/);
   b.recordStory(compact,'normal',false);b.recordStory(full,'quiet',false);b.recordStory(full,'normal',true);
   assert.equal(b.storyReport().total,compact.reduce((sum,p)=>sum+[...p.text].length,0));
@@ -222,6 +226,11 @@ test('回放采用匹配楼层的穿戴，变化按可见原文核对和单项�
   const chat=[{mes:'上学了。'},{mes:'换上红裙。'+update}];
   const floors=b.getChatFloors();
   assert.equal(replayOutfit(floors,chat,0,'林遥').outfit.outerwearItemId,'uniform');
+  assert.equal(floors[1].swipes['0'].protagonist.outfit.outerwearItemId,'uniform');
+  // Old chat history can still contain outfit edits. Restore only on a manual undo request.
+  assert.equal(b.statusHistory('__protagonist__',()=>'',chat).some(c=>c.field==='outerwear'),false);
+  await b.xenoAct('editCharacterStatus',{field:'outerwear',value:'红裙'});
+  floors[1].swipes['0'].protagonist.outfit = structuredClone(b.settings.xeno.protagonist.outfit);
   assert.equal(replayOutfit(floors,chat,1,'林遥'),null);
   assert.ok(!replayOutfit(floors,[{mes:'改过'},chat[1]],0,'林遥').outfit);
   const changes=b.statusHistory('__protagonist__',()=> '换上红裙。',chat);
@@ -261,7 +270,7 @@ test('删除尾楼后最终本地副本与聊天元数据均没有旧快照',asy
   assert.ok(!(await b.apps.get('xeno-chat:'+key)).floors[3]);
 });
 
-test('本地关闭异构后残留指令不改状态，开启精简时仍注入特殊关系、待购单品和衣柜清单',async()=>{
+test('本地关闭异构后残留指令不改状态，开启精简时仍注入特殊关系并忽略旧待购单和衣柜清单',async()=>{
   const {b}=fixture(),x=b.settings.xeno;
   x.enabled=false;
   await b.applyXenoFloorReply(0,0,update);
@@ -270,9 +279,9 @@ test('本地关闭异构后残留指令不改状态，开启精简时仍注入�
   ensureTarget(state,'南晴');state.possession.anchors=[{targetName:'南晴'}];
   const text=input=>storyBlocks(state,null,{input}).map(p=>p.text).join('$');
   assert.match(text('开窗'),/南晴/);
-  assert.match(text('看看衣柜库存'),/uniform/);
+  assert.doesNotMatch(text('看看衣柜库存'),/uniform/);
   state.wardrobePending={itemId:'uniform',targetKey:'__protagonist__',price:80};
-  assert.match(text('好的'),/uniform/);
+  assert.doesNotMatch(text('好的'),/uniform/);
 });
 
 test('同一正文档的多个私聊共用图片时只保存一次，并回退到未删版本',async()=>{

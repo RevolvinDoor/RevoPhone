@@ -372,3 +372,27 @@ export async function listExtStoreKeys({table = 'main', namespace = TT_NAMESPACE
     return [];
   }
 }
+
+// Use the tavern's native draft input. Never trigger send or overwrite the existing draft.
+export function appendOperationText(backend,review,text,{doc,chatKey}) {
+  const value = String(text || '').trim();
+  if (!value) throw Error('请先填写要输出的内容');
+  if (!chatKey || chatKey!==backend.activeChatKey) throw Error('正文聊天已切换，请重新打开预览');
+  const box = doc.querySelector('#send_textarea');
+  if (!box || typeof box.value!=='string' || box.disabled || box.readOnly) {
+    throw Error('酒馆输入框暂不可用，操作已保留，请稍后重试');
+  }
+  backend.finishOperations(review,{write:()=>{
+    const original = box.value;
+    const next = original+(original && !original.endsWith('\n')?'\n':'')+value;
+    if (box.maxLength>=0 && next.length>box.maxLength) throw Error('内容超出酒馆输入框长度，请精简后再试');
+    try {
+      box.value = next;
+      box.dispatchEvent(new (doc.defaultView?.Event || Event)('input',{bubbles:true}));
+    } catch (error) {
+      box.value = original;
+      throw error;
+    }
+  }});
+  return box;
+}

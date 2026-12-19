@@ -309,7 +309,7 @@ export const XENO_ACTIONS = Object.freeze({
   applyCognitionMod: '{targetKey,relationOverride?,fakeMemory?,addRule?,toggleRuleId?,removeRuleId?}',
   equipItem: '{targetKey?,itemId,mode?,replace?:boolean}', updateMountOption: '{targetKey?,itemId?,patch:{fleshForwardEnabled?,fleshBackwardEnabled?,fleshFaceMode?,skinFaceMode?,organOut?,skinOrganOut?}}',
   unequipSlot: '{targetKey?,slot:"outermost"|"all"|服饰槽名,itemId?}', useConsumable: '{targetKey?,itemId}', deleteAnchor: '{name}',
-  saveItem: '{id?,name?,category?,...商品字段}', deleteItem: '{itemId}', importItems: '{items,replaceRestock?}', clearPendingNote: '{}',
+  saveItem: '{id?,name?,category?,...商品字段}', deleteItem: '{itemId}', importItems: '{items,replaceRestock?}',
   registerItem: '{name,category:"skin_suit"|"flesh_ring"|"apparel",gender?,abilities?,abilityConditions?,lowerBodyMode?,lowerBodyType?,lowerBodyDescription?,...装备字段}，自制/已获得直接入柜，不上架',
   stockItem: '{name,category:"skin_suit"|"flesh_ring"|"apparel"|"consumable",price:0到999999整数,slot?:服饰槽位,effectKind?:"cognition"|"body"|"physiology",...商品字段}，按用户完整资料直接上架为未购买商品，不经过设计模型；服饰必填slot，道具必填effectKind',
 });

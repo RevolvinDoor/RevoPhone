@@ -1,3 +1,4 @@
+import {openOperationReview} from './operations.js';
 import {visualNovelApp} from './vn.js';
 import {installDiagnostics} from '../core/runtime-diagnostics.js';
 import '../core/compat.js';
@@ -83,6 +84,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
             <nav class="phone-dock" aria-label="常用应用"></nav></div>
           </main>
           <section class="app-frame" hidden><div class="app-window"><header class="app-nav"><button class="nav-button" data-system="back" aria-label="返回">${icon('back')}</button><button class="nav-button" data-system="home" aria-label="返回桌面">${icon('home')}</button></header><div class="app-content"></div></div></section>
+          <button type="button" class="operation-button" data-system="operations" hidden>输出到正文<b hidden></b></button>
           <button class="home-indicator" data-system="home" aria-label="返回桌面"></button>
           <section class="lockscreen" role="dialog" aria-modal="true" aria-label="锁屏" hidden></section>
           <div class="toast" role="status" hidden></div>
@@ -141,7 +143,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   function syncInert() {
     home.inert = !!active || locked || !!sheet;
     frame.inert = !active || locked || !!sheet;
-    for (const s of ['.statusbar', '.pull-tab', '.island', '.home-indicator']) $(s).inert = locked || !!sheet;
+    for (const s of ['.statusbar', '.pull-tab', '.island', '.home-indicator', '.operation-button']) $(s).inert = locked || !!sheet;
     lockscreen.inert = !locked || !!sheet;
   }
 
@@ -791,6 +793,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     run(() => {
       switch (b.dataset.system) {
         case 'close': api.close(); break;
+        case 'operations': openOperationReview({api,dialog,notify,run}); break;
         case 'home': showHome(); break;
         case 'back': back(); break;
         case 'power': locked ? unlock() : lock(); break;
@@ -847,8 +850,19 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   media.addEventListener('change', theme, {signal});
   motion.addEventListener('change', animate, {signal});
 
+  function refreshOperationButton() {
+    if (!api.operationCount) return;
+    const button = $('.operation-button'), badge = button.querySelector('b');
+    const count = api.operationCount();
+    button.hidden = false;
+    badge.hidden = !count;
+    badge.textContent = count>99?'99+':String(count);
+    button.setAttribute('aria-label',count?'输出到正文，待输出 '+count+' 项':'输出到正文');
+  }
+  refreshOperationButton();
   const unsubscribe = api.subscribe(event => {
     if (disposed) return;
+    if (['operations','xeno','space','soul'].includes(event.type)) refreshOperationButton();
     if (event.type === 'playback') {
       // A failed play (试听, a line, a voice message) says why right where the user is, not only on the lock screen.
       if (event.phase === 'error' && lastPhase !== 'error') notify(event.message || '播放失败', {error: true});
@@ -952,7 +966,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   win.stTtsPanelVisibility = (visible, {preserveView = false} = {}) => {
     const reopening = visible && !panelVisible;
     panelVisible = visible;
-    if (visible) { callState(); run(refreshAvatars); floatingBar(); }
+    if (visible) { callState(); run(refreshAvatars); floatingBar(); refreshOperationButton(); }
     if (!visible) { sheet?.close(null); if (active) views.get(active)?.leave?.(); }
     else if (takeDraw()) { /* opened from a chat picture */ }
     else if (takeThread()) { /* opened from a message card */ }

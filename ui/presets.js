@@ -192,7 +192,7 @@ export function presetsApp(ctx) {
     ? (e.id === 'organSyncGuidance' ? '用于正文自动同步与「从剧情同步」的下体外观、当前状态规则。请保留 <xeno_organs> 标签与 lowerBodyAppearance、lowerBodyState 字段。状态为勃起、疲软、缩回（仅扶她）或无（仅女性）；未提及项保留，已锁定项不可修改。正文自动提取同时受异构终端与状态自动同步开关控制。'
       : e.scope === 'mall' ? '商城点击「AI 进货」时使用当前已保存且处于「使用中」的异构预设；保存到其他预设不会切换当前预设。比例尺统一由「商城进货 · 比例尺规范」控制，关闭或清空后不补回默认值；每次只发送选中分类的工作台与一个姿势。商城「查看本次请求」可核对实际内容。请保留所选分类的 XML 输出标签；改乱了可恢复这一条。'
       : e.scope === 'task' ? '点击「洞察推荐」或「从剧情同步」时发送给模型的提取提示词。请保留输出标签（如 <insight> 或 <xeno_sync>）及竖线分隔列顺序，以便自动解析。'
-      : e.id === 'autoSync' ? '附在实时状态栏末尾，指示正文模型在角色新登场、换装或身体变化时输出 <xeno_update> 同步块。'
+      : e.id === 'autoSync' ? '附在实时状态栏末尾，指示正文模型在角色新登场或身体变化时输出 <xeno_update> 同步块。'
       : e.id === 'statusLockGuidance' ? '可编辑的正文描写说明。当前锁定值由「角色状态」勾选开关自动发送；停用或清空这条说明不会解除状态锁，请在角色状态中取消勾选。'
       : '注入正文的异构设定与玩法规则，可自由修改文案、增删细节或改为常驻注入。点击下方「恢复这一条」可随时还原默认内容。')
     : draw ? '可以用 {{出图格式}}、{{出图数量}}、{{角色列表}}。插件会在最后自动加上格式和张数的硬性要求。'
@@ -223,7 +223,7 @@ export function presetsApp(ctx) {
     const used = p.id && p.id === o.active();
     const books = (p.loreSkipBooks || []).length, entries = (p.loreSkipEntries || []).length;
     const basics = chat ? ''
-      : xeno ? field('实时状态栏插入深度', input('statusDepth', p.statusDepth ?? 1, 'number', 'min="0" max="10000" step="1"'), '主角与目标实时状态栏（含本轮强制执行指令与 <xeno_update> 协议）在聊天内的插入深度，默认深度 1。')
+      : xeno ? field('实时状态栏插入深度', input('statusDepth', p.statusDepth ?? 1, 'number', 'min="0" max="10000" step="1"'), '主角与目标实时状态栏（含 <xeno_update> 协议）在聊天内的插入深度，默认深度 1。')
         + field('关键词扫描最近正文条数', input('scanDepth', p.scanDepth ?? 4, 'number', 'min="0" max="20" step="1"'), '默认检查最近 4 条已发送正文和本轮输入，用户与角色消息都算；0 表示只检查本轮输入。隐藏消息不扫描。命中任意关键词即提供对应规则，不额外请求模型，也不会直接发动能力或穿戴。')
       : draw ? field('每条回复出图数量', input('count', p.count ?? 1, 'number', `min="1" max="${api.drawCountMax}" step="1"`), '每条回复固定出这么多张图。规则里写 {{出图数量}} 会换成这个数字；插件还会在规则最后加一段硬性要求，让张数更稳定。张数越多，出图越久。\n\n规则里写 {{出图格式}} 会换成下面这段（回复后单独配图时，还会多一行「位置」）；{{角色列表}} 会换成已登记的角色和他们的固定外貌。别的插件要排除出图内容时，排除标签填 <img></img>。\n\n' + api.picTagFormat)
       : field('正文显示', select('voiceLayout', p.format===FREE_FORMAT?'free':'paired', [['paired','译文与原文配对'],['free','自由正文 · 只渲染 tts 标签']]), '自由正文保留对白的语言和排版，英语、双语括号都可以。标签内仍写角色、情绪、朗读原文。') + field('台词格式', textArea('format', p.format, 'class="code short" rows="3"'), '配对模式：{译文}、{角色}、{情绪}、{文本} 各保留一次。自由正文模式：<tts>{角色}|{情绪}|{文本}</tts>，前面的正文不限制格式。译文供阅读，原语言供语音生成。默认格式是成对的 <tts></tts>，别的插件要排除语音原文时，排除标签填 <tts></tts>。\n\n这里的格式只管正文；手机里的语音消息和电话固定用默认格式，不跟着改。');

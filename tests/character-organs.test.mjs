@@ -109,11 +109,15 @@ test('外观与状态可分别编辑和锁定，剧情增量合并保留未提�
   assert.equal(applyXenoUpdateFromText(old, `<analysis>${tag({lowerBodyState: '缩回'})}</analysis>`), null);
 });
 
-test('同轮换装完成后再校验下体状态，采用新穿戴的有效类型', () => {
+test('忽略旧版自动换装指令，按玩家手动穿戴的实际类型校验状态', () => {
   const b = backendFixture(); b.settings.xeno.protagonist.gender = '男';
   b.settings.xeno.items = [{id: 'skin', name: '女性皮躯', category: 'skin_suit', gender: '女', lowerBodyMode: 'replace', lowerBodyType: 'female', owned: true}];
   const text = '旅人穿上了女性皮躯。<xeno_action>[{"action":"equip","target":"主角","itemId":"skin","evidence":"旅人穿上了女性皮躯。"}]</xeno_action>' + tag({lowerBodyState: '无'});
   b.applyXenoFloorReply(2, 0, text);
+  assert.equal(b.settings.xeno.protagonist.livingMount.layers.length,0);
+  assert.equal(b.settings.xeno.protagonist.lowerBodyRecords['item:skin'],undefined);
+  b.xenoAct('equipItem',{itemId:'skin'});
+  b.applyXenoFloorReply(3,0,text);
   assert.equal(effectiveEntityView(b.settings.xeno, b.settings.xeno.protagonist).lowerBodyGender, '女');
   assert.equal(effectiveEntityView(b.settings.xeno, b.settings.xeno.protagonist).lowerBodyState, '无');
   assert.equal(b.settings.xeno.protagonist.lowerBodyRecords['item:skin'].lowerBodyState, '无');

@@ -3,12 +3,12 @@ import {normalizeVnPortrait} from './vn-portraits.js';
 // three new apps: 1. 异构终端 (xeno), 2. 衣柜 (wardrobe), 3. 购物商城 (mall).
 // Replaces TavernDB with zero-latency local actions, on-demand rule injection, and automatic story state sync.
 
-import {XENO_RULE_TEXTS, INITIAL_MALL_ITEMS, XENO_PROMPT_DEFAULTS, XENO_TRIGGER_KEYWORDS, DEFAULT_XENO_ENTRIES, defaultXenoPreset} from './xeno-catalog.js';
+import {LEGACY_SYNC_PROMPTS, XENO_RULE_TEXTS, INITIAL_MALL_ITEMS, XENO_PROMPT_DEFAULTS, XENO_TRIGGER_KEYWORDS, DEFAULT_XENO_ENTRIES, defaultXenoPreset} from './xeno-catalog.js';
 import {roleTypeOf, isValidRoleName, findRoute} from './routes.js';
 import {encodeBoundVoiceRef, parseBoundVoiceRef} from './xeno-voice.js';
 import {lineEffect} from './voice-fx.js';
 import {normalizeCosplayCharacter, applyLowerBodyDrawState} from './xeno-wear.js';
-import {syncOutfitLabel, STATUS_OUTFIT_FIELDS, enforceStatusLocks, normalizeStatusLocks, statusLockText, normalizeOrgans, organRecordText, applyOrganUpdates, migrateLowerBody, normalizeLowerBodyRecords, effectiveLowerBodyStatus, LEGACY_ORGAN_SYNC_RULE, ORGAN_SYNC_RULE} from './character-status.js';
+import {STATUS_OUTFIT_FIELDS, enforceStatusLocks, normalizeStatusLocks, statusLockText, normalizeOrgans, organRecordText, applyOrganUpdates, migrateLowerBody, normalizeLowerBodyRecords, effectiveLowerBodyStatus, LEGACY_ORGAN_SYNC_RULE, ORGAN_SYNC_RULE} from './character-status.js';
 import {normalizeWearMount, syncWearMount, wearLayers, resolveWear, itemOccupant, wearDrawingTags, wearDrawingAppearance, itemVoiceRef, extensionEnabled, extensionMode, normalizeCharacterDrawPrompt, normalizeOrganDrawPrompt, splitItemDrawPrompts, parseItemTextBlock} from './xeno-wear.js';
 export {wearLayers, resolveWear, itemOccupant, itemVoiceRef, normalizeCharacterDrawPrompt, normalizeOrganDrawPrompt, splitItemDrawPrompts, parseItemTextBlock};
 export {XENO_PROMPT_DEFAULTS, DEFAULT_XENO_ENTRIES, defaultXenoPreset};
@@ -317,10 +317,6 @@ export function defaultXeno() {
     enabled: true,
     autoUpdateTag: true,
     compactContext: false,
-    autoWardrobe: true,
-    wardrobePending: null,
-    wardrobePurchases: [],
-    wardrobeCrafts: [],
     worldCarrier: 'auto',
     freeShop: false,
     activePreset: 'xeno-default',
@@ -362,8 +358,7 @@ export function defaultXeno() {
     },
     items: INITIAL_MALL_ITEMS.map(item => normalizeCatalogItem(structuredClone(item))),
     deletedItemIds: [],
-    itemVoiceBindings: {},
-    pendingActionNote: ''
+    itemVoiceBindings: {}
   };
 }
 
@@ -478,20 +473,6 @@ export function normalizeXeno(raw) {
     enabled: raw.enabled !== false,
     autoUpdateTag: raw.autoUpdateTag !== false,
     compactContext: raw.compactContext === true,
-    autoWardrobe: raw.autoWardrobe !== false,
-    wardrobePending: raw.wardrobePending?.itemId && byId.has(raw.wardrobePending.itemId) ? {
-      itemId: clip(raw.wardrobePending.itemId, 120),
-      targetKey: clip(raw.wardrobePending.targetKey, 120),
-      price: Number.isFinite(Number(raw.wardrobePending.price)) ? Math.max(0, Math.round(Number(raw.wardrobePending.price) * 100) / 100) : 0,
-      mode: clip(raw.wardrobePending.mode, 20),
-      evidence: clip(raw.wardrobePending.evidence, 1000)
-    } : null,
-    wardrobePurchases: Array.isArray(raw.wardrobePurchases) ? [...new Map(raw.wardrobePurchases
-      .filter(entry => entry?.id && entry?.itemId && Number.isFinite(entry.amount) && entry.amount >= 0)
-      .map(entry => [clip(entry.id, 300), {id: clip(entry.id, 300), itemId: clip(entry.itemId, 120), amount: Math.round(entry.amount * 100) / 100}])).values()].slice(-500) : [],
-    wardrobeCrafts: Array.isArray(raw.wardrobeCrafts) ? [...new Map(raw.wardrobeCrafts
-      .filter(entry => entry?.id && entry?.itemId)
-      .map(entry => [clip(entry.id, 300), {id: clip(entry.id, 300), itemId: clip(entry.itemId, 120)}])).values()].slice(-500) : [],
     worldCarrier: WORLD_CARRIERS.some(([k]) => k === raw.worldCarrier) ? raw.worldCarrier : 'auto',
     freeShop: raw.freeShop === true,
     activePreset,
@@ -548,7 +529,6 @@ export function normalizeXeno(raw) {
     items: existingItems.slice(0, 200),
     deletedItemIds,
     itemVoiceBindings,
-    pendingActionNote: clip(raw.pendingActionNote, 1000)
   };
 }
 
@@ -640,6 +620,7 @@ export function normalizeXenoPreset(raw) {
     // A legacy phrase is not proof that the whole entry is an untouched default.
     // Preserve saved sync rules; users can explicitly restore an entry in Presets.
     let entryTitle = clip(e.title, 80) || builtin?.title || '自定义提示词条目';
+    if (Object.hasOwn(LEGACY_SYNC_PROMPTS,id) && entryText === LEGACY_SYNC_PROMPTS[id]) entryText = builtin.text;
     if (id === 'organSyncGuidance' && entryTitle === '角色状态 · 器官逐项同步规则') entryTitle = builtin.title;
     if (id === 'mallPosePrompt' && entryTitle === '商城进货 · 商品生图姿势提示词（T-pose+三视图）' && builtin?.title) {
       entryTitle = builtin.title;
@@ -719,11 +700,7 @@ export function extractXenoSession(xeno) {
     targetPool: (norm.targetPool || []).map(stripEntityImg),
     possession: structuredClone(norm.possession),
     fusion: structuredClone(norm.fusion),
-    parasite: structuredClone(norm.parasite),
-    wardrobePending: structuredClone(norm.wardrobePending),
-    wardrobePurchases: structuredClone(norm.wardrobePurchases),
-    wardrobeCrafts: structuredClone(norm.wardrobeCrafts),
-    pendingActionNote: norm.pendingActionNote
+    parasite: structuredClone(norm.parasite)
   };
 }
 
@@ -774,11 +751,7 @@ export function mergeXenoSession(globalXeno, session = null, cardKey = '') {
     targetPool: [...mergedPoolMap.values()],
     possession: s.possession ?? fresh.possession,
     fusion: s.fusion ?? fresh.fusion,
-    parasite: s.parasite ?? fresh.parasite,
-    wardrobePending: s.wardrobePending ?? null,
-    wardrobePurchases: s.wardrobePurchases ?? [],
-    wardrobeCrafts: s.wardrobeCrafts ?? [],
-    pendingActionNote: s.pendingActionNote ?? ''
+    parasite: s.parasite ?? fresh.parasite
   });
 }
 
@@ -828,7 +801,6 @@ export function syncXenoWithRoutes(xeno, routes = [], cardKey = '') {
     out.possession.organSync = false;
     out.fusion.active = false;
     out.fusion.targetName = '';
-    out.pendingActionNote = '';
   }
   if (cleanCardKey) out.cardKey = cleanCardKey;
 
@@ -1365,7 +1337,6 @@ export function xenoStartPossession(state, {targetName, mode = '浅层共鸣', e
 
   syncPossessionEntities(next, target);
   next.selectedTarget = target.name;
-  next.pendingActionNote = `【本轮异构终端操作：发动附身之术】主角通过「${next.possession.entryWay}」对「${target.name}」发起附身，当前附身状态为「${chosenMode}」${next.possession.organSync ? '，并开启了【器官同步】' : ''}。原始本体自动进入【托管+30%次魂镜像（封锁能力记忆）】状态。`;
   return next;
 }
 
@@ -1404,7 +1375,6 @@ export function xenoSetPossessionMode(state, mode) {
   next.possession.mode = mode;
   const target = ensureTarget(next, next.possession.targetName);
   syncPossessionEntities(next, target);
-  next.pendingActionNote = `【本轮异构终端操作：切换附身状态】主角对「${target.name}」的附身状态切换为「${mode}」。`;
   return next;
 }
 
@@ -1414,9 +1384,6 @@ export function xenoToggleOrganSync(state, force) {
   next.possession.organSync = typeof force === 'boolean' ? force : !next.possession.organSync;
   const target = ensureTarget(next, next.possession.targetName);
   syncPossessionEntities(next, target);
-  next.pendingActionNote = next.possession.organSync
-    ? `【本轮异构终端操作：开启器官同步】在被附身的「${target.name}」身体对应部位生长出与主角原始本体完全一致的生殖器官。`
-    : `【本轮异构终端操作：关闭器官同步】被附身的「${target.name}」身上同步生长的器官消退，身体恢复原状且不留痕迹。`;
   return next;
 }
 
@@ -1450,7 +1417,6 @@ export function xenoReleasePossession(state, fakeMemory = '') {
   next.possession.active = false;
   next.possession.targetName = '';
   next.possession.organSync = false;
-  next.pendingActionNote = `【本轮异构终端操作：脱离附身与认知篡改】主角主意识从「${targetName}」体内抽离并回归原始本体（瞬间融合接收30%次魂在分离期间的全部记忆）；「${targetName}」原本意识苏醒，并被写入虚假记忆：「${memoryText}」。`;
   return next;
 }
 
@@ -1517,7 +1483,6 @@ export function xenoBodySwap(state, swapType = 'both') {
   next.possession.active = false;
   next.possession.targetName = '';
   next.possession.organSync = false;
-  next.pendingActionNote = `【本轮异构终端操作：永久肉体互换】主角与「${target.name}」执行了不可逆的永久肉体互换！「${newProtagonistBody}」现已成为主角新的原始本体；而「${target.name}」的灵魂在主角原本的肉体「${oldProtagonistBody}」中苏醒（${swapType === 'outer' ? '目标自身发觉肉体改变，但外界认知自动合理化' : '认知覆盖使目标自身与外界都坚信这本来就是她原本的身体'}）。`;
   return next;
 }
 
@@ -1553,7 +1518,6 @@ export function xenoStartFusion(state, {targetName, mode = '共存融合', relea
 
   syncFusionEntities(next, target);
   next.selectedTarget = target.name;
-  next.pendingActionNote = `【本轮异构终端操作：发动肉体融合】主角与「${target.name}」发起物理层面的完整肉体融合，融合状态为「${chosenMode}」，融合后性别为「${resultingGender}」，身材曲线在双方基础上进一步丰满优化，当前控制权归属：「${next.fusion.controller}」。`;
   return next;
 }
 
@@ -1589,7 +1553,6 @@ export function xenoSetFusionMode(state, mode) {
   else if (next.fusion.controller === '目标意志主导') next.fusion.controller = '使用者主导';
   const target = ensureTarget(next, next.fusion.targetName);
   syncFusionEntities(next, target);
-  next.pendingActionNote = `【本轮异构终端操作：切换融合状态】主角与「${target.name}」的融合状态切换为「${mode}」。`;
   return next;
 }
 
@@ -1599,7 +1562,6 @@ export function xenoToggleFusionController(state) {
   next.fusion.controller = next.fusion.controller === '使用者主导' ? '暂时授予目标' : '使用者主导';
   const target = ensureTarget(next, next.fusion.targetName);
   syncFusionEntities(next, target);
-  next.pendingActionNote = `【本轮异构终端操作：融合控制权交接】融合躯体的身体控制权已切换为「${next.fusion.controller}」（目标无法抗拒）。`;
   return next;
 }
 
@@ -1651,7 +1613,6 @@ export function xenoReleaseFusion(state, branch = '正常分离') {
     target.currentBody = `已转化为皮躯（${item.name}）`;
     target.changeReason = '融合解除·皮躯化（已存入衣柜）';
     target.hostingState = '意识陷入永久无意识沉睡（再次融合可还原）';
-    next.pendingActionNote = `【本轮异构终端操作：融合解除·皮躯化】主角解除与「${target.name}」的融合，并将「${target.name}」的肉体转化为一件完整的活体【皮躯】存入衣柜，其原本意识陷入永久沉睡。`;
   } else if (chosenBranch === '肉躯化') {
     const ringId = `fusion_ring_${target.id}`;
     const prevRing = next.items.find(i => i.id === ringId);
@@ -1683,12 +1644,10 @@ export function xenoReleaseFusion(state, branch = '正常分离') {
     target.currentBody = `已凝缩为肉躯环（${item.name}）`;
     target.changeReason = '融合解除·肉躯化（已存入衣柜）';
     target.hostingState = '意识陷入永久无意识沉睡（再次融合可还原）';
-    next.pendingActionNote = `【本轮异构终端操作：融合解除·肉躯化】主角解除与「${target.name}」的融合，并将「${target.name}」的肉体凝缩为一枚环状活体道具【肉躯】存入衣柜，其原本意识陷入永久沉睡。`;
   } else {
     target.currentBody = target.originalBody;
     target.changeReason = '正常主导（融合正常分离）';
     target.hostingState = '本人意识主导';
-    next.pendingActionNote = `【本轮异构终端操作：融合解除·正常分离】主角与「${target.name}」解除肉体融合，双方肉体正常分离恢复原状。`;
   }
 
   next.fusion.active = false;
@@ -1713,7 +1672,6 @@ export function xenoRestoreFromLivingItem(state, itemId) {
   target.currentBody = target.originalBody;
   target.changeReason = '已由皮躯/肉躯再次融合还原为原本肉体与意识';
   target.hostingState = '本人意识苏醒恢复';
-  next.pendingActionNote = `【本轮异构终端操作：活体装备还原】主角对「${item.name}」再次发起肉体融合并分离，将其完整还原为「${target.name}」原本的肉体与意识。`;
   return next;
 }
 
@@ -1741,12 +1699,6 @@ export function xenoStartParasite(state, {
     hulkAppearance
   }, actualKind);
 
-  const modeNote = {
-    '潜伏共生': '宿主尚未察觉独立寄生意识，将身体异变合理化为自身奇异反应',
-    '共生同化': '宿主在认知与生理上将寄生体视为天生不可分割的一部分并产生强烈依赖',
-    '合作共生': '宿主清楚知晓主角/子体存在，双方意识互通并在日常、战斗与欢愉中默契配合'
-  }[entry.mode] || '';
-
   if (actualKind === 'body') {
     if (next.possession.active) next.possession.active = false;
     if (next.fusion.active) next.fusion.active = false;
@@ -1762,8 +1714,6 @@ export function xenoStartParasite(state, {
     next.parasite.bodyHost = entry;
     next.parasite.active = true;
     next.selectedTarget = target.name;
-    const sLabel = parasiteSiteLabel(entry.site);
-    next.pendingActionNote = `【本轮异构终端操作：发动本体化形寄生】主角将自身原始本体浓缩化形，直接融入「${target.name}」的【${sLabel}】，当前形态为「${entry.form}」，共生状态为「${entry.mode}」（${modeNote}）。主角作为该共生部位保有100%自主活动能力并与宿主全感官共享。`;
     return next;
   }
 
@@ -1774,16 +1724,6 @@ export function xenoStartParasite(state, {
   ];
   next.parasite.active = true;
   next.selectedTarget = target.name;
-  const sLabel = parasiteSiteLabel(entry.site);
-  if (entry.site === 'back_hulk') {
-    const isActivated = entry.form.startsWith('激活态');
-    const hulkLook = entry.hulkAppearance || `衍生自${target.name}自身特征的无头肉体躯干`;
-    next.pendingActionNote = isActivated
-      ? `【本轮异构终端操作：分体子体寄生 · 背面无头巨躯展开】寄生在「${target.name}」屁穴内的分体子体细胞从后庭疯狂分裂涌出，在她身后急速膨胀生长为一具庞大的【无头活体巨躯】（外观：${hulkLook}；扶她肉棒设置：${entry.hulkFutaMode}；共生状态：${entry.mode}），将「${target.name}」从背后正面镶嵌于巨躯胸腹正中央（四肢向后没入巨躯肉腔无缝相连，头部、双乳、腰腹与下体正面完全裸露）。相连后「${target.name}」控制活体巨躯就像控制自己原本身体一样自然流畅，但主角拥有高于她的最高控制权，可随时凭意念压制或接管！`
-      : `【本轮异构终端操作：分体子体寄生 · 植入屁穴潜伏子体细胞】主角在「${target.name}」的屁穴（后庭直肠）深处植入了【背面巨躯分体子体细胞】（当前为潜伏态，共生状态：${entry.mode}），在直肠内壁保持温热脉动与神经直连，随时可响应召唤从屁穴分裂膨胀为背面无头巨躯。`;
-  } else {
-    next.pendingActionNote = `【本轮异构终端操作：发动分体子体寄生】主角本体保持在外界自由活动，同时将分裂出的【寄生子体】植入「${target.name}」的【${sLabel}】，当前形态为「${entry.form}」，共生状态为「${entry.mode}」（${modeNote}）。主角可在外界与她互动的同时远程操控体内子体。`;
-  }
   return next;
 }
 
@@ -1795,7 +1735,6 @@ export function xenoUpdateParasite(state, {kind = 'scion', targetName = '', patc
     : (next.parasite.scions || []).find(s => s.targetName === (targetName || next.selectedTarget));
   if (!entry) return next;
 
-  const prevForm = entry.form;
   const merged = normalizeParasiteEntry({
     ...entry,
     ...patch,
@@ -1808,19 +1747,6 @@ export function xenoUpdateParasite(state, {kind = 'scion', targetName = '', patc
     next.parasite.bodyHost = merged;
   } else {
     next.parasite.scions = next.parasite.scions.map(s => s.targetName === merged.targetName ? merged : s);
-  }
-  const sLabel = parasiteSiteLabel(merged.site);
-  if (!isBody && merged.site === 'back_hulk') {
-    const hulkLook = merged.hulkAppearance || `衍生自${merged.targetName}自身特征的无头肉体躯干`;
-    if (prevForm !== merged.form) {
-      next.pendingActionNote = merged.form.startsWith('激活态')
-        ? `【本轮异构终端操作：激活背面无头巨躯】潜伏在「${merged.targetName}」屁穴深处的子体细胞瞬间苏醒，从后庭疯狂分裂涌出并在她身后急速生长为庞大的【无头活体巨躯】（外观：${hulkLook}；扶她肉棒：${merged.hulkFutaMode}；共生状态：${merged.mode}），将她四肢向后没入镶嵌在巨躯胸腹正前方！她控制巨躯如同控制自己身体般自然，而主角握有随时覆盖的最高控制权。`
-        : `【本轮异构终端操作：关闭并收回背面巨躯】「${merged.targetName}」身后的庞大无头巨躯迅速解构缩小，顺着她的屁穴重新钻回后庭直肠深处，还原为潜伏态的子体细胞（共生状态：${merged.mode}）。`;
-    } else {
-      next.pendingActionNote = `【本轮异构终端操作：调整背面巨躯寄生状态】已更新「${merged.targetName}」的背面巨躯寄生设定（当前形态：${merged.form}；扶她肉棒位置：${merged.hulkFutaMode}；巨躯外观：${hulkLook}；共生状态：${merged.mode}）。`;
-    }
-  } else {
-    next.pendingActionNote = `【本轮异构终端操作：切换寄生状态】「${merged.targetName}」的${isBody ? '本体化形寄生' : '分体子体寄生'}已更新为：部位【${sLabel}】、形态【${merged.form}】、共生状态【${merged.mode}】。`;
   }
   return next;
 }
@@ -1873,7 +1799,6 @@ export function xenoReleaseParasite(state, {kind = 'scion', targetName = '', bra
     target.currentBody = target.originalBody;
     target.changeReason = `寄生解除·永久器官固化（${solidDesc}）`;
     target.hostingState = '本人意识主导（已将共生器官视为天生身体）';
-    next.pendingActionNote = `【本轮异构终端操作：解除寄生 · 永久器官固化】已解除对「${target.name}」的寄生，但共生期间的特征（${solidDesc}）已永久固化为「${target.name}」自己的天生肉体特征！`;
   } else if (chosenBranch === '转化为皮躯存入衣柜') {
     const suitId = `parasite_skin_${target.id}`;
     const prevSkin = next.items.find(i => i.id === suitId);
@@ -1902,7 +1827,6 @@ export function xenoReleaseParasite(state, {kind = 'scion', targetName = '', bra
     target.currentBody = `已转化为皮躯（${item.name}）`;
     target.changeReason = '寄生同化·转化为皮躯（已存入衣柜）';
     target.hostingState = '意识陷入永久无意识沉睡';
-    next.pendingActionNote = `【本轮异构终端操作：寄生躯壳转化 · 皮躯化】由内彻底同化「${target.name}」的躯体，将其转化为一件完整的活体【皮躯】存入衣柜。`;
   } else if (chosenBranch === '凝缩为肉躯存入衣柜') {
     const ringId = `parasite_ring_${target.id}`;
     const prevRing = next.items.find(i => i.id === ringId);
@@ -1934,7 +1858,6 @@ export function xenoReleaseParasite(state, {kind = 'scion', targetName = '', bra
     target.currentBody = `已凝缩为肉躯环（${item.name}）`;
     target.changeReason = '寄生同化·凝缩为肉躯（已存入衣柜）';
     target.hostingState = '意识陷入永久无意识沉睡';
-    next.pendingActionNote = `【本轮异构终端操作：寄生躯壳转化 · 肉躯化】将「${target.name}」的躯体凝缩为一枚环状活体道具【肉躯】存入衣柜。`;
   } else {
     const keepMem = chosenBranch.includes('保留');
     target.currentBody = target.originalBody;
@@ -1944,7 +1867,6 @@ export function xenoReleaseParasite(state, {kind = 'scion', targetName = '', bra
       target.cognitionState.fakeMemory = '只觉得刚才身体一阵奇异的温热酥麻，仿佛做了一场逼真的春梦，一切已恢复正常';
       rebuildCognitionSummary(target.cognitionState);
     }
-    next.pendingActionNote = `【本轮异构终端操作：解除寄生 · ${chosenBranch}】已从「${target.name}」身上剥离${isBody ? '本体化形寄生（主角在外界重新凝聚恢复人形原始本体）' : '分体寄生子体'}，「${target.name}」身体恢复原状（${keepMem ? '保留完整共生期间的记忆与余韵' : '自动触发认知合理化，将刚才的异样视为自然错觉'}）。`;
   }
   return next;
 }
@@ -1972,7 +1894,6 @@ export function xenoStartVore(state, {predatorKey = '__protagonist__', preyName,
   prey.hostingState = `${entry.status} · ${entry.digestion}`;
 
   next.selectedTarget = prey.name;
-  next.pendingActionNote = `【本轮异构终端操作：发动丸吞之术】「${predator.name}」通过【${entry.channel}】发动超维度吞噬，将「${prey.name}」强行吞入【${entry.location}】内收纳！腔道分泌浓稠粘液溶解其衣物保留滑腻肌肤，「${predator.name}」腹部被极度撑开并清晰浮现出「${prey.name}」在皮下挣扎的身体与拳脚印记。`;
   return next;
 }
 
@@ -1989,7 +1910,6 @@ export function xenoUpdateVore(state, {predatorKey = '__protagonist__', entryId,
     prey.currentBody = `${prey.originalBody}（位于${predator.name}的${item.location}内）`;
     prey.hostingState = `${item.status} · ${item.digestion}`;
   }
-  next.pendingActionNote = `【本轮异构终端操作：更新体内收纳状态】位于「${predator.name}」【${item.location}】内的「${item.preyName}」当前状态变为：「${item.status}」，消化进度：「${item.digestion}」。`;
   return next;
 }
 
@@ -2011,9 +1931,6 @@ export function xenoRemoveVore(state, {predatorKey = '__protagonist__', entryId,
       prey.hostingState = '全身湿滑粘液，意识清醒';
     }
   }
-  next.pendingActionNote = mode === 'digest'
-    ? `【本轮异构终端操作：丸吞彻底消化】「${predator.name}」的【${item.location}】分泌消化液将「${item.preyName}」彻底分解吸收转化为自身养分。`
-    : `【本轮异构终端操作：解除丸吞排出】「${predator.name}」将体内【${item.location}】收纳的「${item.preyName}」经由原通道排出体外。`;
   return next;
 }
 
@@ -2034,7 +1951,6 @@ export function xenoResetProtagonist(state, {resetTargets = false} = {}) {
   next.fusion.active = false;
   next.fusion.targetName = '';
   next.parasite = {active: false, bodyHost: null, scions: []};
-  next.pendingActionNote = '';
   if (resetTargets) {
     next.targets = next.targets.map(t => normalizeEntity({id: t.id, name: t.name}, false));
     next.targetPool = [];
@@ -2082,8 +1998,6 @@ export function xenoApplyBodyMod(state, {targetKey = '__protagonist__', patch = 
       if (patch.orificeMods) possTarget.orificeMods = normalizeOrificeMods(entity.orificeMods);
     }
   }
-  const bodyLabel = entity.currentBody || entity.originalBody || `${entity.name || '主角'}的肉体`;
-  next.pendingActionNote = `【本轮异构终端操作：肉体改造】已对「${bodyLabel}」执行物理肉体改造（性别：${entity.gender || '未定'}；体型：${entity.bodyBuild || '默认'}；生理：${entity.physiology || '默认'}${entity.predatorTail !== 'none' ? `；丸吞尾：${entity.predatorTail === 'deployed' ? '展开态' : '隐蔽态'}` : ''}）。`;
   return next;
 }
 
@@ -2104,7 +2018,6 @@ export function xenoApplyCognitionMod(state, {targetKey, relationOverride, fakeM
     cog.rules = cog.rules.filter(x => x.id !== removeRuleId);
   }
   rebuildCognitionSummary(cog);
-  next.pendingActionNote = `【本轮异构终端操作：认知修改】已直接修改角色「${entity.name || '目标'}」本身的灵魂潜意识与认知状态（${cog.summary}）。`;
   return next;
 }
 
@@ -2131,7 +2044,6 @@ export function xenoStockItem(state, raw = {}) {
     slot: input.category === 'apparel' ? input.slot : input.category,
     gender: GENDERS.includes(input.gender) ? input.gender : '', lowerBodyMode: input.lowerBodyMode === 'preserve' ? 'preserve' : 'replace'});
   next.items.unshift(item);
-  next.pendingActionNote = `【商城手动上架】已将「${item.name}」按售价 ¥${item.price} 上架，尚未购买或穿戴。`;
   return next;
 }
 
@@ -2150,7 +2062,6 @@ export function xenoRegisterItem(state, raw = {}) {
   const item = normalizeCatalogItem({...input, id, source: 'crafted', owned: true, listed: false, price: 0,
     gender: GENDERS.includes(input.gender) ? input.gender : '', lowerBodyMode: input.lowerBodyMode === 'preserve' ? 'preserve' : 'replace'});
   next.items.unshift(item);
-  next.pendingActionNote = `【衣柜登记】已将自制装备「${item.name}」收入衣柜，尚未穿戴。`;
   return next;
 }
 
@@ -2172,7 +2083,6 @@ export function xenoEquipItem(state, {targetKey = '__protagonist__', itemId, mod
       organOut: true, voiceRole: clip(itemVoiceRef(next, item), 4000)
     });
     syncWearMount(entity.livingMount);
-    next.pendingActionNote = `【本轮衣柜操作：${replace ? '更换最外层' : '叠加穿戴'}】「${entity.name || '主角'}」穿上【${item.name}】，位于第 ${entity.livingMount.layers.length} 层。当前穿戴：${resolveWear(next, entity).layerText}。请依照实际层次更新最终外观、头部与音色。`;
   } else if (item.category === 'apparel') {
     const slot = ['outerwear', 'underwear', 'privacyCover', 'accessories'].includes(item.slot) ? item.slot : 'outerwear';
     if (entity.statusLocks?.[slot]) throw Error('该衣物栏已锁定，请先到角色状态解锁');
@@ -2182,7 +2092,6 @@ export function xenoEquipItem(state, {targetKey = '__protagonist__', itemId, mod
     if (/风衣/.test(item.name) && (mode === 'open' || mode === 'cover')) {
       entity.outfit.coatPose = mode;
     }
-    next.pendingActionNote = `【本轮衣柜操作：更换着装】「${entity.name || '主角'}」穿戴了【${item.name}】。`;
   }
   return next;
 }
@@ -2222,7 +2131,6 @@ export function xenoUpdateMountOption(state, {targetKey = '__protagonist__', ite
   if (patch.privacyCover !== undefined) { entity.outfit.privacyCover = clip(patch.privacyCover, 500) || '无'; entity.outfit.privacyCoverItemId = ''; }
   if (patch.accessories !== undefined) { entity.outfit.accessories = clip(patch.accessories, 500) || '无'; entity.outfit.accessoriesItemId = ''; }
   syncWearMount(entity.livingMount);
-  if (skin || ring) next.pendingActionNote = `【本轮衣柜操作：调整穿戴设置】当前层次：${resolveWear(next, entity).layerText}。头部来源：${resolveWear(next, entity).headSource}。`;
   return next;
 }
 
@@ -2236,14 +2144,12 @@ export function xenoUnequipSlot(state, {targetKey = '__protagonist__', slot, ite
     const index = slot === 'all' ? 0 : itemId ? layers.findIndex(layer => layer.itemId === itemId)
       : slot === 'outermost' ? layers.length - 1 : layers.map(layer => layer.kind).lastIndexOf(slot);
     if (index < 0 || index >= layers.length) throw Error('没有找到要脱下的穿戴层');
-    const removed = layers.splice(index);
+    layers.splice(index);
     syncWearMount(entity.livingMount);
-    next.pendingActionNote = `【本轮衣柜操作：从外向内脱卸】「${entity.name || '主角'}」依次脱下【${removed.slice().reverse().map(layer => next.items.find(item => item.id === layer.itemId)?.name || layer.itemId).join('、')}】，物品回到衣柜。剩余穿戴：${resolveWear(next, entity).layerText}。`;
   } else if (['outerwear', 'underwear', 'privacyCover', 'accessories'].includes(slot)) {
     entity.outfit[slot] = slot === 'underwear' ? '真空（未穿内衣裤）' : '无';
     entity.outfit[slot + 'ItemId'] = '';
     if (slot === 'outerwear') entity.outfit.coatPose = 'cover';
-    next.pendingActionNote = `【本轮衣柜操作：脱下衣物】「${entity.name}」脱下了${{outerwear: '外搭衣物', underwear: '内衣裤装', privacyCover: '隐私遮挡', accessories: '附加饰品'}[slot]}。`;
   }
   return next;
 }
@@ -2265,7 +2171,6 @@ export function xenoUseConsumable(state, {targetKey = '__protagonist__', itemId}
   } else {
     entity.physiology = `${entity.physiology}；【${item.shortName}生效：全身潮红敏感度暴增十倍，持续失禁泌蜜】`;
   }
-  next.pendingActionNote = `【本轮异构道具使用】对「${entity.name}」使用了【${item.name}】：${item.summary}。`;
   return next;
 }
 
@@ -2377,7 +2282,7 @@ export function xenoPromptPlan(xeno, presetOverride = null, {chat = [], input = 
     `- 体型身材：${pView.bodyBuild || '（待同步：请严格跟随当前角色卡与人设中的主角身高/体型/身材设定）'}`,
     `- 生理特征：${pView.physiology || '（待同步：请严格跟随当前角色卡与人设中的主角生理特征设定）'}`,
     `- 下体记录（JSON数据）：${organRecordText(state.protagonist, pView)}`,
-    ...(protNeedSync ? ['- [主角外观同步指令] 当前主角外观尚未写入终端，请务必遵循当前角色卡与世界书对主角（{{user}}）的外观/身份/身材设定，并在本轮正文末尾 <xeno_update> 中第一行输出主角完整8项数据！'] : []),
+    ...(protNeedSync ? ['- [主角外观同步指令] 当前主角外观尚未写入终端，请务必遵循当前角色卡与世界书对主角（{{user}}）的外观/身份/身材设定，并在本轮正文末尾 <xeno_update> 中第一行输出主角六项基础资料，省略衣着。'] : []),
     `- 头部：${pView.headSource} ｜ 外观：${pView.headAppearance} ｜ 音色：${pView.voiceStateText}`,
     `- 下体外观：${pView.organAppearance || '本体未记录'} ｜ 来源：${pView.organSource}`,
     ...(pView.equipmentAbilities ? [`- 装备能力及条件：${pView.equipmentAbilities}`] : []),
@@ -2430,7 +2335,6 @@ export function xenoPromptPlan(xeno, presetOverride = null, {chat = [], input = 
     if (id === 'parasite') return Boolean(state.parasite?.active || state.parasite?.bodyHost || state.parasite?.scions?.length);
     if (id === 'skinSuit') return wornSkinIds.size > 0;
     if (id === 'fleshRing') return wornRingIds.size > 0;
-    if (id === 'mallShop') return Boolean(state.wardrobePending?.itemId || /商城|商店|购买|买下|选购/.test(state.pendingActionNote || ''));
     if (id === 'vore') return allEntities.some(e => e.voreStorage.length > 0);
     if (id === 'alienation') return allEntities.some(e => e.predatorTail !== 'none' || ORIFICE_SLOTS.some(([k]) => e.orificeMods[k] !== '常态'));
     return false;
@@ -2455,10 +2359,6 @@ export function xenoPromptPlan(xeno, presetOverride = null, {chat = [], input = 
   if (wornSkinIds.size || wornRingIds.size || wornApparelIds.size) activeRuleBlocks.push('【装备能力】状态栏中列出的装备能力仅由实际穿戴装备提供，按各自生效条件使用，不永久写入角色本体。多层装备可各自提供能力，脱下或回退穿戴即停止提供该件能力；未满足条件不宣称生效，未登记的能力不凭空追加。女性装备的下体可覆盖为女性结构，不因穿戴者原本身体类型而自动追加男性部位；保留内层模式及旧版兼容模式按有效来源判定。肉躯前方延展按该件的下体类型重构，不固定为男性结构。');
   if (wornSkinIds.size || wornRingIds.size) activeRuleBlocks.push('【叠层外观判定】穿戴顺序由内到外。外层身体形态独立，不叠加内层体型；头部从外往内取仍覆面的有效层，音色跟随该头部。收起头部只露出下一层头部。独立部位外观按状态栏单独字段。下方完整设计用于记录各层来源，已被覆盖的内层外观不得混入最终形态或绘图。');
   if (wornRingIds.size) activeRuleBlocks.push('【肉躯开关与实际外观】前后延展独立且可同时开启。仅前方开启时提供独立部位外观，仅后方开启时提供身体覆盖；头部需后方开启且本层覆面，独立部位需前方开启且本层部位启用。关闭方向保留覆盖开关设置，但该方向的外观即时失效，改取内层或本体。正文与绘图以状态栏的有效来源为准。');
-
-  if (state.pendingActionNote) {
-    statusLines.push('', `⚡【本轮强制执行指令】\n${state.pendingActionNote}\n请在本次正文回复中直接体现上述状态变化与身体/意识反应！`);
-  }
 
   if (state.autoUpdateTag) {
     const autoSyncEntry = entryMap.get('autoSync');
@@ -2543,7 +2443,7 @@ export function applyXenoUpdateFromText(state, text, options = {}) {
   const source = String(text ?? '')
     .replace(THINK_BLOCK_RE, '')
     .replace(/<tts\b[^>]*>[\s\S]*?<\/tts\s*>/gi, '');
-  const matches = options.lowerBodyOnly ? [] : [...source.matchAll(XENO_UPDATE_RE)];
+  const matches = [...source.matchAll(XENO_UPDATE_RE)];
   if (!matches.length && !/<xeno_organs\b/i.test(source)) return null;
   const next = normalizeXeno(state);
   const routes = Array.isArray(options?.routes) ? options.routes : [];
@@ -2556,12 +2456,12 @@ export function applyXenoUpdateFromText(state, text, options = {}) {
       if (/<\/?tts\b|<\/?xeno_update\b|[<>“”"]/i.test(line)) continue;
       const parts = line.split(/[|｜]/).map(s => s.trim());
       if (parts.length < 6) continue;
-      // Support both 8-column (姓名|身份|性别|...) and 9-column (角色类别(主角/目标)|姓名|身份|性别|...) formats
-      let roleHint = '', rawName = '', identity = '', gender = '', appearance = '', bodyBuild = '', physiology = '', outerwear = '', underwear = '';
+      // Accept optional role prefix and ignore legacy outfit columns. Only the player changes gear.
+      let roleHint = '', rawName = '', identity = '', gender = '', appearance = '', bodyBuild = '', physiology = '';
       if (parts.length >= 7 && !GENDERS.includes(parts[2]) && GENDERS.includes(parts[3])) {
-        [roleHint, rawName, identity, gender, appearance, bodyBuild, physiology, outerwear = '', underwear = ''] = parts;
+        [roleHint, rawName, identity, gender, appearance, bodyBuild, physiology] = parts;
       } else {
-        [rawName, identity, gender, appearance, bodyBuild, physiology, outerwear = '', underwear = ''] = parts;
+        [rawName, identity, gender, appearance, bodyBuild, physiology] = parts;
       }
       let name = String(rawName || '').trim();
       let nameMarkedProt = false;
@@ -2599,21 +2499,22 @@ export function applyXenoUpdateFromText(state, text, options = {}) {
       }
       if (!ent) continue;
       if (identity) ent.identity = clip(identity, 300);
-      if (GENDERS.includes(gender)) ent.gender = gender;
-      if (appearance) ent.appearance = clip(appearance, 1000);
-      if (bodyBuild) ent.bodyBuild = clip(bodyBuild, 1000);
-      if (physiology) ent.physiology = clip(physiology, 1000);
-      syncOutfitLabel(next,ent,'outerwear',outerwear);
-      syncOutfitLabel(next,ent,'underwear',underwear);
+      // A worn layer describes the visible body, not a change to the wearer's base profile.
+      if (!ent.livingMount.layers.length) {
+        if (GENDERS.includes(gender)) ent.gender = gender;
+        if (appearance) ent.appearance = clip(appearance, 1000);
+        if (bodyBuild) ent.bodyBuild = clip(bodyBuild, 1000);
+        if (physiology) ent.physiology = clip(physiology, 1000);
+      }
       changed = true;
     }
   }
-  changed = (!options.skipLowerBody && applyOrganUpdates(source, target => {
+  changed = applyOrganUpdates(source, target => {
     const route = findRoute(routes, target);
     if (route && roleTypeOf(route) === 'narrator') return null;
     if (['主角', '__protagonist__', next.protagonist.name, protNameHint].filter(Boolean).includes(target)) return next.protagonist;
     return next.targets.find(entity => entity.id === target || entity.name === target);
-  }, entity => effectiveEntityView(next, entity))) || changed;
+  }, entity => effectiveEntityView(next, entity)) || changed;
   if (changed && next.cardKey && !next.protagonistCleared && (next.protagonist.name || next.protagonist.appearance || next.protagonist.bodyBuild || next.protagonist.physiology || next.protagonist.identity)) {
     next.cardProtagonists[next.cardKey] = cleanBaselineProtagonist(next.protagonist, next);
   }
@@ -2727,15 +2628,6 @@ export function extractCardProtagonistProfile(ctx, routes = [], cardKey = '') {
     1000
   );
 
-  const outerwear = clip(
-    pickField(/(?:^|\n)\s*[-*•]?\s*(?:外搭衣物|外搭|日常着装|服装|衣着|穿搭|穿着)\s*[:：]\s*([^\n｜|]{1,200})/i),
-    500
-  );
-  const underwear = clip(
-    pickField(/(?:^|\n)\s*[-*•]?\s*(?:内衣裤装|内衣|贴身衣物)\s*[:：]\s*([^\n｜|]{1,200})/i),
-    500
-  );
-
   return {
     cardKey: clip(cardKey, 300),
     name: finalName,
@@ -2743,8 +2635,6 @@ export function extractCardProtagonistProfile(ctx, routes = [], cardKey = '') {
     gender,
     appearance,
     bodyBuild,
-    physiology,
-    outerwear,
-    underwear
+    physiology
   };
 }

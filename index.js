@@ -36,7 +36,7 @@ import { stripXenoUpdate, applyXenoUpdateFromText, resolveLineRoute } from './co
 import {storyBlocks} from './core/story-context.js';
 import { createXenoHost } from './host-xeno.js';
 import {createSoulHost} from './host-soul.js';
-import { getActiveChatKey, findLastChatMessage, captureXenoChatStorage } from './host-tt.js';
+import { appendOperationText, getActiveChatKey, findLastChatMessage, captureXenoChatStorage } from './host-tt.js';
 import {prependStoryXiaoci} from './core/prompt-rules.js';
 import {createRenderQueue,runRenderJobs} from './core/render-queue.js';
 import {createRewriteGate,createStoryRewriteControl,hasRewriteVersions} from './host-rewrite.js';
@@ -194,7 +194,7 @@ function inject(type,options,dryRun){
  const input=options&&!options.automatic_trigger&&dryRun!==true&&!['regenerate','swipe','quiet','impersonate','continue'].includes(type)?document.querySelector('#send_textarea')?.value||'':'';
  const entries=[
   ...backend.characterStoryEntries(story.xeno),
-  ...storyBlocks(story.xeno,null,{chat,input,generationType:type,balance:story.balance,local:!databaseOn(backend),routes:s.routes}),
+  ...storyBlocks(story.xeno,null,{chat,input,generationType:type,local:!databaseOn(backend),routes:s.routes}),
   ...(voiceOn()&&s.general.voiceMode!=='separate'?promptPlan(s,modelRules(s,only),only):[]),
   ...drawPromptPlan(s,undefined,backend.drawCast(only)),
   ...(chats?.bringPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(chats?.storyPlan()||[]),
@@ -589,6 +589,13 @@ function connect(source){
   xenoSyncStory:()=>{check();return xenoHost.syncFromStory();},
   mallRestock:options=>{check();return xenoHost.mallRestock(options||{});},
   statusHistory:id=>{check();return owner.statusHistory(id,visibleFloorText,context()?.chat);},
+  appendOperations:(review,text)=>{
+   check();
+   if(!panel?.open)throw Error('请重新打开手机预览');
+   const box=appendOperationText(owner,review,text,{doc:document,chatKey:getActiveChatKey(context,openSpace().key)});
+   panel.close();
+   box.focus({preventScroll:true});
+  },
   readWornClothes:(id,options)=>{check();return xenoHost.readWornClothes(id,{review:options?.review===true,visible:visibleFloorText});},
   xenoBusy:kind=>{check();return xenoHost.busy(kind);},
   soulDiscover:options=>{check();return soulHost.discover(options||{});},
@@ -647,7 +654,7 @@ function characterStoryEvent(apply) {
 }
 async function storyReceived(id,{count=true}={}){
  const floorId=id??(context()?.chat||[]).length-1,msg=context()?.chat?.[floorId];
- try{if(msg&&!msg.is_user&&!msg.is_system)await characterStoryEvent(()=>backend.applyXenoFloorReply(floorId,msg.swipe_id??0,msg.mes||'',{protagonistName:context()?.name1||'',...backend.xenoStoryContext(context()?.chat||[],floorId)}));}catch(error){notice(error.message);}
+ try{if(msg&&!msg.is_user&&!msg.is_system)await characterStoryEvent(()=>backend.applyXenoFloorReply(floorId,msg.swipe_id??0,msg.mes||'',{protagonistName:context()?.name1||''}));}catch(error){notice(error.message);}
  (count?chats?.storyReplied(floorId):chats?.deliver(floorId))?.catch(()=>{});
  soundHost?.received(floorId);tagSpeakers((context()?.chat||[]).slice(-1));prepareReply(floorId,voiceAhead((context()?.chat||[]).slice(-1)));
  if(count){momentsHost?.storyReplied();callHost?.storyReplied();}
@@ -685,7 +692,7 @@ if(!ctx?.setExtensionPrompt||!ctx.generateRaw||!(ctx.messageFormatter?.addHook||
  });
  // Only an explicitly announced rewrite defers delivery; ordinary replies retain their existing timing.
  rewriteGate=createRewriteGate({context,notice});
- subscribe(ctx.eventTypes.MESSAGE_RECEIVED,(id,type)=>{const fid=id??(context()?.chat||[]).length-1;if(!rewriteGate.defer(fid,'received',storyReceived,type))storyReceived(fid);});subscribe(ctx.eventTypes.CHAT_CHANGED,spaceChanged);spaceChanged();subscribe(ctx.eventTypes.CHAT_CHANGED,()=>soundHost?.chatChanged());soundHost.chatChanged();subscribe(ctx.eventTypes.MESSAGE_SWIPED,async id=>{const fid=id??(context()?.chat||[]).length-1,m=context()?.chat?.[fid],chat=context()?.chat||[];if(hasRewriteVersions(m)&&m?.swipes?.[m.swipe_id]===m.mes&&!rewriteGate.held(fid))chats?.deliver(fid,{restore:true}).catch(()=>{});try{if(m&&!m.is_user&&!m.is_system)await characterStoryEvent(()=>backend.rollbackXenoOnSwipe(fid,m.swipe_id??0,m.mes||'',{protagonistName:context()?.name1||'',chat,...backend.xenoStoryContext(chat,fid)}));if(Number(fid)===0)await xenoHost?.syncCardProtagonist?.(context(),{forceOpening:true});}catch(error){notice(error.message);}});subscribe(ctx.eventTypes.MESSAGE_EDITED,async id=>{const fid=id??(context()?.chat||[]).length-1,m=context()?.chat?.[fid],chat=context()?.chat||[];try{if(m&&!m.is_user&&!m.is_system)await characterStoryEvent(()=>backend.rollbackXenoOnEdit(fid,m.swipe_id??0,m.mes||'',{protagonistName:context()?.name1||'',chat,...backend.xenoStoryContext(chat,fid)}));}catch(error){notice(error.message);}});subscribe(ctx.eventTypes.MESSAGE_DELETED,async ()=>{try{await characterStoryEvent(()=>backend.rollbackXenoOnDelete((context()?.chat||[]).length));}catch(error){notice(error.message);}});for(const event of ['MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],id=>soundHost?.messageChanged(event==='MESSAGE_DELETED'?undefined:id));
+ subscribe(ctx.eventTypes.MESSAGE_RECEIVED,(id,type)=>{const fid=id??(context()?.chat||[]).length-1;if(!rewriteGate.defer(fid,'received',storyReceived,type))storyReceived(fid);});subscribe(ctx.eventTypes.CHAT_CHANGED,spaceChanged);spaceChanged();subscribe(ctx.eventTypes.CHAT_CHANGED,()=>soundHost?.chatChanged());soundHost.chatChanged();subscribe(ctx.eventTypes.MESSAGE_SWIPED,async id=>{const fid=id??(context()?.chat||[]).length-1,m=context()?.chat?.[fid],chat=context()?.chat||[];if(hasRewriteVersions(m)&&m?.swipes?.[m.swipe_id]===m.mes&&!rewriteGate.held(fid))chats?.deliver(fid,{restore:true}).catch(()=>{});try{if(m&&!m.is_user&&!m.is_system)await characterStoryEvent(()=>backend.rollbackXenoOnSwipe(fid,m.swipe_id??0,m.mes||'',{protagonistName:context()?.name1||'',chat}));if(Number(fid)===0)await xenoHost?.syncCardProtagonist?.(context(),{forceOpening:true});}catch(error){notice(error.message);}});subscribe(ctx.eventTypes.MESSAGE_EDITED,async id=>{const fid=id??(context()?.chat||[]).length-1,m=context()?.chat?.[fid],chat=context()?.chat||[];try{if(m&&!m.is_user&&!m.is_system)await characterStoryEvent(()=>backend.rollbackXenoOnEdit(fid,m.swipe_id??0,m.mes||'',{protagonistName:context()?.name1||'',chat}));}catch(error){notice(error.message);}});subscribe(ctx.eventTypes.MESSAGE_DELETED,async ()=>{try{await characterStoryEvent(()=>backend.rollbackXenoOnDelete((context()?.chat||[]).length));}catch(error){notice(error.message);}});for(const event of ['MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],id=>soundHost?.messageChanged(event==='MESSAGE_DELETED'?undefined:id));
  for(const [event,group] of [['CHAT_DELETED',false],['GROUP_CHAT_DELETED',true]])if(ctx.eventTypes[event])subscribe(ctx.eventTypes[event],fileName=>xenoChatDeleted(fileName,group));
  for(const event of ['CHAT_CHANGED','MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],()=>{visualNovel?.close();storyTools?.close();player.stop('消息已变化');preparing?.abort();scheduleRender();});for(const event of ['CHARACTER_MESSAGE_RENDERED','MESSAGE_RECEIVED'])subscribe(ctx.eventTypes[event],scheduleRender);subscribe(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED,(id,type)=>{if(!rewriteGate.defer(id,'rendered',storyRendered,type))storyRendered(id);});
  visualNovel=createVisualNovel({context,backend,messageLines,onVoiceStart:()=>{playbackMessage=null;},marker,notice});

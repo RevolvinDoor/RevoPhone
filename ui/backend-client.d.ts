@@ -554,6 +554,10 @@ export interface BackendFacade {
     characterStorage(): {database: boolean; error: string};
     switchCharacterStorage(enabled: boolean): Promise<void>;
     statusChatKey(): string;
+    operationCount(): number;
+    reviewOperations(): {visit: string; revision: number; rows: {key: string; title: string; brief: string; detail: string}[]};
+    discardOperations(review: {visit: string; revision: number}, key?: string): number;
+    appendOperations(review: {visit: string; revision: number}, text: string): void;
     statusHistory(id: string): Array<{id: string; floor: number; swipe: string; field: string; label: string; old: string; value: string; evidence: string; undo: boolean; visit: string}>;
     storyReport(): {chat: string; at: number; total: number; mode: string; parts: Array<{name: string; chars: number; text: string}>} | null;
     vnCardKey(): string;
