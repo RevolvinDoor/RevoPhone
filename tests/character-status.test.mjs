@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {editCharacterStatus, normalizeStatusLocks, statusLockText} from '../core/character-status.js';
 import {normalizeXeno, effectiveEntityView, applyXenoUpdateFromText, xenoPromptPlan, extractXenoSession, mergeXenoSession,
-  xenoEquipItem, xenoUnequipSlot, xenoUpdateMountOption, defaultXenoPreset} from '../core/xeno.js';
+  xenoEquipItem, xenoUnequipSlot, xenoUpdateMountOption, defaultXenoPreset, extractCardProtagonistProfile,
+  buildEntityPortraitPrompt, syncXenoWithRoutes} from '../core/xeno.js';
+import {createPictureHost} from '../host-pictures.js';
+import {storyPictureInputs, parsePictures} from '../core/draw.js';
+import {MemoryStore} from './helpers.mjs';
 import {freshState} from '../core/state.js';
 import {TTSBackend} from '../core/backend.js';
 import {characterStatusApp} from '../ui/character-status.js';
@@ -105,4 +109,115 @@ test('状态入口渲染转义文字，来源默认折叠，勾选调用共享�
   for (const fn of listeners.get('change')) fn({target: el});
   assert.deepEqual(calls, [['editCharacterStatus', {targetKey: '__protagonist__', field: 'appearance', locked: true}]]);
   view.dispose(); assert.equal(unsubscribed, true);
+});
+
+function roleFixture() {
+  const b = new TTSBackend({settings:freshState(),library:{listPhotos:async()=>[]}});
+  b.apps = new MemoryStore();
+  b.chats.exportThreads = b.chats.list = b.moments.list = async()=>[];
+  b.setSpace({key:'card:a',name:'世界',members:[]},{syncRoles:false});
+  b.activeChatKey = 'card:a|A';
+  b.xenoChatEpoch = 1;
+  const api = b.api();
+  const hero = api.saveRoute({name:'林遥',roleType:'protagonist',engine:'fish',voice:'',persona:'性格爽快，说话简短。',appearance:'black hair, green eyes'});
+  const guest = api.saveRoute({name:'陆晴',aliases:['小晴'],roleType:'normal',engine:'fish',voice:'',persona:'喜欢下棋。',appearance:'red hair, blue eyes'});
+  return {api, b, hero, guest, read:()=>api.getState(), act:(a,p)=>api.xenoAct(a,p)};
+}
+
+test('音色档案和当前状态独立，清空后不会被角色卡缓存、长资料或 Tag 回填',()=>{
+  const {api,hero,guest,act,read} = roleFixture();
+  const profile = extractCardProtagonistProfile({},read().routes,'card:a');
+  assert.equal(profile.appearance,'');
+  assert.equal(profile.identity,'');
+  for (const role of [hero,guest]) {
+    const person = ()=>role===hero ? read().xeno.protagonist : read().xeno.targets[0];
+    const targetKey = role===hero ? '__protagonist__' : role.name;
+    assert.equal(person().appearance,'');
+    assert.equal(person().identity,'');
+    act('applyBodyMod',{targetKey,patch:{identity:'旅客',appearance:'银发',bodyBuild:'高挑'}});
+    act('editCharacterStatus',{targetKey,field:'appearance',value:'金发'});
+    const after = read().routes.find(r=>r.id===role.id);
+    assert.equal(after.persona,role.persona);
+    assert.equal(after.appearance,role.appearance);
+    api.saveRoute({...role,voice:'new-voice'});
+    assert.equal(person().appearance,'金发');
+    assert.equal(person().identity,'旅客');
+    act('editCharacterStatus',{targetKey,field:'appearance',value:''});
+    act('applyBodyMod',{targetKey,patch:{bodyBuild:'',identity:''}});
+    assert.deepEqual([person().appearance,person().identity,person().bodyBuild],['','','']);
+  }
+  const legacy = syncXenoWithRoutes({protagonist:{name:'林遥',appearance:'原记录'}}, [hero,guest], 'card:a');
+  assert.equal(legacy.protagonist.appearance,'原记录');
+  assert.equal(legacy.targets[0].id,syncXenoWithRoutes({},[hero,guest],'card:a').targets[0].id);
+});
+
+test('状态和终端同步附身外貌，遵守两侧锁定，脱离还原空白的原身与固定词',()=>{
+  const {hero,guest,act,read} = roleFixture();
+  const portrait = ()=>{const {xeno,routes}=read();return buildEntityPortraitPrompt(xeno,xeno.protagonist,routes).prompt;};
+  const picture = ()=>{
+    const mes = '<img>\n场景：1girl\n角色：林遥｜smile\n</img>';
+    return storyPictureInputs(read(),[{mes}],0,parsePictures(mes)[0]).characters[0].prompt;
+  };
+  for (const prompt of [picture(),portrait()]) assert.match(prompt,/black hair/);
+  act('startPossession',{targetName:guest.name});
+  for (const prompt of [picture(),portrait()]) {
+    assert.match(prompt,/red hair/);
+    assert.doesNotMatch(prompt,/black hair/);
+  }
+  act('editCharacterStatus',{field:'appearance',value:'短发'});
+  assert.equal(read().xeno.targets[0].appearance,'短发');
+  act('applyBodyMod',{targetKey:guest.name,patch:{bodyBuild:'高挑'}});
+  assert.equal(read().xeno.protagonist.bodyBuild,'高挑');
+  act('editCharacterStatus',{field:'appearance',targetKey:guest.name,locked:true});
+  assert.throws(()=>act('applyBodyMod',{patch:{appearance:'长发'}}),/解锁/);
+  assert.throws(()=>act('editCharacterStatus',{field:'appearance',value:'长发'}),/解锁/);
+  const next = applyXenoUpdateFromText(read().xeno,'<xeno_update>小晴|医生|女|金发|纤细|健康</xeno_update>',{routes:read().routes});
+  assert.equal(next.targets.length,1);
+  assert.equal(next.targets[0].identity,'医生');
+  assert.equal(next.protagonist.bodyBuild,'纤细');
+  assert.equal(next.protagonist.appearance,'短发');
+  act('releasePossession',{});
+  assert.equal(read().xeno.protagonist.appearance,'');
+  assert.equal(read().xeno.targets[0].appearance,'短发');
+  assert.equal(read().routes.find(r=>r.id===hero.id).appearance,hero.appearance);
+});
+
+test('目标选择、两处改名和同名保护都保留角色绑定，切换聊天后拒绝旧编辑',()=>{
+  const {api,guest,act,read} = roleFixture();
+  const id=read().xeno.targets[0].id;
+  api.saveRoute({name:'林双',roleType:'normal',engine:'fish',voice:''});
+  const select=name=>act('selectTarget',{name,chatKey:'card:a|A'});
+  select('林双'); select('__protagonist__');
+  assert.equal(read().xeno.cogModTarget,'__protagonist__');
+  select(guest.name);
+  act('selectWardrobeTarget',{key:guest.name});
+  assert.equal(api.operationCount(),0);
+  act('applyBodyMod',{targetKey:guest.name,patch:{name:'陈晴',appearance:'黑色短发'}});
+  const saved = read().routes.find(r=>r.id===guest.id);
+  assert.equal(saved.name,'陈晴');
+  api.saveRoute({...saved,name:'何晴'});
+  const {xeno,routes} = read();
+  for (const key of ['selectedTarget','wardrobeTarget','bodyModTarget','cogModTarget']) assert.equal(xeno[key],'何晴');
+  assert.deepEqual(xeno.targets.map(t=>t.name),['何晴','林双']);
+  assert.equal(xeno.targets[0].id,id);
+  assert.equal(xeno.targets[0].appearance,'黑色短发');
+  assert.equal(routes.find(r=>r.id===guest.id).appearance,guest.appearance);
+  assert.throws(()=>act('applyBodyMod',{targetKey:'何晴',patch:{name:'林双'}}),/同名/);
+  assert.throws(()=>act('applyBodyMod',{targetKey:guest.name,patch:{appearance:'旧角色'}}),/不存在/);
+  assert.throws(()=>act('applyBodyMod',{chatKey:'card:a|B',patch:{appearance:'旧聊天'}}),/聊天已切换/);
+  assert.equal(read().xeno.protagonist.appearance,'');
+});
+
+test('正文新外貌只登记空白英文标签，按别名归一且不改当前状态',()=>{
+  const {b,api,guest,read,act} = roleFixture();
+  const host = createPictureHost({settings:read,backend:b,notice(){}});
+  const register = text=>host.registerAppearances({mes:'<img>\n场景：1girl\n角色：小晴｜smile\n新外貌：小晴｜'+text+'\n</img>'});
+  act('editCharacterStatus',{targetKey:guest.name,field:'appearance',value:'银发'});
+  assert.deepEqual(register('brown eyes'),[]);
+  api.saveRoute({...guest,appearance:''});
+  assert.deepEqual(register('中文剧情外貌'),[]);
+  assert.equal(register('silver hair, green eyes').length,1);
+  assert.equal(read().routes.length,2);
+  assert.equal(read().routes.find(r=>r.id===guest.id).appearance,'silver hair, green eyes');
+  assert.equal(read().xeno.targets[0].appearance,'银发');
 });

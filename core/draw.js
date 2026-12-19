@@ -891,7 +891,14 @@ const drawable = settings => settings.routes.map(route => {
   const entity = getEntity(settings.xeno, route.name);
   if (!entity) return route;
   const wear = resolveWear(settings.xeno, entity);
-  if (!wear.body) return route;
+  if (!wear.body) {
+    const possession = settings.xeno.possession;
+    if (entity === settings.xeno.protagonist && possession?.active) {
+      const host = settings.routes.find(r => r.name === possession.targetName);
+      return {...route, appearance: host?.appearance || ''};
+    }
+    return route;
+  }
   const view = effectiveEntityView(settings.xeno, entity, {forDrawing: true});
   const appearance = [xenoDrawTagsFor(settings.xeno, route.name), !wear.body.item.drawPrompt ? view.appearance : '',
     !wear.head?.item.drawPrompt ? view.headAppearance : '', view.bodyBuild].filter(Boolean).join(', ');

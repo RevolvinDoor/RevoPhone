@@ -82,18 +82,18 @@ export function xenoApp(ctx) {
             <div class="xeno-kv"><span class="k">生理特征</span><span class="v">${esc(view.physiology)}</span></div>
             <div class="xeno-kv"><span class="k">头部</span><span class="v">${esc(view.headAppearance || '未记录')}<br><small>来源：${esc(view.headSource)} ｜ ${esc(view.voiceStateText)}</small></span></div>
             <div class="xeno-kv"><span class="k">下体外观</span><span class="v">${esc(view.lowerBodyAppearance || '尚未记录')}<br><small>当前状态：${esc(view.lowerBodyState || '尚未记录')} ｜ 来源：${esc(view.organSource)}</small></span></div>
+            <div class="xeno-kv"><span class="k">当前穿戴</span><span class="v">${esc(view.outfitText)}</span></div>
             ${view.equipmentAbilities ? `<div class="xeno-kv"><span class="k">装备能力及条件</span><span class="v">${esc(view.equipmentAbilities).replace(/\n/g, '<br>')}</span></div>` : ''}
           </div>
           ${detailOpen ? `
             <div class="xeno-detail-list">
-              <div class="xeno-detail-divider"><span>深层映射与挂载详情（9项）</span></div>
+              <div class="xeno-detail-divider"><span>深层映射与挂载详情（8项）</span></div>
               <div class="xeno-kv detail"><span class="k">原始肉体</span><span class="v">${esc(view.originalBody)}</span></div>
               <div class="xeno-kv detail"><span class="k">当前肉体</span><span class="v">${esc(view.currentBody)}</span></div>
               <div class="xeno-kv detail"><span class="k">变更原因</span><span class="v">${esc(view.changeReason)}</span></div>
               <div class="xeno-kv detail"><span class="k">托管状态</span><span class="v">${esc(view.hostingState)}</span></div>
               <div class="xeno-kv detail"><span class="k">声带音色</span><span class="v">${esc(view.voiceStateText)}</span></div>
               <div class="xeno-kv detail"><span class="k">皮躯/肉躯挂载</span><span class="v">${esc(view.livingMountText)}</span></div>
-              <div class="xeno-kv detail"><span class="k">四槽位着装</span><span class="v">${esc(view.outfitText)}</span></div>
               <div class="xeno-kv detail"><span class="k">体内收纳</span><span class="v">${esc(view.voreText)}</span></div>
               <div class="xeno-kv detail"><span class="k">认知状态</span><span class="v">${esc(view.cognitionText)}</span></div>
             </div>
@@ -562,7 +562,7 @@ export function xenoApp(ctx) {
     const entity = getEntity(xeno, targetKey) || xeno.protagonist;
     const curBodyLabel = entity.currentBody || entity.originalBody || (entity.name ? `${entity.name}的肉体` : '主角肉体');
     const state = api.getState();
-    const routes = (state.routes || []).filter(r => r?.name && r.roleKind !== 'narrator');
+    const routes = (state.routes || []).filter(r => r?.name && r.roleType !== 'narrator');
     const voicePool = state.voicePool || [];
     const view = effectiveEntityView(xeno, entity);
     return `
@@ -705,7 +705,10 @@ export function xenoApp(ctx) {
          <button type="button" class="round-button ${settingsOpen ? 'active' : ''}" data-action="toggle-xeno-settings" title="终端设置">${icon('sliders')}</button>`,
         'Xeno Terminal'
       )}
-      <button type="button" class="secondary" data-action="open-status">打开角色状态 · 外观与穿戴</button>
+      <div class="actions" aria-label="查看角色状态">
+        <button type="button" class="secondary" data-action="open-status" data-person="__protagonist__">主角状态</button>
+        ${curTarget ? `<button type="button" class="secondary" data-action="open-status" data-person="${esc(curTarget.id)}">${esc(curTarget.name)}的状态</button>` : ''}
+      </div>
       ${settingsOpen ? `
         <section class="xeno-settings-drawer">
           <div class="setting-row">
@@ -764,7 +767,16 @@ export function xenoApp(ctx) {
 
   function openEntityEditSheet(entity, isProt) {
     const state = api.getState();
-    const routes = (state.routes || []).filter(r => r?.name && r.roleKind !== 'narrator');
+    const routes = (state.routes || []).filter(r => r?.name && r.roleType !== 'narrator');
+    const chatKey = api.statusChatKey?.(), targetKey = isProt ? '__protagonist__' : entity.name;
+    const view = effectiveEntityView(state.xeno, entity);
+    const bodyField = (key, label) => {
+      const locked = entity.statusLocks?.[key], derived = view[key] !== entity[key];
+      const hint = locked ? '已在角色状态锁定' : derived ? '修改基础记录，当前显示由形态决定' : '';
+      return `<label class="xeno-field-inline"><span>${label}${hint ? ' · ' + hint : ''}</span>
+        <textarea class="xeno-textarea" rows="2" data-edit="${key}" maxlength="1000" ${locked ? 'readonly' : ''}>${esc(locked ? view[key] : entity[key])}</textarea>
+        ${derived && !locked ? `<small>当前显示 · ${esc(view[key])}</small>` : ''}</label>`;
+    };
     const voicePool = state.voicePool || [];
     const d = ctx.dialog(`编辑${isProt ? '主角' : '目标'}状态栏`, `
       <div class="xeno-sheet-form">
@@ -776,8 +788,7 @@ export function xenoApp(ctx) {
             ${GENDERS.map(g => `<option value="${esc(g)}" ${entity.gender === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}
           </select>
         </label>
-        <label class="xeno-field-inline"><span>外貌特征</span><textarea class="xeno-textarea" rows="2" data-edit="appearance">${esc(entity.appearance)}</textarea></label>
-        <label class="xeno-field-inline"><span>体型身材</span><textarea class="xeno-textarea" rows="2" data-edit="bodyBuild">${esc(entity.bodyBuild)}</textarea></label>
+        ${bodyField('appearance','外貌特征')}${bodyField('bodyBuild','体型身材')}
         <label class="xeno-field-inline"><span>生理特征</span><textarea class="xeno-textarea" rows="2" data-edit="physiology">${esc(entity.physiology)}</textarea></label>
         <label class="xeno-field-inline"><span>原始肉体</span><input class="xeno-input" data-edit="originalBody" value="${esc(entity.originalBody)}"></label>
         <label class="xeno-field-inline"><span>当前肉体</span><input class="xeno-input" data-edit="currentBody" value="${esc(entity.currentBody)}"></label>
@@ -796,17 +807,15 @@ export function xenoApp(ctx) {
         </div>
       </div>
     `);
+    const inputs = [...d.body.querySelectorAll('[data-edit]')];
+    const initial = new Map(inputs.map(el => [el, el.value]));
     d.body.addEventListener('click', async e => {
       if (e.target.closest('[data-sheet-cancel]')) d.close(null);
       if (e.target.closest('[data-sheet-pick-fav]')) {
         const sel = d.body.querySelector('[data-edit="voiceRole"]');
         openVoicePoolPickerDialog(ctx, {
           currentValue: sel?.value || '',
-          onSelect: async (ref, label) => {
-            await api.xenoAct('applyBodyMod', {
-              targetKey: isProt ? '__protagonist__' : entity.name,
-              patch: {voiceRole: ref}
-            });
+          onSelect: (ref, label) => {
             if (sel) {
               const latest = api.getState();
               sel.innerHTML = renderVoiceBindSelectOptions({
@@ -817,29 +826,26 @@ export function xenoApp(ctx) {
               });
               sel.value = ref;
             }
-            ctx.notify(ref ? `已绑定${label}` : '已恢复默认本人音色');
+            ctx.notify(ref ? `已选择${label}，保存修改后生效` : '保存后恢复本人音色');
           }
         });
         return;
       }
       if (e.target.closest('[data-sheet-save]')) {
-        const read = k => d.body.querySelector(`[data-edit="${k}"]`)?.value?.trim() || '';
-        await api.xenoAct('applyBodyMod', {
-          targetKey: isProt ? '__protagonist__' : entity.name,
-          patch: {
-            name: read('name'),
-            identity: read('identity'),
-            gender: read('gender'),
-            appearance: read('appearance'),
-            bodyBuild: read('bodyBuild'),
-            physiology: read('physiology'),
-            originalBody: read('originalBody'),
-            currentBody: read('currentBody'),
-            voiceRole: read('voiceRole')
+        try {
+          const live = getEntity(xenoState(), targetKey);
+          if (chatKey !== api.statusChatKey?.() || live?.id !== entity.id) throw Error('聊天或角色已切换，请重新打开编辑');
+          const patch = {};
+          for (const input of inputs) {
+            const key = input.dataset.edit;
+            if (input.readOnly || input.value === initial.get(input)) continue;
+            if (live[key] !== entity[key] && live[key] !== input.value.trim()) throw Error('该字段已有新记录，请重新打开编辑');
+            patch[key] = input.value.trim();
           }
-        });
-        d.close(true);
-        ctx.notify('状态栏已更新');
+          if (Object.keys(patch).length) await api.xenoAct('applyBodyMod', {targetKey, chatKey, patch});
+          d.close(true);
+          ctx.notify('状态栏已更新');
+        } catch (error) { ctx.notify(error.message, {error:true}); }
       }
     });
   }
@@ -891,7 +897,7 @@ export function xenoApp(ctx) {
     if (act === 'open-wardrobe') { ctx.open('wardrobe'); return; }
     if (act === 'open-mall') { ctx.open('mall'); return; }
     if (act === 'open-roles') { ctx.open('roles'); return; }
-    if (act === 'open-status') { ctx.open('character-status'); return; }
+    if (act === 'open-status') { ctx.open('character-status', el.dataset.person); return; }
     if (act === 'open-xeno-presets') { ctx.open('presets'); ctx.showPresetKind?.('xeno'); return; }
     if (act === 'toggle-xeno-settings') { settingsOpen = !settingsOpen; v.refresh(); return; }
     if (act === 'toggle-xeno-enabled') { await api.saveXeno({enabled: !xeno.enabled}); return; }
@@ -1232,7 +1238,12 @@ export function xenoApp(ctx) {
     const act = el.dataset.change;
     const xeno = xenoState();
     if (act === 'change-carrier') { await api.saveXeno({worldCarrier: el.value}); return; }
-    if (act === 'select-target') { await api.xenoAct('selectTarget', {name: el.value}); return; }
+    if (act === 'select-target') {
+      const person = getEntity(xeno, el.value), chat = api.statusChatKey?.();
+      await api.xenoAct('selectTarget', {name: el.value, chatKey:chat});
+      if (person && chat === api.statusChatKey?.()) ctx.focusStatus?.(person.id);
+      return;
+    }
     if (act === 'vore-predator') { vorePredatorKey = el.value; v.refresh(); return; }
     if (act === 'vore-item-loc') {
       await api.xenoAct('updateVore', {predatorKey: vorePredatorKey, entryId: el.dataset.id, patch: {location: el.value}});

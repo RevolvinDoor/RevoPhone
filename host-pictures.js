@@ -11,6 +11,8 @@
 // When the last version is deleted the record becomes {removed: true, versions: []}, so it is not drawn again
 // automatically. Older records ({url, seed, …}) read as a single version.
 import {storyReply} from './core/outgoing.js';
+import {englishPhotoTags} from './core/photo-tags.js';
+import {findRoute} from './core/routes.js';
 import {parsePictures, storyPictureInputs, planRequest, planLength, tagTextRequest, tagTextAnswer, insertPlanned, withoutPictures, sameExact, suggestRequest, writeRequest, promptLength, readSuggestion, budgetNumbers, fillUpRequest, sameName, sentenceCount} from './core/draw.js';
 import {tokenBudget, loadCounter, countField, tagCost, estimateTokens} from './core/tokens.js';
 import {openImageViewer} from './image-viewer.js';
@@ -248,10 +250,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   function registerAppearances(message) {
     const added = [];
     for (const tag of parsePictures(message?.mes || '')) for (const r of tag.spec?.register || []) {
-      const route = settings().routes.find(x => sameExact(x.name, r.name));
-      if (route?.appearance?.trim() || added.includes(r.name)) continue;
+      const routes = settings().routes;
+      const route = routes.find(x => sameExact(x.name, r.name)) || findRoute(routes, r.name);
+      const appearance = englishPhotoTags(r.appearance);
+      if (!appearance || route?.appearance?.trim() || added.includes(r.name)) continue;
       try {
-        backend.saveRoute(route ? {...route, appearance: r.appearance} : {name: r.name, engine: 'fish', voice: '', model: '', language: '', appearance: r.appearance});
+        backend.saveRoute(route ? {...route, appearance} : {name: r.name, engine: 'fish', voice: '', model: '', language: '', appearance});
         added.push(r.name);
       } catch { /* an unusable name is skipped */ }
     }

@@ -18,6 +18,9 @@
 .view[data-app="character-status"] .status-person{display:flex;align-items:center;gap:12px;border-top:1px solid var(--line);padding-top:12px;font-size:11px;color:var(--ink2)}
 .view[data-app="character-status"] .status-person>span{flex-shrink:0}
 .view[data-app="character-status"] .status-person select{min-width:0;flex:1;width:100%;min-height:44px;font:inherit;font-size:13px;font-weight:600;color:var(--ink);background:var(--card2);border:0;border-radius:10px;padding:8px}
+.view[data-app="character-status"] .status-role-link{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;padding:12px 0 0;margin-top:12px;border-top:1px solid var(--line);width:100%;font-size:12px;font-weight:600;color:var(--ink)}
+.view[data-app="character-status"] .status-role-link small{margin-left:auto;font-size:10px;color:var(--ink2);font-weight:400}
+.view[data-app="character-status"] .status-role-link .icon{width:13px;height:13px;color:var(--ink2)}
 .view[data-app="character-status"] .status-toolbar{display:grid;grid-template-columns:minmax(0,1.6fr) repeat(2,minmax(0,1fr));gap:8px;margin:14px 0 26px}
 .view[data-app="character-status"] .status-toolbar button{display:flex;justify-content:center;align-items:center;gap:6px;min-height:44px;padding:10px 6px;background:var(--card);border:1px solid var(--line);border-radius:12px;font-size:12px;font-weight:600}
 .view[data-app="character-status"] .status-toolbar .status-sync{background:var(--accent-btn);border-color:var(--accent-btn);color:var(--on-accent)}

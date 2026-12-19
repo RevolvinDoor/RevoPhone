@@ -1,12 +1,13 @@
 import {openItemEditor} from './xeno-item-editor.js';
 import {createView, esc, heading, help} from './common.js';
 import {icon} from './icons.js';
+import {roleTypeOf} from '../core/routes.js';
 import {effectiveEntityView,itemOccupant} from '../core/xeno.js';
 import {STATUS_FIELDS, STATUS_OUTFIT_FIELDS, LOWER_BODY_FIELDS, lowerBodyStates} from '../core/character-status.js';
 
 export function characterStatusApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'character-status');
-  let selected = '__protagonist__', reading = false, disposed = false;
+  let selected = '__protagonist__', chat = api.statusChatKey?.(), reading = false, disposed = false;
   const entities = xeno => [xeno.protagonist, ...xeno.targets];
   const current = xeno => entities(xeno).find(entity => entity.id === selected) || xeno.protagonist;
   const unsubscribe = api.subscribe(event => {
@@ -14,8 +15,12 @@ export function characterStatusApp(ctx) {
   });
   const dispose = v.dispose.bind(v);
   v.dispose = () => {disposed = true; unsubscribe?.(); dispose();};
+  v.edit = id => { selected = id; v.refresh(); v.root.scrollTop = 0; };
   v.refresh = () => {
-    const xeno = api.getState().xeno, entity = current(xeno), view = effectiveEntityView(xeno, entity);
+    if (chat !== api.statusChatKey?.()) { chat = api.statusChatKey?.(); selected = '__protagonist__'; }
+    const {xeno, routes = []} = api.getState(), entity = current(xeno), view = effectiveEntityView(xeno, entity);
+    const role = routes.find(r => entity.id === '__protagonist__' ? roleTypeOf(r) === 'protagonist'
+      : roleTypeOf(r) === 'normal' && r.name === entity.name);
     selected = entity.id;
     const lockCount = Object.keys(STATUS_FIELDS).filter(field => entity.statusLocks?.[field]).length;
     const recordedCount = Object.keys(STATUS_FIELDS).filter(field => String(STATUS_OUTFIT_FIELDS.includes(field) ? entity.outfit[field] || '' : view[field] || '').trim()).length;
@@ -34,7 +39,7 @@ export function characterStatusApp(ctx) {
         <div class="status-field-head"><span class="status-field-symbol" aria-hidden="true">${icon(fieldIcons[field])}</span><h3>${esc(STATUS_FIELDS[field])}</h3>
           ${!locked && !derived ? `<button type="button" class="status-edit" data-edit="${field}" aria-label="编辑${esc(STATUS_FIELDS[field])}">${icon('edit')}<span>编辑</span></button>` : `<span class="status-state">${locked ? '已固定' : '随形态'}</span>`}</div>
         <p class="status-value">${esc(text || '尚未记录')}</p>
-        <div class="status-field-footer"><span class="status-field-hint">${locked ? '解锁后可更改' : derived ? '由当前穿戴或形态决定' : '可随剧情更新'}</span>
+        <div class="status-field-footer"><span class="status-field-hint">${locked ? '解锁后可更改' : derived ? '由当前穿戴或形态决定' : STATUS_OUTFIT_FIELDS.includes(field) ? '在衣柜穿脱或手动编辑' : '可随剧情更新'}</span>
         <label class="status-lock"><input type="checkbox" role="switch" data-lock="${field}" aria-label="锁定${esc(STATUS_FIELDS[field])}" ${locked ? 'checked' : ''}><span class="status-lock-track" aria-hidden="true"></span><span>${locked ? '已锁定' : '锁定'}</span></label></div>${field === 'lowerBodyAppearance' ? lowerState() : ''}</article>`;
     };
     v.draw(`${heading('角色状态', help('勾选锁定后，记录保持当前值，并向正文发送约束。先解锁再修改。模型仍可能出现不遵守约束的描写。由形态决定的外观，请到衣柜或异构终端修改来源。'), 'Character / Status')}
@@ -43,6 +48,7 @@ export function characterStatusApp(ctx) {
         <div class="status-profile-copy"><span class="status-kicker">${entity.id === '__protagonist__' ? '主角档案' : '角色档案'}</span><h2>${esc(entity.name || '未命名主角')}</h2><p>${esc(entity.identity || '身份尚未记录')}</p></div></div>
         <div class="status-profile-meta"><span>${icon('file')}已记录 ${recordedCount} / ${Object.keys(STATUS_FIELDS).length} 项</span><span>${icon('lock')}${lockCount ? `${lockCount} 项已锁定` : '暂无锁定'}</span></div>
         <label class="status-person"><span>切换角色</span><select data-person aria-label="查看角色">${entities(xeno).map(person => `<option value="${esc(person.id)}" ${person.id === selected ? 'selected' : ''}>${esc(person.name || '主角')}${person.id === '__protagonist__' ? ' · 主角' : ''}</option>`).join('')}</select></label>
+        ${role ? `<button type="button" class="status-role-link" data-action="role-settings" data-id="${esc(role.id)}"><span>角色资料与固定外貌 Tag</span><small>${role.persona?.trim() ? '已填资料' : '默认资料'} · ${role.appearance?.trim() ? '已填 Tag' : '未填 Tag'}</small>${icon('next')}</button>` : ''}
       </section>
       <nav class="status-toolbar" aria-label="状态操作"><button type="button" class="status-sync" data-action="sync" aria-busy="${syncing}" ${syncing ? 'disabled' : ''}>${icon('refresh')}<span>${syncing ? '同步中…' : '从剧情同步'}</span></button><button type="button" data-action="wardrobe">${icon('layers')}<span>衣柜</span></button><button type="button" data-action="xeno">${icon('sliders')}<span>终端</span></button></nav>
       <section aria-label="当前外观"><div class="status-section-heading"><h2>当前外观</h2><span>APPEARANCE</span></div><div class="status-group">${row('appearance')}${row('bodyBuild')}${row('lowerBodyAppearance')}</div></section>
@@ -51,7 +57,14 @@ export function characterStatusApp(ctx) {
         <dl>${[['原始身体', view.originalBody], ['当前身体', view.currentBody], ['身体来源', view.bodySource], ['头部来源', view.headSource], ['下体来源', view.organSource], ['生理特征', view.physiology], ['穿戴层次', view.layerText], ['变化原因', view.changeReason]].map(([label, text]) => `<div><dt>${esc(label)}</dt><dd>${esc(text || '未记录')}</dd></div>`).join('')}</dl>
         ${api.characterStorage?.().database ? '' : '<button type="button" class="secondary" data-action="history">查看剧情变化与撤销</button>'}</details>`);
   };
-  v.on('change', '[data-person]', el => {selected = el.value; v.refresh();});
+  v.on('change', '[data-person]', async el => {
+    const xeno = api.getState().xeno;
+    selected = el.value;
+    const person = current(xeno);
+    v.refresh();
+    const key = person === xeno.protagonist ? person.id : person.name;
+    await api.xenoAct('selectTarget', {name:key, chatKey:chat});
+  });
   v.on('change', '[data-lock]', el => {
     const entity = current(api.getState().xeno);
     return api.xenoAct('editCharacterStatus', {targetKey: entity.id === '__protagonist__' ? entity.id : entity.name, field: el.dataset.lock, locked: el.checked});
@@ -78,6 +91,20 @@ export function characterStatusApp(ctx) {
     });
   });
   v.on('click', '[data-action]', async el => {
+    if (el.dataset.action === 'role-settings') return ctx.open('roles', {profile:el.dataset.id});
+    if (el.dataset.action === 'xeno' || el.dataset.action === 'wardrobe') {
+      const xeno = api.getState().xeno, person = current(xeno), key = person.id === '__protagonist__' ? person.id : person.name;
+      const app = el.dataset.action, scope = chat;
+      if (app === 'xeno') {
+        if (key !== xeno.bodyModTarget || key !== xeno.cogModTarget || (person !== xeno.protagonist && xeno.selectedTarget !== key)) {
+          await api.xenoAct('selectTarget', {name:key, chatKey:scope});
+        }
+      } else if (key !== xeno.wardrobeTarget) {
+        await api.xenoAct('selectWardrobeTarget', {key, chatKey:scope});
+      }
+      if (!disposed && scope === api.statusChatKey?.()) ctx.open(app);
+      return;
+    }
     if (el.dataset.action === 'history') {
       const rows = api.statusHistory(selected);
       const d = ctx.dialog('剧情变化',`<p class="hint">仅显示当前聊天保留的最近 25 楼记录。原句按当前可见文字匹配，供核对。撤销只恢复这一项，不改正文、购买记录和余额。</p>

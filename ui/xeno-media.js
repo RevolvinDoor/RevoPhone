@@ -147,9 +147,11 @@ export function openVoicePoolPickerDialog(ctx, {currentValue = '', onSelect} = {
 export function openEntityPortraitDialog(ctx, targetKey = '__protagonist__') {
   const state = ctx.api.getState();
   const xeno = state.xeno;
-  const entity = getEntity(xeno, targetKey) || xeno.protagonist;
+  const entity = getEntity(xeno, targetKey);
+  if (!entity) throw Error('该角色已不存在，请重新打开');
+  const chatKey = ctx.api.statusChatKey?.();
   const isProt = targetKey === '__protagonist__' || entity === xeno.protagonist;
-  const built = buildEntityPortraitPrompt(xeno, entity);
+  const built = buildEntityPortraitPrompt(xeno, entity, state.routes);
   const entityName = built.entityName || entity.name || (isProt ? '主角' : '目标角色');
 
   const d = ctx.dialog(`📸 ${entityName} · 当前形态立绘`, `
@@ -181,7 +183,7 @@ export function openEntityPortraitDialog(ctx, targetKey = '__protagonist__') {
     if (!file) return;
     const portraitData = await blobToDataUrl(ctx.win, file);
     await ctx.api.xenoAct('applyBodyMod', {
-      targetKey: isProt ? '__protagonist__' : entity.name,
+      targetKey: isProt ? '__protagonist__' : entity.name, chatKey,
       patch: {portraitData}
     });
     const wrap = d.body.querySelector('[data-portrait-preview-wrap]');

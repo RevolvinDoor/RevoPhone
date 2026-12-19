@@ -124,9 +124,11 @@ export async function generateEntityPortrait(ctx, targetKey = '__protagonist__',
   }
   const state = api.getState();
   const xeno = state.xeno;
-  const entity = getEntity(xeno, targetKey) || xeno.protagonist;
+  const entity = getEntity(xeno, targetKey);
+  if (!entity) throw Error('该角色已不存在，请重新打开');
+  const chatKey = api.statusChatKey?.();
   const isProt = targetKey === '__protagonist__' || entity === xeno.protagonist;
-  const built = buildEntityPortraitPrompt(xeno, entity);
+  const built = buildEntityPortraitPrompt(xeno, entity, state.routes);
   const baseTags = String(customBaseTags || built.prompt).trim();
   const style = state.draw?.styles?.find(s => s.id === state.draw.activeStyle) || state.draw?.styles?.[0] || {artist: '', positive: '', negative: ''};
   const prompt = applyLowerBodyDrawState([style.artist, style.positive, baseTags].map(s => String(s || '').trim()).filter(Boolean).join(', '),
@@ -167,7 +169,7 @@ export async function generateEntityPortrait(ctx, targetKey = '__protagonist__',
   const portraitData = await blobToDataUrl(ctx.win, photo.blob);
   if (ctx.valid && !ctx.valid()) throw Error('操作已取消或聊天已切换，图片已保留在相册');
   await api.xenoAct('applyBodyMod', {
-    targetKey: isProt ? '__protagonist__' : entity.name,
+    targetKey: isProt ? '__protagonist__' : entity.name, chatKey,
     patch: {portraitData}
   });
   ctx.onImage?.(result);

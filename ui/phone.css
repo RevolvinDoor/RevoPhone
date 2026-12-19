@@ -2281,6 +2281,10 @@ button.aui-card:active{transform:scale(.98)}
 .music-lyrics{overflow-x:hidden}
 .music-selfhost{display:flex;gap:8px;align-items:center}.music-selfhost input{flex:1;min-width:0}.music-selfhost button{flex:none;white-space:nowrap}
 /* 预设编辑：折起来的部分在标题右边写一句现在的样子；规则一行一条，点开在弹窗里改 */
+.role-status-link{display:grid;gap:6px;width:100%;text-align:left;padding:14px 16px;overflow-wrap:anywhere;line-height:1.55}
+.role-status-link strong{display:flex;align-items:center;justify-content:space-between;font-size:13px}
+.role-status-link strong .icon{width:14px;height:14px;flex:none}
+.role-status-link span,.role-status-link small{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:12px;color:var(--ink2)}
 .fold-note{margin-left:auto;min-width:0;max-width:58%;font-size:12px;font-weight:600;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 summary:has(.fold-note):after{margin-left:8px;flex-shrink:0}
 .entry-list{padding:0 16px}

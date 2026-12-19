@@ -274,7 +274,9 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
 
   const routeFor = name => findRoute(api.getState().routes, name);
   const engineOf = name => { const r = routeFor(name); return r?.voice ? r.engine : 'none'; };
-  const ctx = {api, doc, win, notify, dialog, confirm, help, lock, open, routeFor, engineOf, openPendingRole: name => openPendingRole(name), visible: name => active === name && !locked,
+  let pendingStatus;
+  const ctx = {api, doc, win, notify, dialog, confirm, help, lock, open,
+    focusStatus(id) { pendingStatus = {id, chat: api.statusChatKey?.()}; }, routeFor, engineOf, openPendingRole: name => openPendingRole(name), visible: name => active === name && !locked,
     editEngine: id => views.get('engines')?.edit?.(id), showPresetKind: kind => views.get('presets')?.showKind?.(kind), openDraw: request => { open('draw'); views.get('draw')?.load?.(request); }, momentsSeen: () => { if (fresh) { fresh = 0; renderHome(); } }};
   installMotion(win, mount, signal);
   // On a computer the phone is a floating window: its top bar moves it.
@@ -338,6 +340,10 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     }
     syncInert();
     $('.app-nav [data-system=back]').focus({preventScroll: true});
+    if (name === 'character-status' && pendingStatus) {
+      if (pendingStatus.chat === api.statusChatKey?.()) roleId ||= pendingStatus.id;
+      pendingStatus = null;
+    }
     if (roleId && v.edit) v.edit(roleId);
     v.onPlayback?.(playback);
   }
@@ -876,6 +882,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       const key = ({favorites: 'library', cache: 'library', photos: 'gallery', notes: 'notes'})[event.collection];
       if (active === key) run(() => views.get(key)?.refresh());
     }
+    if (active === 'roles' && ['xeno','settings'].includes(event.type)) views.get('roles')?.refresh();
     if (event.type === 'audio-ready') views.get('listen')?.onPlayback?.(api.status());
     if (event.type === 'draw') views.get('draw')?.onDraw?.(event);
     if (event.type === 'logs') views.get('logs')?.onLogs?.();

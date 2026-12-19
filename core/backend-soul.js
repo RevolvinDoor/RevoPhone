@@ -1,4 +1,5 @@
 import {prune} from './sync.js';
+import {englishPhotoTags} from './photo-tags.js';
 import {forgetSoulPhotos, normalizeSoulSettings, normalizeSoulSession, normalizeSoulProfile, normalizeSoulCandidate,
   newSoulSession, soulPerson, soulChatPersona, SOUL_LIMIT} from './soul.js';
 import {databaseOn} from './character-database.js';
@@ -120,7 +121,7 @@ export function installSoulBackend(Backend) {
         thread = await this.chats.append(thread.id, [{kind: 'text', from: person.name, text: person.greeting}]);
         this.assertSoulScope(scope);
         const route = normalizeRoute({id: crypto.randomUUID(), name: person.name, roleType: 'normal',
-          card: scope.cardKey, persona: person.persona, appearance: person.appearance, engine: 'fish', voice: ''});
+          card: scope.cardKey, persona: person.persona, appearance: englishPhotoTags(person.appearance), engine: 'fish', voice: ''});
         const fill = (xeno,next) => {
           next.routes.push(route);
           next.xeno = syncXenoWithRoutes(xeno, next.routes.filter(r => r.card === scope.cardKey), scope.cardKey);

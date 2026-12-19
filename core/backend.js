@@ -68,7 +68,7 @@ import {
     xenoStartFusion, xenoSetFusionMode, xenoToggleFusionController, xenoReleaseFusion, xenoRestoreFromLivingItem,
     xenoStartParasite, xenoUpdateParasite, xenoReleaseParasite,
     xenoStartVore, xenoUpdateVore, xenoRemoveVore,
-    xenoResetProtagonist, xenoApplyBodyMod, xenoApplyCognitionMod,
+    xenoResetProtagonist, xenoApplyBodyMod, xenoApplyCognitionMod, writeBodyLook, renameXenoTarget,
     xenoStockItem, xenoRegisterItem, xenoEquipItem, xenoUpdateMountOption, xenoUnequipSlot, xenoUseConsumable
 } from './xeno.js';
 import {buildMallRestockRequest, formatMallRestockRequest} from './xeno-restock.js';
@@ -553,20 +553,22 @@ export class TTSBackend {
         const route = normalizeRoute({ ...(index >= 0 ? next.routes[index] : { engine: 'fish', voice: '', model: '', language: '' }), ...clone(value), id, name, card, cards: card ? [card] : [] });
         // 角色资料: who they are, for the phone's apps when the tavern has no card for them.
         if (typeof route.persona === 'string') { route.persona = route.persona.slice(0, 4000); if (!route.persona.trim()) delete route.persona; } else delete route.persona;
+        const previous = next.routes[index];
+        if (previous && previous.name !== name && card === this.cardKey() && !databaseOn(this)) {
+            if (cardRoutes(next.routes, card).some(r => r.id !== id && r.name === name)) throw Error('已有同名角色，请换一个名字');
+            if (roleTypeOf(previous) === 'normal' && roleTypeOf(route) === 'normal') {
+                renameXenoTarget(next.xeno, previous.name, name);
+            }
+        }
         if (roleTypeOf(route) === 'protagonist') {
             for (const other of next.routes) {
                 if (other.id !== id && routeForCard(other, card) && roleTypeOf(other) === 'protagonist') {
                     other.roleType = 'normal';
                 }
             }
-            if (!card || card === this.cardKey()) {
-                next.xeno = syncXenoWithRoutes(next.xeno, cardRoutes(next.routes, this.cardKey()), this.cardKey());
+            // Rebinding a protagonist is explicit. A voice or drawing edit must leave the live body alone.
+            if ((!card || card === this.cardKey()) && (!previous || roleTypeOf(previous) !== 'protagonist' || previous.name !== route.name)) {
                 next.xeno.protagonistCleared = false;
-                next.xeno.protagonist.name = route.name;
-                if (route.persona !== undefined) next.xeno.protagonist.identity = String(route.persona || '').slice(0, 300);
-                if (route.appearance !== undefined && !next.xeno.possession?.active && !next.xeno.fusion?.active) {
-                    next.xeno.protagonist.appearance = String(route.appearance || '').slice(0, 1000);
-                }
             }
         }
         if (index >= 0) next.routes[index] = route; else next.routes.push(route);
@@ -870,20 +872,10 @@ export class TTSBackend {
                 }));
             }
         }
-        // Keep the current card's protagonist route in sync with `updated.protagonist`
+        // A role owns its long-form persona and drawing tags. Status changes only bind the name.
         const pName = String(updated.protagonist?.name || '').trim();
         const protRoute = cardRoutes(next.routes, key).find(r => roleTypeOf(r) === 'protagonist');
-        if (protRoute) {
-            if (pName && pName !== '主角' && !isPlaceholderRole(pName) && protRoute.name !== pName) {
-                protRoute.name = pName;
-            }
-            if (!updated.possession?.active && !updated.fusion?.active && updated.protagonist?.appearance?.trim()) {
-                protRoute.appearance = String(updated.protagonist.appearance).trim().slice(0, 2000);
-            }
-            if (updated.protagonist?.identity?.trim() && !protRoute.persona?.trim()) {
-                protRoute.persona = String(updated.protagonist.identity).trim().slice(0, 4000);
-            }
-        }
+        if (protRoute && pName && pName !== '主角' && !isPlaceholderRole(pName)) protRoute.name = pName;
         next.xeno = syncXenoWithRoutes(updated, cardRoutes(next.routes, key), key);
         const draft = mergeOperation(this.operationDraft,operation,next.xeno);
         this.save(next);
@@ -1077,7 +1069,7 @@ export class TTSBackend {
                 const existing = roles.find(route => route.name === entity.name);
                 if (existing) existing.roleType = roleType;
                 else roles.push(normalizeRoute({id: crypto.randomUUID(), name: entity.name, card: cardKey,
-                    roleType, engine: 'fish', voice: '', model: '', appearance: entity.appearance || '', persona: entity.identity || ''}));
+                    roleType, engine: 'fish', voice: '', model: ''}));
             }
         }
         next.routes = [...next.routes.filter(route => !routeForCard(route, cardKey) || routeCard(route) !== cardKey), ...roles];
@@ -1300,6 +1292,9 @@ export class TTSBackend {
                     const entity = getEntity(xeno, p.targetKey || '__protagonist__');
                     if (!entity) throw Error('该角色已不存在');
                     editCharacterStatus(entity, p, effectiveEntityView(xeno, entity));
+                    if (typeof p.locked !== 'boolean' && ['appearance','bodyBuild'].includes(p.field)) {
+                        writeBodyLook(xeno, entity, {[p.field]:entity[p.field]});
+                    }
                     return xeno;
                 }
                 case 'wearWardrobeSet': {
@@ -1377,7 +1372,20 @@ export class TTSBackend {
                 case 'updateVore': return xenoUpdateVore(xeno, p);
                 case 'removeVore': return xenoRemoveVore(xeno, p);
                 case 'resetProtagonist': return xenoResetProtagonist(xeno, p);
-                case 'applyBodyMod': return xenoApplyBodyMod(xeno, p);
+                case 'applyBodyMod': {
+                    if (p.chatKey !== undefined && p.chatKey !== (this.activeChatKey || '')) throw Error('聊天已切换，请重新打开编辑');
+                    if (p.patch?.name !== undefined && !databaseOn(this)) {
+                        const entity = getEntity(xeno, p.targetKey);
+                        const name = String(p.patch.name || '').trim();
+                        if (entity && name !== entity.name) {
+                            const routes = cardRoutes(nextState.routes, cardKey);
+                            if (routes.some(r => r.name === name)) throw Error('已有同名角色，请换一个名字');
+                            const route = routes.find(r => r.name === entity.name && roleTypeOf(r) === 'normal');
+                            if (route) route.name = name;
+                        }
+                    }
+                    return xenoApplyBodyMod(xeno, p);
+                }
                 case 'applyCognitionMod': return xenoApplyCognitionMod(xeno, p);
                 case 'equipItem': return xenoEquipItem(xeno, p);
                 case 'updateMountOption': return xenoUpdateMountOption(xeno, p);
@@ -1401,8 +1409,19 @@ export class TTSBackend {
                     if (xeno.cogModTarget === p.name) xeno.cogModTarget = xeno.selectedTarget || '__protagonist__';
                     return xeno;
                 }
-                case 'selectTarget': xeno.selectedTarget = String(p.name || ''); return xeno;
-                case 'selectWardrobeTarget': xeno.wardrobeTarget = String(p.key || '__protagonist__'); return xeno;
+                case 'selectTarget':
+                case 'selectWardrobeTarget': {
+                    if (p.chatKey !== undefined && p.chatKey !== (this.activeChatKey || '')) throw Error('聊天已切换，请重新选择角色');
+                    const key = action === 'selectWardrobeTarget' ? p.key : p.name;
+                    const person = getEntity(xeno, key);
+                    if (!person) throw Error('该角色已不存在，请重新选择');
+                    if (action === 'selectWardrobeTarget') xeno.wardrobeTarget = key || '__protagonist__';
+                    else {
+                        if (person !== xeno.protagonist) xeno.selectedTarget = person.name;
+                        xeno.cogModTarget = xeno.bodyModTarget = key || '__protagonist__';
+                    }
+                    return xeno;
+                }
                 case 'selectBodyModTarget':
                 case 'selectModTarget': xeno.bodyModTarget = String(p.key || '__protagonist__'); return xeno;
                 case 'selectCogModTarget': xeno.cogModTarget = String(p.key || '__protagonist__'); return xeno;

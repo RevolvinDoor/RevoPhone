@@ -67,7 +67,9 @@ test('刷新严格三人三图，只有喜欢后才扩写、入角色与状态�
   assert.equal(thread.storyChatKey, 'card:a|a'); assert.equal(thread.messages.length, 1);
   const person = b.getSoul().candidates.find(c => c.id === id);
   assert.ok(person.accepted); assert.ok(person.persona.includes('开朗细心'));
-  assert.ok(b.settings.routes.some(r => r.name === person.name));
+  const role = b.settings.routes.find(r => r.name === person.name);
+  assert.equal(role.persona, person.persona);
+  assert.equal(role.appearance || '', '', '中文外观留在当前状态，不能作为固定绘图 Tag');
   const status = b.settings.xeno.targets.find(t => t.name === person.name);
   assert.equal(status.appearance, '银发绿瞳'); assert.equal(status.outfit.outerwear, '蓝色长裙与旅行外套');
   await host.accept(id); assert.equal(requests.length, 2); assert.equal((await b.chats.get(thread.id)).messages.length, 1);

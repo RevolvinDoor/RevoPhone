@@ -8,7 +8,7 @@ import {currentDm} from './core/chats.js';
 import {storyLines} from './core/moments.js';
 import {activeChatPreset, cleanTagged} from './core/chat.js';
 import {cardRoutes, findRoute, roleTypeOf} from './core/routes.js';
-import {ensureTarget, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
+import {ensureTarget, writeBodyLook, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
 import {searchStoryMessages} from './host-tt.js';
 import {buildMallRestockRequest, parseSkinSuitApparel, readEquipmentDrafts} from './core/xeno-restock.js';
 import {evidenceLine} from './core/status-history.js';
@@ -158,7 +158,6 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     const personaParts = [];
     if (protRoute?.name) personaParts.push(`角色App绑定主角名：${protRoute.name}`);
     if (protRoute?.persona?.trim()) personaParts.push(`角色App主角资料：${replaceMacros(protRoute.persona).trim()}`);
-    if (protRoute?.appearance?.trim()) personaParts.push(`角色App主角外貌：${replaceMacros(protRoute.appearance).trim()}`);
     if (userPersona().trim()) personaParts.push(`酒馆当前用户人设：${replaceMacros(userPersona()).trim()}`);
     const personaSection = personaParts.length ? `【主角/用户人设参考（若角色卡或世界书对主角有专门设定，以角色卡设定为最高优先）】\n${personaParts.join('\n')}` : '';
 
@@ -324,16 +323,17 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
           const matchedRoute = findRoute(scopedRoutes, name);
           if (matchedRoute && roleTypeOf(matchedRoute) === 'narrator') continue;
           const isProt = (matchedRoute && roleTypeOf(matchedRoute) === 'protagonist') || kind.includes('主角') || name === xeno.protagonist.name || name === userName();
-          const ent = isProt ? xeno.protagonist : ensureTarget(xeno, name);
+          const ent = isProt ? xeno.protagonist : ensureTarget(xeno, matchedRoute?.name || name);
           if (isProt) {
             xeno.protagonistCleared = false;
-            if (name) ent.name = name;
+            if (name) ent.name = matchedRoute?.name || name;
           }
           if (identity) ent.identity = identity;
-          if (GENDERS.includes(gender)) ent.gender = gender;
-          if (appearance) ent.appearance = appearance;
-          if (bodyBuild) ent.bodyBuild = bodyBuild;
-          if (physiology) ent.physiology = physiology;
+          if (!ent.livingMount.layers.length) {
+            if (GENDERS.includes(gender)) ent.gender = gender;
+            writeBodyLook(xeno, ent, {appearance, bodyBuild}, {story:true});
+            if (physiology) ent.physiology = physiology;
+          }
           count++;
         }
         const withOrgans = applyXenoUpdateFromText(xeno, raw.replace(/<xeno_update\b[^>]*>[\s\S]*?<\/xeno_update\s*>/gi, ''), {

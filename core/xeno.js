@@ -1,3 +1,4 @@
+import {englishPhotoTags} from './photo-tags.js';
 import {normalizeVnPortrait} from './vn-portraits.js';
 // Core state, status-bar engine, wardrobe/mall catalog logic, and SillyTavern prompt injection for RevoPhone's
 // three new apps: 1. 异构终端 (xeno), 2. 衣柜 (wardrobe), 3. 购物商城 (mall).
@@ -460,7 +461,7 @@ export function normalizeXeno(raw) {
     ? rawBodyTarget
     : '__protagonist__';
   const rawCogTarget = raw.cogModTarget ?? (raw.modTarget && raw.modTarget !== '__protagonist__' ? raw.modTarget : '');
-  const cogModTarget = targets.some(t => t.name === rawCogTarget)
+  const cogModTarget = rawCogTarget === '__protagonist__' || targets.some(t => t.name === rawCogTarget)
     ? rawCogTarget
     : (selectedTarget || '__protagonist__');
   const rawPresets = Array.isArray(raw.presets) && raw.presets.length
@@ -711,13 +712,13 @@ export function cleanBaselineProtagonist(prot, state = null) {
     id: '__protagonist__',
     name: p.name,
     identity: p.identity,
-    gender: snap?.gender || p.gender,
-    appearance: snap?.appearance || p.appearance,
-    bodyBuild: snap?.bodyBuild || p.bodyBuild,
-    physiology: snap?.physiology || p.physiology,
+    gender: snap?.gender ?? p.gender,
+    appearance: snap?.appearance ?? p.appearance,
+    bodyBuild: snap?.bodyBuild ?? p.bodyBuild,
+    physiology: snap?.physiology ?? p.physiology,
     originalBody: p.originalBody,
     currentBody: p.originalBody,
-    voiceRole: snap?.voiceRole || p.voiceRole,
+    voiceRole: snap?.voiceRole ?? p.voiceRole,
     outfit: p.outfit,
     portraitData: p.portraitData
   }, true);
@@ -804,20 +805,8 @@ export function syncXenoWithRoutes(xeno, routes = [], cardKey = '') {
   }
   if (cleanCardKey) out.cardKey = cleanCardKey;
 
-  const savedCardProt = out.cardKey ? out.cardProtagonists?.[out.cardKey] : null;
-  if (savedCardProt && !out.protagonistCleared) {
-    if (!out.protagonist.name && savedCardProt.name) out.protagonist.name = savedCardProt.name;
-    if (!out.protagonist.identity && savedCardProt.identity) out.protagonist.identity = savedCardProt.identity;
-    if (!out.possession.active && !out.fusion.active) {
-      if (!out.protagonist.gender && savedCardProt.gender) out.protagonist.gender = savedCardProt.gender;
-      if (!out.protagonist.appearance && savedCardProt.appearance) out.protagonist.appearance = savedCardProt.appearance;
-      if (!out.protagonist.bodyBuild && savedCardProt.bodyBuild) out.protagonist.bodyBuild = savedCardProt.bodyBuild;
-      if (!out.protagonist.physiology && savedCardProt.physiology) out.protagonist.physiology = savedCardProt.physiology;
-      if (!out.protagonist.originalBody && savedCardProt.originalBody) out.protagonist.originalBody = savedCardProt.originalBody;
-      if (!out.protagonist.voiceRole && savedCardProt.voiceRole) out.protagonist.voiceRole = savedCardProt.voiceRole;
-    }
-  }
-
+  // Card baselines are read on a card switch or session initialization. Replaying them on
+  // every render would undo an intentional clear or a floor rollback in the current chat.
   const protRoute = list.find(r => r?.name?.trim() && roleTypeOf(r) === 'protagonist');
   if (protRoute && !out.protagonistCleared) {
     const pName = clip(protRoute.name, 80);
@@ -827,12 +816,6 @@ export function syncXenoWithRoutes(xeno, routes = [], cardKey = '') {
       out.protagonist = normalizeEntity({...out.protagonist, ...pooled, id: '__protagonist__', name: pName}, true);
     } else {
       out.protagonist.name = pName;
-    }
-    if (protRoute.persona?.trim() && !out.protagonist.identity) {
-      out.protagonist.identity = clip(protRoute.persona, 300);
-    }
-    if (protRoute.appearance?.trim() && !out.possession.active && !out.fusion.active && !out.protagonist.appearance) {
-      out.protagonist.appearance = clip(protRoute.appearance, 1000);
     }
   }
 
@@ -847,21 +830,8 @@ export function syncXenoWithRoutes(xeno, routes = [], cardKey = '') {
     const name = clip(r.name, 80);
     if (!name || seen.has(name)) continue;
     seen.add(name);
-    let ent = pool.get(name);
-    if (!ent) {
-      ent = normalizeEntity({
-        name,
-        identity: clip(r.persona, 300),
-        appearance: clip(r.appearance, 1000) || ''
-      }, false);
-    } else {
-      if (r.persona?.trim() && !ent.identity) {
-        ent.identity = clip(r.persona, 300);
-      }
-      if (r.appearance?.trim() && !ent.appearance) {
-        ent.appearance = clip(r.appearance, 1000);
-      }
-    }
+    // A role may exist before the first persisted status. Give read-only views the same id.
+    const ent = pool.get(name) || normalizeEntity({name, id: r.id ? 'role:' + r.id : ''});
     pool.set(name, ent);
     activeTargets.push(ent);
   }
@@ -1959,17 +1929,59 @@ export function xenoResetProtagonist(state, {resetTargets = false} = {}) {
   return next;
 }
 
+/** Preserve a target's id, status and active bindings when either editor renames it. */
+export function renameXenoTarget(state, oldName, newName) {
+  if (!oldName || oldName === newName) return;
+  if (!isValidRoleName(newName) || newName === '__protagonist__' || newName === '旁白') throw Error('请填写有效的角色名');
+  const entries = [...state.targets, ...state.targetPool];
+  if (newName === state.protagonist.name || entries.some(t => t.name === newName)) throw Error('已有同名角色，请换一个名字');
+  for (const t of entries) if (t.name === oldName) t.name = newName;
+  for (const key of ['selectedTarget','wardrobeTarget','bodyModTarget','cogModTarget']) {
+    if (state[key] === oldName) state[key] = newName;
+  }
+  for (const link of [state.possession, state.fusion, state.parasite.bodyHost, ...state.parasite.scions]) {
+    if (link?.targetName === oldName) link.targetName = newName;
+  }
+  for (const anchor of state.possession.anchors) if (anchor.name === oldName) anchor.name = newName;
+  for (const person of [state.protagonist, ...entries]) {
+    if (person.voiceRole === oldName) person.voiceRole = newName;
+    for (const entry of person.voreStorage) if (entry.preyName === oldName) entry.preyName = newName;
+  }
+}
+
+/** Identity and drawing tags stay personal when two characters share a body. */
+export function writeBodyLook(state, entity, patch, {story = false} = {}) {
+  const host = state.possession.active && state.targets.find(t => t.name === state.possession.targetName);
+  const linked = host && (entity === host ? state.protagonist : entity === state.protagonist ? host : null);
+  const people = linked ? [entity, linked] : [entity];
+  for (const field of ['appearance', 'bodyBuild']) {
+    if (patch[field] === undefined || (story && !patch[field])) continue;
+    const value = clip(patch[field], 1000);
+    const locked = people.find(p => p.statusLocks?.[field] && value !== p[field]);
+    if (locked) {
+      if (story) continue;
+      throw Error('请先解锁' + (locked.name || '主角') + '的' + (field === 'appearance' ? '外貌' : '体型'));
+    }
+    for (const person of people) person[field] = value;
+    if (entity === state.protagonist && value) state.protagonistCleared = false;
+  }
+}
+
 export function xenoApplyBodyMod(state, {targetKey = '__protagonist__', patch = {}}) {
   const next = normalizeXeno(state);
-  const entity = getEntity(next, targetKey) || next.protagonist;
+  const entity = getEntity(next, targetKey);
+  if (!entity) throw Error('该角色已不存在，请重新打开编辑');
+  writeBodyLook(next, entity, patch);
   if (entity === next.protagonist && (patch.name || patch.identity || patch.gender || patch.appearance || patch.bodyBuild || patch.physiology)) {
     next.protagonistCleared = false;
   }
-  if (patch.name !== undefined) entity.name = clip(patch.name, 80);
+  if (patch.name !== undefined) {
+    const name = clip(patch.name, 80);
+    if (entity !== next.protagonist) renameXenoTarget(next, entity.name, name);
+    else entity.name = name;
+  }
   if (patch.identity !== undefined) entity.identity = clip(patch.identity, 300);
   if (patch.gender !== undefined) entity.gender = GENDERS.includes(patch.gender) ? patch.gender : '';
-  if (patch.appearance !== undefined) entity.appearance = clip(patch.appearance, 1000);
-  if (patch.bodyBuild !== undefined) entity.bodyBuild = clip(patch.bodyBuild, 1000);
   if (patch.physiology !== undefined) entity.physiology = clip(patch.physiology, 1000);
   if (patch.originalBody !== undefined) entity.originalBody = clip(patch.originalBody, 160);
   if (patch.currentBody !== undefined) entity.currentBody = clip(patch.currentBody, 160);
@@ -1986,12 +1998,10 @@ export function xenoApplyBodyMod(state, {targetKey = '__protagonist__', patch = 
   // If protagonist is currently possessing this target's body, sync the physical body fields between target and protagonist
   if (next.possession.active && next.possession.targetName) {
     const possTarget = next.targets.find(t => t.name === next.possession.targetName);
-    if (possTarget && entity === possTarget) {
+    if (possTarget && entity === possTarget && (patch.gender !== undefined || patch.physiology !== undefined)) {
       syncPossessionEntities(next, possTarget);
     } else if (possTarget && entity === next.protagonist) {
       if (patch.gender && GENDERS.includes(patch.gender)) possTarget.gender = patch.gender;
-      if (patch.appearance !== undefined) possTarget.appearance = entity.appearance;
-      if (patch.bodyBuild !== undefined) possTarget.bodyBuild = entity.bodyBuild;
       if (patch.physiology !== undefined) possTarget.physiology = entity.physiology;
       if (patch.voiceRole !== undefined) possTarget.voiceRole = entity.voiceRole;
       if (patch.predatorTail) possTarget.predatorTail = entity.predatorTail;
@@ -2199,7 +2209,7 @@ export function xenoDrawTagsFor(xeno, name) {
 }
 
 /** Builds a full-body current-state portrait prompt (Danbooru tags + effective appearance/body/equipment/vore/alienation). */
-export function buildEntityPortraitPrompt(xeno, entity) {
+export function buildEntityPortraitPrompt(xeno, entity, routes = []) {
   const state = normalizeXeno(xeno);
   const e = normalizeEntity(entity, entity?.id === '__protagonist__');
   const view = effectiveEntityView(state, e, {forDrawing: true});
@@ -2209,7 +2219,11 @@ export function buildEntityPortraitPrompt(xeno, entity) {
   const isFuta = view.gender === '扶她'
     || (state.possession?.active && state.possession.organSync && !(wear.lowerBodyMode === 'replace' && ['female', 'none'].includes(wear.lowerBodyType))
       && (e.id === '__protagonist__' || e.name === state.possession.targetName));
-  if (view.gender === '男') tags.push('1boy, solo, full body');
+  // Keep fixed tags available as a fallback without writing them into the live status.
+  const owner = e.id === '__protagonist__' && state.possession.active ? state.possession.targetName : e.name;
+  const fixed = !wear.body && !view.appearance && !(e.id === '__protagonist__' && state.fusion.active)
+    ? englishPhotoTags(findRoute(routes, owner)?.appearance) : '';
+  if (view.gender === '男' || (!view.gender && /\b1boy\b/i.test(fixed))) tags.push('1boy, solo, full body');
   else tags.push('1girl, solo, full body');
 
   const equipTags = xenoDrawTagsFor(state, e.id === '__protagonist__' ? '__protagonist__' : e.name);
@@ -2225,6 +2239,7 @@ export function buildEntityPortraitPrompt(xeno, entity) {
   }
   const cleanDesc = s => String(s || '').replace(/【[^】]*】/g, ' ').replace(/\s+/g, ' ').trim();
   if (cleanDesc(view.appearance)) tags.push(cleanDesc(view.appearance));
+  else if (fixed) tags.push(...fixed.split(', ').filter(t => !/^(?:1girl|1boy|solo|full body)$/i.test(t)));
   if (cleanDesc(view.bodyBuild)) tags.push(cleanDesc(view.bodyBuild));
   if (!e.outfit.outerwearItemId && e.outfit.outerwear && e.outfit.outerwear !== '无') tags.push(e.outfit.outerwear);
   if (!e.outfit.underwearItemId && e.outfit.underwear && !/真空|无/.test(e.outfit.underwear)) tags.push(e.outfit.underwear);
@@ -2493,17 +2508,16 @@ export function applyXenoUpdateFromText(state, text, options = {}) {
       if (isProt) {
         ent = next.protagonist;
         next.protagonistCleared = false;
-        if (name && name !== '主角') ent.name = clip(name, 80);
+        if (name && name !== '主角') ent.name = clip(matchedRoute?.name || name, 80);
       } else {
-        ent = ensureTarget(next, name);
+        ent = ensureTarget(next, matchedRoute?.name || name);
       }
       if (!ent) continue;
       if (identity) ent.identity = clip(identity, 300);
       // A worn layer describes the visible body, not a change to the wearer's base profile.
       if (!ent.livingMount.layers.length) {
         if (GENDERS.includes(gender)) ent.gender = gender;
-        if (appearance) ent.appearance = clip(appearance, 1000);
-        if (bodyBuild) ent.bodyBuild = clip(bodyBuild, 1000);
+        writeBodyLook(next, ent, {appearance, bodyBuild}, {story:true});
         if (physiology) ent.physiology = clip(physiology, 1000);
       }
       changed = true;
@@ -2513,7 +2527,8 @@ export function applyXenoUpdateFromText(state, text, options = {}) {
     const route = findRoute(routes, target);
     if (route && roleTypeOf(route) === 'narrator') return null;
     if (['主角', '__protagonist__', next.protagonist.name, protNameHint].filter(Boolean).includes(target)) return next.protagonist;
-    return next.targets.find(entity => entity.id === target || entity.name === target);
+    if (route && roleTypeOf(route) === 'protagonist') return next.protagonist;
+    return next.targets.find(entity => entity.id === target || entity.name === (route?.name || target));
   }, entity => effectiveEntityView(next, entity)) || changed;
   if (changed && next.cardKey && !next.protagonistCleared && (next.protagonist.name || next.protagonist.appearance || next.protagonist.bodyBuild || next.protagonist.physiology || next.protagonist.identity)) {
     next.cardProtagonists[next.cardKey] = cleanBaselineProtagonist(next.protagonist, next);
@@ -2569,7 +2584,6 @@ export function extractCardProtagonistProfile(ctx, routes = [], cardKey = '') {
 
   const personaText = replaceMacros(ctx?.powerUserSettings?.persona_description || '').trim();
   const routePersona = replaceMacros(protRoute?.persona || '').trim();
-  const routeAppearance = replaceMacros(protRoute?.appearance || '').trim();
 
   const combinedCardProtText = [...protBookBlocks, ...cardSections].join('\n').trim();
   const sourceText = [combinedCardProtText, routePersona, personaText].filter(Boolean).join('\n');
@@ -2596,19 +2610,17 @@ export function extractCardProtagonistProfile(ctx, routes = [], cardKey = '') {
   if (/扶她|双性|futa/i.test(rawGender)) gender = '扶她';
   else if (/女|female|1girl|girl|woman/i.test(rawGender)) gender = '女';
   else if (/男|male|1boy|boy|man/i.test(rawGender)) gender = '男';
-  else if (/扶她|futanari/i.test(combinedCardProtText || routeAppearance || personaText)) gender = '扶她';
-  else if (/\b(?:1girl|female)\b|女主角|少女|女学生|美少女/i.test(combinedCardProtText || routeAppearance || personaText)) gender = '女';
-  else if (/\b(?:1boy|male)\b|男主角|少年|青年|男学生/i.test(combinedCardProtText || routeAppearance || personaText)) gender = '男';
+  else if (/扶她|futanari/i.test(combinedCardProtText || personaText)) gender = '扶她';
+  else if (/\b(?:1girl|female)\b|女主角|少女|女学生|美少女/i.test(combinedCardProtText || personaText)) gender = '女';
+  else if (/\b(?:1boy|male)\b|男主角|少年|青年|男学生/i.test(combinedCardProtText || personaText)) gender = '男';
 
   const identity = clip(
-    pickField(/(?:^|\n)\s*[-*•]?\s*(?:身份|职业|定位|头衔|背景身份)\s*[:：]\s*([^\n｜|]{1,120})/i)
-    || (routePersona && routePersona.length <= 120 && !routePersona.includes('\n') ? routePersona : ''),
+    pickField(/(?:^|\n)\s*[-*•]?\s*(?:身份|职业|定位|头衔|背景身份)\s*[:：]\s*([^\n｜|]{1,120})/i),
     300
   );
 
   let appearance = clip(
-    pickField(/(?:^|\n)\s*[-*•]?\s*(?:外貌特征|外貌|外观|容貌|长相|面容|样貌|颜值)\s*[:：]\s*([^\n]{2,500})/i)
-    || routeAppearance,
+    pickField(/(?:^|\n)\s*[-*•]?\s*(?:外貌特征|外貌|外观|容貌|长相|面容|样貌|颜值)\s*[:：]\s*([^\n]{2,500})/i),
     1000
   );
   if (!appearance && combinedCardProtText && combinedCardProtText.length <= 360) {

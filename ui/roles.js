@@ -6,6 +6,7 @@ import {VOICE_GENDERS, VOICE_AGES, VOICE_LANGUAGES, poolLine, readPoolFile, pool
 import {ROLE_TYPES, ROLE_TYPE_OPTIONS, roleTypeOf} from '../core/routes.js';
 import {saveFile} from '../download.js';
 import {icon, halo} from './icons.js';
+import {effectiveEntityView} from '../core/xeno.js';
 import {openVoiceListPicker} from './voice-picker.js';
 
 function barcode(seed) {
@@ -18,7 +19,31 @@ const number = i => 'No.' + String(i + 1).padStart(3, '0');
 
 export function rolesApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'roles'), drafts = new Map(), voiceNames = new Map();
-  let current = null, lastCard = api.phoneSpace?.()?.key || '';
+  const scope = () => JSON.stringify([api.phoneSpace?.()?.key || '', api.statusChatKey?.() || '']);
+  let current = null, lastScope = scope();
+  const originals = new Map();
+  // An open voice editor may outlive a picture registration or a terminal edit.
+  function syncProfile(draft, saved) {
+    const before = originals.get(saved.id);
+    if (before) {
+      for (const key of ['name', 'roleType', 'persona', 'appearance', 'storyAppearance']) {
+        if (draft[key] === before[key]) draft[key] = saved[key];
+      }
+    }
+    originals.set(saved.id, saved);
+    return draft;
+  }
+  function liveStatus(state, route) {
+    if (!route || roleTypeOf(route) === 'narrator' || !state.xeno) return '';
+    const {xeno} = state;
+    const entity = roleTypeOf(route) === 'protagonist' ? xeno.protagonist : xeno.targets.find(t => t.name === route.name);
+    if (!entity) return '';
+    const view = effectiveEntityView(xeno, entity);
+    const text = [view.identity, view.appearance, view.bodyBuild].filter(Boolean).join(' · ') || '尚未记录身份和外观';
+    return `<button type="button" class="group role-status-link" data-action="open-status" data-person="${esc(entity.id)}">
+      <strong>当前角色状态 · ${esc(entity.name || '主角')}${icon('next')}</strong>
+      <span>${esc(text)}</span><small>${esc(view.outfitText)}</small><small>${esc(view.voiceStateText)}</small></button>`;
+  }
   const changed = () => { const el = v.root.querySelector('[data-save-state]'); if (el) el.textContent = '未保存'; };
   // A MiMo voice description can run to a few sentences: cards show its start, the editor shows it whole.
   const voiceLabel = voice => { const name = voiceNames.get(voice) || favorites().find(f => f.voice === voice)?.name || voice; return name.length > 16 ? name.slice(0, 15) + '…' : name; };
@@ -49,8 +74,8 @@ export function rolesApp(ctx) {
   }
 
   function renderEditor() {
-    const r = current, c = api.getState().connections[r.engine], schema = api.engineSchema(r.engine);
-    const saved = api.getState().routes.findIndex(x => x.id === r.id), pending = api.pendingRole() === r.name && !!r.name;
+    const r = current, state = api.getState(), c = state.connections[r.engine], schema = api.engineSchema(r.engine);
+    const saved = state.routes.findIndex(x => x.id === r.id), pending = api.pendingRole() === r.name && !!r.name;
     const voiced = !!r.voice, model = r.model || c.model, rType = roleTypeOf(r);
     const mimo = r.engine !== 'mimo' ? '' : /voicedesign$/.test(model) ? 'design' : /voiceclone$/.test(model) ? 'clone' : 'preset';
     v.draw(heading(r.id ? '角色配音' : '新增角色', '', 'Voice Route')
@@ -83,8 +108,14 @@ export function rolesApp(ctx) {
           ${field('模型', hasModelDirectory(r.engine) ? voiceModelField(schema, r.model || '', true) : select('model', r.model || '', [['', '跟随引擎 · ' + c.model], ...schema.models.map(m => [m.id, m.title || m.id, !m.supported])]))}
           ${languageField('language', r.language || '', true, typedLanguages(api.getState()))}
         </div></details>
-        <details data-group="role-persona"><summary>角色资料<small class="fold-note">${r.persona?.trim() ? r.persona.trim().length + ' 字' : '没写（读角色卡）'}</small></summary><div class="fold-body">${field('角色资料', textArea('persona', r.persona || '', 'rows="4" maxlength="4000" placeholder="例如：Hina，17 岁，学生会会长，嘴硬心软，和小春是青梅竹马"'), '聊天、论坛、朋友圈、查手机和电话写这个人时用的资料：身份、性格、说话方式、和谁是什么关系。\n\n酒馆里有这个人的角色卡时，不写也会读角色卡；写了就用这里的。没出场过、也没有角色卡的人（比如只在别的卡里出现的），在这里写几句，模型就不用凭空猜了。世界书照常按名字去找，最近的剧情也一直会带上。')}</div></details>
-        <details data-group="role-look"><summary>外貌 tag<small class="fold-note">${esc(r.appearance?.trim() ? r.appearance.trim().slice(0, 24) : '没写')}</small></summary><div class="fold-body">${field('外貌 tag', textArea('appearance', r.appearance || '', 'class="code" rows="3" placeholder="例如 1girl, long silver hair, blue eyes, slender"'), '这个角色入画时会自动补上这些 tag，让长相保持一致。写英文 danbooru tag，逗号分隔，只写不会变的特征：1girl 或 1boy、发型发色、瞳色、体型、显眼的特征；衣服、表情、动作让模型按剧情写。已有作品里的角色，把识别 tag 放最前，比如 hatsune miku (vocaloid)。\n\n新角色第一次入画时，模型写的外貌会自动填到这里，可以随时改。')}${toggle('storyAppearance', '外貌随剧情变化', r.storyAppearance === true, '正文配图沿用本聊天中已记录的外貌变化，保留固定外貌和衣柜穿搭。')}</div></details>
+        <div data-live-status>${liveStatus(state, state.routes[saved])}</div>
+        <details data-group="role-persona"><summary>角色资料<small class="fold-note">${r.persona?.trim() ? r.persona.trim().length + ' 字' : '默认读角色卡'}</small></summary><div class="fold-body">
+          <p class="hint" data-keep-hint>写长期背景、性格、说话方式和关系。留空时优先读酒馆角色卡。</p>
+          ${field('角色资料', textArea('persona', r.persona || '', 'rows="4" maxlength="4000" placeholder="例如，林遥经营一家花店，性格爽快，说话简短。"'), '聊天、论坛、朋友圈、查手机和电话使用这份资料。已填资料会优先于角色卡，世界书和剧情仍按各应用设置读取。')}</div></details>
+        <details data-group="role-look"><summary>固定外貌 Tag<small class="fold-note">${esc(r.appearance?.trim() ? r.appearance.trim().slice(0, 24) : '未填写')}</small></summary><div class="fold-body">
+          <p class="hint" data-keep-hint>${/\p{Script=Han}/u.test(r.appearance || '') ? '这里有中文描述，请核对并改成英文 Tag。原内容已保留。' : '用英文逗号分隔发色、瞳色等固定特征。衣物和临时变化留给当前场景。'}</p>
+          ${field('固定外貌 Tag', textArea('appearance', r.appearance || '', 'class="code" rows="3" maxlength="2000" placeholder="例如 1girl, long silver hair, blue eyes, slender"'), '绘图用这些词保持同一角色的长相。未填时，正文配图可以在首次记录外貌时补入，之后可手动修改。')}
+          ${toggle('storyAppearance', '外貌随剧情变化', r.storyAppearance === true, '正文配图沿用本聊天中已记录的外貌变化，保留固定外貌和衣柜穿搭。')}</div></details>
         <div class="savebar" data-engine="${r.engine}"><span class="save-state" data-save-state>草稿</span>${btn('audition', icon('play', true) + '试听', 'secondary')}${btn('save-role', '保存', 'primary')}</div>
         ${pending ? `<div class="actions" data-engine="${r.engine}">${btn('continue-role', '保存并继续朗读', 'primary')}</div>` : ''}
         ${r.id ? `<div class="actions">${btn('delete-role', icon('trash') + '删除角色配音', 'text-button danger-text')}</div>` : ''}`);
@@ -231,14 +262,19 @@ export function rolesApp(ctx) {
     });
   }
 
-  function edit(id) {
+  function edit(request) {
+    const id = request?.profile || request;
     if (!current) listScroll = v.root.scrollTop;
     const saved = api.getState().routes.find(r => r.id === id);
     if (!saved) { ctx.notify('角色已不存在'); return; }
-    current = drafts.get(id) || structuredClone(saved);
+    current = syncProfile(drafts.get(id) || structuredClone(saved), saved);
     drafts.set(id, current);
     render();
     v.root.scrollTop = 0;
+    if (request?.profile) {
+      for (const el of v.root.querySelectorAll('[data-group=role-persona],[data-group=role-look]')) el.open = true;
+      v.root.querySelector('[data-live-status]')?.scrollIntoView({block:'start'});
+    }
   }
   // Starts a new draft for a speaker that appeared in chat without a voice.
   function create(name = '') {
@@ -256,9 +292,26 @@ export function rolesApp(ctx) {
   let listScroll = 0;
   v.back = () => { if (!current) return false; current = null; render(); v.root.scrollTop = listScroll; return true; };
   v.refresh = () => {
-    const key = api.phoneSpace?.()?.key || '';
-    if (key !== lastCard) { lastCard = key; current = null; }
-    if (!current) render();
+    const key = scope();
+    if (key !== lastScope) {
+      lastScope = key;
+      current = null;
+      drafts.clear();
+      originals.clear();
+    }
+    if (!current) return render();
+    if (!current.id) return;
+    const state = api.getState(), saved = state.routes.find(r => r.id === current.id);
+    if (!saved) {
+      drafts.delete(current.id); originals.delete(current.id);
+      current = null;
+      return render();
+    }
+    const before = {...current};
+    syncProfile(current, saved);
+    if (Object.keys(current).some(k => before[k] !== current[k])) return render();
+    const preview = v.root.querySelector('[data-live-status]');
+    if (preview) preview.innerHTML = liveStatus(state, saved);
   };
 
   v.on('change', '[data-field=autoVoice]', el => { api.updateGeneral({autoVoice: el.checked}); ctx.notify(el.checked ? '新角色第一次说话时会自动挑音色' : '已关闭自动挑音色'); });
@@ -277,6 +330,7 @@ export function rolesApp(ctx) {
       case 'read-voice-models': await readVoiceModels(el, api, current.engine, api.getState().connections[current.engine], ctx.notify); break;
       case 'add-role': create(); break;
       case 'edit-role': edit(el.dataset.id); break;
+      case 'open-status': ctx.open('character-status', el.dataset.person); break;
       case 'route-engine':
         current = api.switchRouteEngine(current, el.dataset.engine);
         drafts.set(current.id || 'new', current);
@@ -285,16 +339,26 @@ export function rolesApp(ctx) {
         break;
       case 'save-role':
       case 'continue-role': {
+        const draft = current, key = lastScope;
+        if (key !== scope()) throw Error('聊天已切换，请重新打开角色');
         // An 别名 that is another role's name: that role was this one all along, so it can be merged in.
         const aliases = api.cleanAliases(current.aliases, current.name);
         const twins = api.getState().routes.filter(x => x.id !== current.id && aliases.includes(x.name));
         if (twins.length && await ctx.confirm(`把「${twins.map(x => x.name).join('」「')}」合并进来？`, `${twins.length > 1 ? '这些名字' : '这个名字'}现在是单独的角色。合并后删掉${twins.length > 1 ? '它们' : '它'}，以后都用「${current.name.trim()}」的音色。`)) {
-          for (const x of twins) { api.deleteRoute(x.id); drafts.delete(x.id); }
+          if (key !== scope() || current !== draft) throw Error('聊天或角色已切换，请重新打开角色');
+          for (const x of twins) { api.deleteRoute(x.id); drafts.delete(x.id); originals.delete(x.id); }
         }
+        if (key !== scope() || current !== draft) throw Error('聊天或角色已切换，请重新打开角色');
         const previous = current.id || 'new';
+        if (current.id) {
+          const saved = api.getState().routes.find(r => r.id === current.id);
+          if (!saved) throw Error('该角色已不存在');
+          syncProfile(current, saved);
+        }
         current = api.saveRoute(current);
         drafts.delete(previous);
         drafts.set(current.id, current);
+        originals.set(current.id, structuredClone(current));
         render();
         v.root.querySelector('[data-save-state]').textContent = '已保存';
         ctx.notify('角色配音已保存');
@@ -302,14 +366,18 @@ export function rolesApp(ctx) {
         break;
       }
       case 'audition': api.audition(current); break;
-      case 'delete-role':
+      case 'delete-role': {
+        const draft = current;
         if (await ctx.confirm('删除角色配音？', '其他角色的音色和预设会保留。')) {
-          api.deleteRoute(current.id);
-          drafts.delete(current.id);
+          if (current !== draft || scope() !== lastScope) throw Error('聊天或角色已切换，请重新打开角色');
+          api.deleteRoute(draft.id);
+          drafts.delete(draft.id);
+          originals.delete(draft.id);
           current = null;
           render();
         }
         break;
+      }
       case 'pick-voice': pickVoice(); break;
       case 'voice-pool': poolSheet(); break;
       case 'pool-add': addToPool(current); break;
@@ -319,7 +387,11 @@ export function rolesApp(ctx) {
         await v.busy(el, async () => {
           el.textContent = '正在挑…';
           const route = await api.autoPickVoice(name);
-          current = structuredClone(route); drafts.set(route.id, current);
+          if (current?.id !== route.id || scope() !== lastScope) return;
+          const fields = ['persona','appearance','storyAppearance'].filter(key => current[key] !== originals.get(route.id)?.[key]);
+          current = {...structuredClone(route), ...Object.fromEntries(fields.map(key => [key,current[key]]))};
+          originals.set(route.id, route);
+          drafts.set(route.id, current);
           render(); ctx.notify(`给「${name}」重新挑了：${route.autoName || route.voice}`);
         });
         break;
