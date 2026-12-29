@@ -351,6 +351,23 @@ export function applyImageConnection(draw, engine) {
 }
 
 const text = (value, max) => String(value ?? '').slice(0, max);
+const STYLE_TEXT_LIMIT = 4000;
+const STYLE_FIELDS = Object.entries({artist:'画师串', positive:'固定正面', negative:'固定负面'});
+
+/** Check explicit writes before normalization applies its legacy storage limits. */
+export function validateStyleLengths(styles) {
+  if (!Array.isArray(styles)) return;
+  for (const style of styles) {
+    for (const [key, label] of STYLE_FIELDS) {
+      const length = String(style?.[key] ?? '').length;
+      if (length > STYLE_TEXT_LIMIT) {
+        const name = text(style.name, 60) || '未命名';
+        throw Error(`画风「${name}」的${label}长度为 ${length}，本地上限为 ${STYLE_TEXT_LIMIT}（按 UTF-16 代码单元计算）。请缩短后重试。`);
+      }
+    }
+  }
+}
+
 /** An entry's engines: kept only when it is some of them (all or none means every engine). */
 const entryEngines = value => { const list = DRAW_ENGINES.filter(x => Array.isArray(value) && value.includes(x)); return list.length && list.length < DRAW_ENGINES.length ? {engines: list} : {}; };
 /** Whether an entry is sent with this engine. */
@@ -385,7 +402,8 @@ export function normalizeDraw(value) {
   }
   d.vibe = normalizeVibeSettings(d.vibe);
   d.params = normalizeDrawParams(d.params);
-  d.styles = (Array.isArray(d.styles) && d.styles.length ? d.styles : base.styles).map(s => ({id: String(s.id || crypto.randomUUID()), name: text(s.name, 60) || '画风', artist: text(s.artist, 4000), positive: text(s.positive, 4000), negative: text(s.negative, 4000),
+  d.styles = (Array.isArray(d.styles) && d.styles.length ? d.styles : base.styles).map(s => ({id: String(s.id || crypto.randomUUID()), name: text(s.name, 60) || '画风',
+    artist: text(s.artist, STYLE_TEXT_LIMIT), positive: text(s.positive, STYLE_TEXT_LIMIT), negative: text(s.negative, STYLE_TEXT_LIMIT),
     ...(s.params && typeof s.params === 'object' ? {params: styleParams({...d.params, ...s.params})} : {})}));
   d.activeStyle = d.styles.some(s => s.id === d.activeStyle) ? d.activeStyle : d.styles[0].id;
   // From before 画风 kept parameters: the one in use keeps the parameters in use now.
