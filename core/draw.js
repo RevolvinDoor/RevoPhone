@@ -22,6 +22,7 @@ import {terminalState, equippedAbilities} from './abilities.js';
 import {headDrawingTags} from './xeno-wear.js';
 import {xenoDrawTagsFor, getEntity, resolveWear, effectiveEntityView} from './xeno.js';
 import {normalizeComic, comicGuide, hasComicPage, compileComicPage} from './comic.js';
+import {englishPhotoTags} from './photo-tags.js';
 
 const xenoDrawingRule = settings => settings.xeno?.enabled
   ? '【绘图排除规则】禁止描绘寄生的背面巨躯、无头巨躯及其展开、收回、身体镶嵌过程；不得将相关结构写入场景标签、人物标签或自然语言绘图描述。剧情提及时，绘图只表现角色本身的独立完整身体、正常四肢、外貌与当前着装，忽略巨躯附加形态；以巨躯为主体的画面改选其他剧情画面。本规则仅约束图片，正文剧情和异构状态照常保留。'
@@ -1052,10 +1053,20 @@ export function storyPictureInputs(settings, chat, id, tag) {
       for (const picture of parsePictures(before)) changes.push(...(picture.spec?.changes || []));
     }
   }
-  return pictureInputs(settings, tag, text, changes);
+  // Older profiles sometimes stored Chinese status text as fixed tags. Only use a
+  // validated line from this block, keyed by the exact name before loose matching.
+  const storyRoles = new Map();
+  for (const line of tag.spec?.register || []) {
+    if (storyRoles.has(line.name) || !tag.spec.cast.some(c => c.name === line.name)) continue;
+    const role = settings.routes.find(r => r.name === line.name);
+    if (!role || isPlaceholderRole(role.name) || !/\p{Script=Han}/u.test(role.appearance)) continue;
+    const appearance = englishPhotoTags(line.appearance);
+    if (appearance) storyRoles.set(role.name, drawingRoute(settings, {...role, appearance}));
+  }
+  return pictureInputs(settings, tag, text, changes, storyRoles);
 }
 
-export function pictureInputs(settings, tag, text = '', history = []) {
+export function pictureInputs(settings, tag, text = '', history = [], storyRoles) {
   const draw = settings.draw, style = activeStyle(draw), spec = tag.spec;
   const sized = {...draw.params, ...sizeFor(draw.params, spec?.size)};
   const params = draw.guard ? guardParams(sized) : sized;
@@ -1095,7 +1106,7 @@ export function pictureInputs(settings, tag, text = '', history = []) {
     return cell;
   };
   const characters = spec.cast.map(c => {
-    const role = roles.find(r => sameName(r.name, c.name));
+    const role = storyRoles?.get(c.name) || roles.find(r => sameName(r.name, c.name));
     const fixed = role?.appearance || spec.register.find(x => sameName(x.name, c.name))?.appearance || '';
     const xenoTags = xenoDrawTagsFor(settings?.xeno, c.name);
     const look = appearanceFor(role, mergeTags(soloTags(fixed), xenoTags), c.tags, c.negative);

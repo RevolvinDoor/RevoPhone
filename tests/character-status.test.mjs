@@ -5,7 +5,7 @@ import {normalizeXeno, effectiveEntityView, applyXenoUpdateFromText, xenoPromptP
   xenoEquipItem, xenoUnequipSlot, xenoUpdateMountOption, defaultXenoPreset, extractCardProtagonistProfile,
   buildEntityPortraitPrompt, syncXenoWithRoutes} from '../core/xeno.js';
 import {createPictureHost} from '../host-pictures.js';
-import {storyPictureInputs, parsePictures} from '../core/draw.js';
+import {pictureInputs, storyPictureInputs, parsePictures} from '../core/draw.js';
 import {MemoryStore} from './helpers.mjs';
 import {freshState} from '../core/state.js';
 import {TTSBackend} from '../core/backend.js';
@@ -220,4 +220,44 @@ test('正文新外貌只登记空白英文标签，按别名归一且不改当�
   assert.equal(read().routes.length,2);
   assert.equal(read().routes.find(r=>r.id===guest.id).appearance,'silver hair, green eyes');
   assert.equal(read().xeno.targets[0].appearance,'银发');
+});
+
+test('正文配图遇到旧中文固定词，只借用本块同名英文新外貌，不写回角色或当前状态',async()=>{
+  const {api,guest,hero,read,act}=roleFixture();
+  const legacy='银色长发，绿色眼睛', weighted='1.2::black hair::, {green eyes}';
+  api.saveRoute({...guest,appearance:legacy,storyAppearance:true});
+  api.saveRoute({...hero,appearance:weighted});
+  act('editCharacterStatus',{targetKey:guest.name,field:'appearance',value:'短发'});
+  api.saveDraw({enabled:true,auto:true,mode:'inline'});
+  const mes=['<img>','场景：2girls, garden','角色：陆晴｜smile','角色：林遥｜sitting',
+    '新外貌：林遥｜brown eyes',
+    '新外貌：陆晴｜long silver hair, 1.1::green eyes::','外貌变化：陆晴｜发长｜short hair','</img>'].join('\n');
+  const chat=[{mes}], inputs=[], writes=[];
+  const host=createPictureHost({context:()=>({chat}),settings:read,notice(){},scheduleRender(){},backend:{
+    saveRoute:row=>writes.push(row),drawReady:()=>true,naiSubscription:async()=>{},drawQuote:()=>({free:true}),
+    generateImage:async input=>{inputs.push(input);throw Object.assign(Error('离线检查'),{cancelled:true});}
+  }});
+  await host.autoPictures(0);
+  assert.equal(inputs.length,1);
+  const [guestInput,heroInput]=inputs[0].characters;
+  assert.equal(guestInput.prompt,'silver hair, 1.1::green eyes::, short hair, smile');
+  assert.equal(heroInput.prompt,weighted+', sitting');
+  assert.deepEqual(writes,[]);
+  assert.equal(read().routes.find(r=>r.id===guest.id).appearance,legacy);
+  assert.equal(read().xeno.targets[0].appearance,'短发');
+  assert.match(pictureInputs(read(),parsePictures(mes)[0]).characters[0].prompt,/银色长发/);
+});
+
+test('旧中文固定词不从近似人名、其他出图块、正文或无效新外貌推断',()=>{
+  const {api,guest,read}=roleFixture();
+  api.saveRoute({...guest,appearance:'旧中文外貌'});
+  const mes='陆晴的眼睛是 amber eyes。\n<img>\n场景：garden\n新外貌：陆晴｜black hair\n</img>\n'
+    +'<img>\n场景：garden\n角色：陆晴｜wave\n新外貌：陆晴姐姐｜purple hair\n新外貌：陆晴｜she is smiling\n</img>';
+  const input=storyPictureInputs(read(),[{mes}],0,parsePictures(mes)[1]);
+  assert.equal(input.characters[0].prompt,'旧中文外貌, wave');
+  const state=read();
+  state.routes.unshift({name:'陆晴姐姐',appearance:'purple hair'});
+  const pair='<img>\n场景：2girls\n角色：陆晴｜wave\n角色：陆晴姐姐｜smile\n新外貌：陆晴｜blue hair\n</img>';
+  const {characters}=storyPictureInputs(state,[{mes:pair}],0,parsePictures(pair)[0]);
+  assert.deepEqual(characters.map(c=>c.prompt),['blue hair, wave','purple hair, smile']);
 });
