@@ -8,6 +8,7 @@ import {LEGACY_SYNC_PROMPTS} from '../core/xeno-catalog.js';
 import {storyBlocks} from '../core/story-context.js';
 import {wardrobePreview} from '../core/wardrobe-sets.js';
 import {appendOperationText} from '../host-tt.js';
+import {openOperationReview} from '../ui/operations.js';
 
 const hero = '__protagonist__', world = {key:'card:a',name:'世界',members:[]};
 const outfit = (id,name,slot='outerwear')=>({id,name,slot,owned:true,category:'apparel',source:'restock'});
@@ -167,6 +168,73 @@ test('旧默认预设迁移到六列，保留自定义内容和开关',()=>{
   Object.assign(preset.entries.find(e=>e.id==='autoSync'),{text:'自定义同步规则',enabled:false});
   assert.equal(find(preset,'autoSync').text,'自定义同步规则');
   assert.equal(find(preset,'autoSync').enabled,false);
+});
+
+// Keep the actual review listeners, backend and Tavern handoff. Only the DOM is simulated.
+function reviewPanel({b,api}) {
+  const events=[], box={value:'原稿',dispatchEvent:e=>events.push(e.type)};
+  const phone={...api,appendOperations:(review,text)=>appendOperationText(b,review,text,
+    {doc:{querySelector:()=>box},chatKey:b.activeChatKey})};
+  function open() {
+    const listeners={}, list={}, clear={dataset:{}};
+    let unsubscribe;
+    const d={live:true,onClose:fn=>{unsubscribe=fn;},close(){d.live=false;unsubscribe();},body:{
+      querySelector:s=>s==='[data-clear]'?clear:s==='[data-operation-list]'?list:{},
+      querySelectorAll:()=>[],addEventListener:(type,fn)=>{listeners[type]=fn;}
+    }};
+    openOperationReview({api:phone,dialog:()=>d,run:fn=>fn(),notify:()=>{}});
+    return {d,list,edit:(line,value)=>listeners.input({target:{dataset:{line:String(line)},value}}),
+      click:(action,value)=>listeners.click({target:{closest:()=>action==='clear'?clear:
+        {dataset:{[action]:String(value)},hasAttribute:key=>key==='data-'+action}}})};
+  }
+  return {open,box,events};
+}
+
+test('临时关闭按条目保留两种措辞，移除不串行，取消清空和追加失败不丢稿',async()=>{
+  const f=fixture(), {open,box,events}=reviewPanel(f);
+  f.wear('blue'); f.wear('hat');
+  let p=open();
+  p.edit(0,'去掉这条'); p.edit(1,'手写简洁');
+  p.click('format','detail'); p.edit(1,'手写详细');
+  p.click('remove',0); await Promise.resolve();
+  assert.ok(p.d.live);
+  p.click('clear'); p.d.close();
+  p=open();
+  assert.match(p.list.innerHTML,/手写详细/);
+  assert.doesNotMatch(p.list.innerHTML,/去掉这条/);
+  p.click('format','brief'); assert.match(p.list.innerHTML,/手写简洁/);
+  box.readOnly=true;
+  assert.throws(()=>p.click('append'),/不可用/);
+  assert.equal(box.value,'原稿'); assert.equal(f.api.operationCount(),1);
+  p.d.close(); box.readOnly=false;
+  p=open(); p.click('append');
+  assert.equal(box.value,'原稿\n手写简洁'); assert.deepEqual(events,['input']);
+  assert.equal(f.api.operationCount(),0);
+  f.act('unequipSlot',{slot:'accessories'});
+  p=open(); assert.doesNotMatch(p.list.innerHTML,/手写/);
+  p.edit(0,'新稿'); p.click('clear'); p.click('clear');
+  assert.equal(f.api.operationCount(),0); assert.equal(box.value,'原稿\n手写简洁');
+});
+
+test('手写预览不跨回复、聊天访问或操作修订，换回原状仍抵消',async()=>{
+  const f=fixture(), {open,box}=reviewPanel(f), {b,wear,api}=f;
+  b.applyXenoFloorReply(1,0,'回复'); wear('blue');
+  let p=open(); p.edit(0,'旧回复');
+  const old=f.review();
+  b.rollbackXenoOnSwipe(1,1,'回复');
+  assert.equal(p.d.live,false); assert.throws(()=>api.discardOperations(old),/重新预览/);
+  p=open(); assert.doesNotMatch(p.list.innerHTML,/旧回复/);
+  p.edit(0,'旧聊天'); p.d.close();
+  const chat=b.activeChatKey;
+  await b.switchChatXeno('card:a|B',{space:world});
+  await b.switchChatXeno(chat,{space:world});
+  p=open(); assert.doesNotMatch(p.list.innerHTML,/旧聊天/);
+  p.edit(0,'旧操作'); p.d.close();
+  wear('red'); wear('blue');
+  p=open(); assert.doesNotMatch(p.list.innerHTML,/旧操作/);
+  assert.match(p.list.innerHTML,/蓝色校服/);
+  p.d.close(); f.act('unequipSlot',{slot:'outerwear'});
+  assert.equal(api.operationCount(),0); assert.equal(box.value,'原稿');
 });
 
 test('逐条移除只改草稿，追加保留输入、触发 input 但绝不自动发送，重复和失效提交被拒绝',()=>{

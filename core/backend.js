@@ -802,6 +802,12 @@ export class TTSBackend {
         if (!this.activeChatKey) throw Error('请先打开一段正文聊天');
         return {visit,revision:this.operationRevision,rows:previewOperations(this.operationDraft,this.settings.xeno)};
     }
+    // A different reply can leave the exact same gear equipped. Invalidate the wording, not the changes.
+    #invalidateOperationPreview() {
+        if (!this.operationDraft.length) return;
+        this.operationRevision++;
+        this.emit('operations',{});
+    }
     finishOperations({visit,revision}, {remove,write} = {}) {
         checkVisit(this,visit);
         if (revision !== this.operationRevision || !this.operationCount() || this.writingOperations) {
@@ -1183,6 +1189,7 @@ export class TTSBackend {
         const floors = this.getChatFloors();
         floors[fid] ||= { before: extractXenoSession(databaseOn(this) ? this.cardState().xeno : this.settings.xeno), swipes: {} };
         if (floors[fid].activeSwipe === sid && floors[fid].texts?.[sid] === messageText) return this.cardState().xeno;
+        if (floors[fid].activeSwipe != null && floors[fid].activeSwipe !== sid) this.#invalidateOperationPreview();
         const baseSession = floors[fid].before || extractXenoSession(databaseOn(this) ? this.cardState().xeno : this.settings.xeno);
         const fresh = !databaseOn(this) && !options.replay && floors[fid].activeSwipe == null;
         const live = fresh ? extractXenoSession(this.settings.xeno) : baseSession;
@@ -1217,6 +1224,7 @@ export class TTSBackend {
     }
     /** Restores or recomputes Xeno state when the user swipes/rerolls a story floor. */
     rollbackXenoOnSwipe(floorId, swipeId = 0, messageText = '', options = {}) {
+        this.#invalidateOperationPreview();
         if (!this.getChatFloors()[String(floorId)]) return null;
         return this.replayXenoStory(floorId, swipeId, messageText, options);
     }
