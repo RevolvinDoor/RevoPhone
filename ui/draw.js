@@ -25,7 +25,7 @@ export function drawApp(ctx) {
   let tab = 'prompt', idea = '', prompt = '', negative = '', characters = [], seed = -1, results = [], current = -1, newest = false, busy = false, subscription = null, epoch = 0;
   let portrait = null, regularDraft = null;
   /** How many pictures one 生成 makes (one request each, one after another). */
-  let count = 1;
+  let count = 1, submitting = false;
   /** The tools for the shown picture: folded until asked for. */
   let toolsOpen = false;
   // ComfyUI: models, samplers and schedulers read from it (null until 读取 is pressed).
@@ -367,6 +367,13 @@ export function drawApp(ctx) {
   v.on('change', '[data-read-png]', async el => { const file = el.files?.[0]; el.value = ''; if (file) await readPng(file); });
   v.on('change', '[data-vibe-file]', async el => { const files = [...el.files]; el.value = ''; await vibes.importFiles(files); });
   v.on('click', '[data-action]', async el => {
+    // Claim the entire batch before any async dispatch, including ComfyUI and the cost dialog.
+    if (el.dataset.action === 'generate') {
+      if (submitting || busy) return;
+      submitting = true;
+      try { await generate(count); } finally { submitting = false; }
+      return;
+    }
     if (eng() === 'comfy' && await plans.click(el)) return;
     if (eng() === 'comfy' && await loras.click(el)) return;
     if (el.dataset.action?.startsWith('vibe-') && await vibes.click(el)) return;
@@ -464,7 +471,6 @@ export function drawApp(ctx) {
       case 'pick-style': pickStyle(); break;
       case 'count': count = Number(el.dataset.count) || 1; render(); break;
       case 'tools-toggle': toolsOpen = !toolsOpen; render(); break;
-      case 'generate': await generate(); break;
     }
   });
 
@@ -485,8 +491,9 @@ export function drawApp(ctx) {
     busy = true;
     render();
     const fixed = Number.isInteger(request.params?.seed) && request.params.seed >= 0;
-    const jobs = Array.from({length: n}, (_, i) => api.generateImage({...request, params: {...request.params, seed: fixed ? (request.params.seed + i) % 4294967295 : -1}, allowPaid,
-      label: request.label + (n > 1 ? ` · ${i + 1}/${n}` : '')}).then(result => {
+    const jobs = Array.from({length: n}, async (_, i) => {
+      const result = await api.generateImage({...request, params: {...request.params, seed: fixed ? (request.params.seed + i) % 4294967295 : -1}, allowPaid,
+        label: request.label + (n > 1 ? ` · ${i + 1}/${n}` : '')});
       result.request = {prompt: request.prompt, negative: request.negative, characters: request.characters};
       if (portraitJob) result.portraitJob = portraitJob;
       results.unshift(result);
@@ -494,21 +501,21 @@ export function drawApp(ctx) {
       current = 0;
       newest = true;
       if (n > 1 && i < n - 1) render();
-    }));
+    });
     const failed = (await Promise.allSettled(jobs)).find(s => s.status === 'rejected' && !s.reason?.cancelled);
-    if (failed) ctx.notify(failed.reason.message);
-    if (allowPaid && eng() === 'nai') refreshSubscription(true);
     busy = false;
     render();
+    if (failed) ctx.notify(failed.reason?.message || '绘图失败');
+    if (allowPaid && eng() === 'nai') refreshSubscription(true);
   }
-  async function generate() {
+  async function generate(n) {
     const target = portrait, d = state();
     target?.verify();
     if (target && hasComicPage(prompt)) throw Error('请为立绘填写普通插画提示词');
     if (!target && d.comic.enabled && !hasComicPage(prompt)) throw Error('请先用「帮我写」或「从剧情生成」生成漫画分镜，也可以填写 @page / @panel 分镜提示词');
     if (hasComicPage(prompt) && eng() === 'nai' && !/^nai-diffusion-5/.test(state().params.model)) throw Error('漫画模式需要 NovelAI V5，请先在参数中选择 V5');
     const s = style(), q = quote(), extra = eng() === 'nai' ? refs.payload() : {base: null, refs: []};
-    const paid = await askPaid(q, count);
+    const paid = await askPaid(q, n);
     if (paid === false || target!==portrait || v.disposed) return;
     target?.verify();
     syncCast();
@@ -525,7 +532,7 @@ export function drawApp(ctx) {
       name: target ? '立绘-'+target.name : engineName().replace(/\s+/g, ''),
       label: target ? '视觉小说立绘 · '+target.name : '绘图 App · ' + (prompt.trim().slice(0, 24) || s.name),
       ...(extra.base ? {base: extra.base} : {}), ...(extra.refs.length ? {refs: extra.refs} : {})
-    }, count, paid === true, target ? {target,style:s} : null);
+    }, n, paid === true, target ? {target,style:s} : null);
   }
   /** What a picture was drawn with, for 变体 and 增强: its own request, else what the app holds now (for a tool's picture). */
   function requestOf(result) {
