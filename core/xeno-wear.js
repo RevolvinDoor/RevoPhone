@@ -627,7 +627,7 @@ export function resolveWear(xeno, entity) {
   const headVoice = head ? text(itemVoiceRef(xeno, head.item, head), 4000) : '';
   const label = layer => layer ? `${layer.item.name}（第 ${layer.index + 1} 层）` : '本体';
   return {
-    layers, body, head, organ, headVoice, lowerBodyMode, lowerBodyType, abilities,
+    layers, body, head, organ, headVoice, lowerBodyMode, lowerBodyType, abilities, equipped,
     bodySource: label(body), headSource: label(head), organSource: organ ? label(organ) : '本体',
     headAppearance: head?.item.appearance || entity?.appearance || '',
     organAppearance: organ ? (lowerBodyMode === 'replace'

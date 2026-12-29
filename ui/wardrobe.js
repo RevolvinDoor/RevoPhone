@@ -1,3 +1,4 @@
+import {abilityControls, useAbility} from './abilities.js';
 import {editSkinForm} from './skin-form.js';
 import {currentSkin, skinOwner} from '../core/skin-form.js';
 // App 2: 衣柜 (wardrobe)
@@ -75,6 +76,7 @@ export function wardrobeApp(ctx) {
         <p class="xeno-hint">当前显性外貌：<b>${esc(view.gender || '未定')}</b> ｜ 🎙️ 声带音色：<b>${esc(view.voiceStateText)}</b></p>
         <p class="xeno-hint">身体来源：${esc(view.bodySource)}<br>头部：${esc(view.headSource)} · ${esc(view.headAppearance || '未记录')}<br>下体外观：${esc(view.lowerBodyAppearance || '尚未记录')}<br>当前状态：${esc(view.lowerBodyState || '尚未记录')} · 来源：${esc(view.organSource)}</p>
         ${view.equipmentAbilities ? `<p class="xeno-hint">装备能力及条件：<br>${esc(view.equipmentAbilities).replace(/\n/g, '<br>')}</p>` : ''}
+        ${abilityControls(view,targetKey)}
         ${view.extensionText ? `<p class="xeno-hint">有效延展设定：${esc(view.extensionText)}</p>` : ''}
         <div class="xeno-row-controls">
           <span class="xeno-hint">穿戴层次从内到外排列；脱下内层会先脱去它外面的各层。</span>
@@ -310,6 +312,7 @@ export function wardrobeApp(ctx) {
     const targetKey = xeno.wardrobeTarget || '__protagonist__';
     const entity = getEntity(xeno, targetKey) || xeno.protagonist;
 
+    if (act === 'use-ability') return useAbility(ctx,el);
     if (act === 'go-xeno') { ctx.open('xeno'); return; }
     if (act === 'go-mall') { ctx.open('mall'); return; }
     if (act === 'pick-slot') { outfitSheet(targetKey,{slot:el.dataset.slot}); return; }

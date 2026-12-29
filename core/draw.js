@@ -18,6 +18,7 @@ import {tokenBudget, counterNow, estimateTokens, countField, tagCost} from './to
 import {strength as vibeStrength} from './vibes.js';
 import {DRAW_ENGINES, DRAW_ENGINE_NAMES, defaultGpt, normalizeGpt, defaultComfy, normalizeComfy} from './image-engines.js';
 import {escapeHTML, isPlaceholderRole} from './protocol.js';
+import {terminalState, equippedAbilities} from './abilities.js';
 import {headDrawingTags} from './xeno-wear.js';
 import {xenoDrawTagsFor, getEntity, resolveWear, effectiveEntityView} from './xeno.js';
 import {normalizeComic, comicGuide, hasComicPage, compileComicPage} from './comic.js';
@@ -898,7 +899,8 @@ function drawingRoute(settings, route, includeEquipment = false) {
       const host = settings.routes.find(r => r.name === possession.targetName);
       route = {...route, appearance: host?.appearance || ''};
     }
-    const tags = includeEquipment && xenoDrawTagsFor(settings.xeno, route.name);
+    const tags = includeEquipment ? xenoDrawTagsFor(settings.xeno, route.name)
+      : terminalState(settings.xeno,entity,equippedAbilities(settings.xeno,entity,wear)).tags;
     return tags ? {...route, appearance: mergeTags(route.appearance, tags)} : route;
   }
   const view = effectiveEntityView(settings.xeno, entity, {forDrawing: true});

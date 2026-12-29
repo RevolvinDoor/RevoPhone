@@ -1,3 +1,5 @@
+import {equippedAbilities} from '../core/abilities.js';
+import {abilityControls, useAbility} from './abilities.js';
 // App 1: 异构终端 (xeno)
 import {createView, esc, heading, help} from './common.js';
 import {icon} from './icons.js';
@@ -29,7 +31,28 @@ export function xenoApp(ctx) {
   let vorePredatorKey = '__protagonist__';
   let voreChannel = '口腔';
   let voreLocation = '胃部';
-  let settingsOpen = false;
+  let settingsOpen = false, linked = null;
+  function resolveLink(state, request) {
+    if (!request || request.chatKey !== api.statusChatKey()) return null;
+    const entity = getEntity(state,request.person);
+    return entity && equippedAbilities(state,entity).find(a=>a.key === request.key);
+  }
+  v.edit = request => {
+    const a = resolveLink(xenoState(),request);
+    if (!a?.module) { ctx.notify('能力来源已变化，请重新选择'); return; }
+    linked = request;
+    activeTab = a.module;
+    if (activeTab === 'vore') vorePredatorKey = request.person;
+    v.refresh();
+    v.root.querySelector('.xeno-module-tabs')?.scrollIntoView?.({block:'start'});
+  };
+  v.leave = () => { linked = null; };
+  function activate(action, payload) {
+    if (!linked) return api.xenoAct(action,payload);
+    const actor = payload.predatorKey || payload.targetKey || '__protagonist__';
+    if (actor !== linked.person || !resolveLink(xenoState(),linked)) throw Error('能力来源已变化，请重新选择');
+    return api.xenoAct(action,{...payload,abilityKey:linked.key,chatKey:linked.chatKey});
+  }
 
   const xenoState = () => api.getState().xeno;
   const unsubscribe = api.subscribe(e => {
@@ -85,6 +108,7 @@ export function xenoApp(ctx) {
             <div class="xeno-kv"><span class="k">当前穿戴</span><span class="v">${esc(view.outfitText)}</span></div>
             ${view.equipmentAbilities ? `<div class="xeno-kv"><span class="k">装备能力及条件</span><span class="v">${esc(view.equipmentAbilities).replace(/\n/g, '<br>')}</span></div>` : ''}
           </div>
+          ${abilityControls(view,targetKey)}
           ${detailOpen ? `
             <div class="xeno-detail-list">
               <div class="xeno-detail-divider"><span>深层映射与挂载详情（8项）</span></div>
@@ -693,6 +717,11 @@ export function xenoApp(ctx) {
 
   v.refresh = () => {
     const xeno = xenoState();
+    const actor = ({vore:vorePredatorKey,body_mod:xeno.bodyModTarget,cognition_mod:xeno.cogModTarget})[activeTab] || '__protagonist__';
+    const wearer = getEntity(xeno,actor);
+    const available = wearer ? equippedAbilities(xeno,wearer).filter(a=>a.module === activeTab) : [];
+    const ability = actor === linked?.person && resolveLink(xeno,linked);
+    if (!ability || ability.module !== activeTab) linked = null;
     const pView = effectiveEntityView(xeno, xeno.protagonist);
     const curTarget = xeno.targets.find(t => t.name === xeno.selectedTarget) || xeno.targets[0] || null;
     const tView = curTarget ? effectiveEntityView(xeno, curTarget) : null;
@@ -756,6 +785,11 @@ export function xenoApp(ctx) {
         <button type="button" class="xeno-tab ${activeTab === 'body_mod' ? 'active' : ''}" data-action="switch-tab" data-tab="body_mod">肉体改造</button>
         <button type="button" class="xeno-tab ${activeTab === 'cognition_mod' ? 'active' : ''}" data-action="switch-tab" data-tab="cognition_mod">认知修改</button>
       </nav>
+      ${linked ? `<div class="xeno-row-controls"><span class="xeno-hint">来源：${esc(ability.itemName)} · ${esc(ability.name)}</span>
+        <button type="button" class="xeno-mini-btn" data-action="unlink-ability">切回终端</button></div>` : available.length ? `<div class="xeno-row-controls" style="flex-wrap:wrap">
+        <span class="xeno-hint">来源：异构终端，可切换到</span>
+        ${available.map(a=>`<button type="button" class="xeno-mini-btn" data-action="use-ability" data-person="${esc(actor)}" data-key="${esc(a.key)}">${esc(a.itemName)} · ${esc(a.name)}</button>`).join('')}
+      </div>` : ''}
       ${activeTab === 'possession' ? renderPossessionModule(xeno, curTarget) : ''}
       ${activeTab === 'fusion' ? renderFusionModule(xeno, curTarget) : ''}
       ${activeTab === 'parasite' ? renderParasiteModule(xeno, curTarget) : ''}
@@ -959,7 +993,9 @@ export function xenoApp(ctx) {
       await v.busy(el, () => api.xenoSyncStory());
       return;
     }
-    if (act === 'switch-tab') { activeTab = el.dataset.tab; v.refresh(); return; }
+    if (act === 'use-ability') return useAbility(ctx,el,v.edit);
+    if (act === 'unlink-ability') { linked = null; v.refresh(); return; }
+    if (act === 'switch-tab') { linked = null; activeTab = el.dataset.tab; v.refresh(); return; }
 
     if (act === 'poss-way') {
       entryWay = el.dataset.way;
@@ -972,13 +1008,13 @@ export function xenoApp(ctx) {
     if (act === 'poss-insight') { await v.busy(el, () => api.xenoInsight()); return; }
     if (act === 'poss-from-report') {
       const name = el.dataset.name;
-      await api.xenoAct('startPossession', {targetName: name, mode: chosenPossMode, entryWay: '洞察推荐'});
+      await activate('startPossession', {targetName: name, mode: chosenPossMode, entryWay: '洞察推荐'});
       ctx.notify(`已对「${name}」发动附身（${chosenPossMode}）`);
       return;
     }
     if (act === 'poss-start') {
       if (!curTarget) return;
-      await api.xenoAct('startPossession', {targetName: curTarget.name, mode: chosenPossMode, entryWay});
+      await activate('startPossession', {targetName: curTarget.name, mode: chosenPossMode, entryWay});
       ctx.notify(`已对「${curTarget.name}」发动附身（${chosenPossMode}）`);
       return;
     }
@@ -1026,7 +1062,7 @@ export function xenoApp(ctx) {
     }
     if (act === 'poss-anchor-jump') {
       const name = el.dataset.name;
-      await api.xenoAct('startPossession', {targetName: name, mode: '完全占据', entryWay: '永久锚点远程切入'});
+      await activate('startPossession', {targetName: name, mode: '完全占据', entryWay: '永久锚点远程切入'});
       ctx.notify(`已通过永久锚点远程切入「${name}」`);
       return;
     }
@@ -1039,7 +1075,7 @@ export function xenoApp(ctx) {
     if (act === 'fusion-pick-branch') { chosenFusionBranch = el.dataset.branch; v.refresh(); return; }
     if (act === 'fusion-start') {
       if (!curTarget) return;
-      await api.xenoAct('startFusion', {targetName: curTarget.name, mode: chosenFusionMode, releaseBranch: chosenFusionBranch});
+      await activate('startFusion', {targetName: curTarget.name, mode: chosenFusionMode, releaseBranch: chosenFusionBranch});
       ctx.notify(`已与「${curTarget.name}」发动肉体融合（${chosenFusionMode}）`);
       return;
     }
@@ -1096,7 +1132,7 @@ export function xenoApp(ctx) {
       if (!curTarget) return;
       const hulkLookInput = v.root.querySelector('#xeno-para-hulk-look');
       if (hulkLookInput) chosenHulkLook = hulkLookInput.value.trim();
-      await api.xenoAct('startParasite', {
+      await activate('startParasite', {
         kind: chosenParaSite === 'back_hulk' ? 'scion' : chosenParaKind,
         targetName: curTarget.name,
         site: chosenParaSite,
@@ -1148,7 +1184,7 @@ export function xenoApp(ctx) {
     if (act === 'vore-start') {
       const preyName = v.root.querySelector('#xeno-vore-prey')?.value?.trim() || curTarget?.name || '';
       if (!preyName) { ctx.notify('请填写或选择被吞噬的猎物名称', {error: true}); return; }
-      await api.xenoAct('startVore', {predatorKey: vorePredatorKey, preyName, channel: voreChannel, location: voreLocation});
+      await activate('startVore', {predatorKey: vorePredatorKey, preyName, channel: voreChannel, location: voreLocation});
       ctx.notify(`已将「${preyName}」吞入体内收纳`);
       return;
     }
@@ -1166,12 +1202,12 @@ export function xenoApp(ctx) {
     }
 
     if (act === 'mod-gender') {
-      await api.xenoAct('applyBodyMod', {targetKey: xeno.bodyModTarget, patch: {gender: el.dataset.gender}});
+      await activate('applyBodyMod', {targetKey: xeno.bodyModTarget, patch: {gender: el.dataset.gender}});
       ctx.notify(`肉体性别已改造为：${el.dataset.gender}`);
       return;
     }
     if (act === 'mod-tail') {
-      await api.xenoAct('applyBodyMod', {targetKey: xeno.bodyModTarget, patch: {predatorTail: el.dataset.tail}});
+      await activate('applyBodyMod', {targetKey: xeno.bodyModTarget, patch: {predatorTail: el.dataset.tail}});
       ctx.notify('丸吞尾状态已更新');
       return;
     }
@@ -1194,7 +1230,7 @@ export function xenoApp(ctx) {
       const bodyBuild = v.root.querySelector('#xeno-mod-body')?.value?.trim() ?? '';
       const physiology = v.root.querySelector('#xeno-mod-phys')?.value?.trim() ?? '';
       const voiceRole = v.root.querySelector('#xeno-mod-voice-role')?.value?.trim() ?? '';
-      await api.xenoAct('applyBodyMod', {
+      await activate('applyBodyMod', {
         targetKey: xeno.bodyModTarget,
         patch: {appearance, bodyBuild, physiology, voiceRole}
       });
@@ -1204,7 +1240,7 @@ export function xenoApp(ctx) {
     if (act === 'mod-save-cog') {
       const relationOverride = v.root.querySelector('#xeno-cog-relation')?.value?.trim() ?? '';
       const fakeMemory = v.root.querySelector('#xeno-cog-memory')?.value?.trim() ?? '';
-      await api.xenoAct('applyCognitionMod', {
+      await activate('applyCognitionMod', {
         targetKey: el.dataset.target || xeno.cogModTarget,
         relationOverride,
         fakeMemory
@@ -1215,21 +1251,21 @@ export function xenoApp(ctx) {
     if (act === 'mod-add-rule') {
       const text = v.root.querySelector('#xeno-cog-new-rule')?.value?.trim() || '';
       if (!text) { ctx.notify('请先输入常识改写词条内容', {error: true}); return; }
-      await api.xenoAct('applyCognitionMod', {targetKey: el.dataset.target || xeno.cogModTarget, addRule: text});
+      await activate('applyCognitionMod', {targetKey: el.dataset.target || xeno.cogModTarget, addRule: text});
       ctx.notify('已添加常识改写词条');
       return;
     }
     if (act === 'mod-preset-rule') {
-      await api.xenoAct('applyCognitionMod', {targetKey: el.dataset.target || xeno.cogModTarget, addRule: el.dataset.rule});
+      await activate('applyCognitionMod', {targetKey: el.dataset.target || xeno.cogModTarget, addRule: el.dataset.rule});
       ctx.notify('已植入预设常识词条');
       return;
     }
     if (act === 'mod-del-rule') {
-      await api.xenoAct('applyCognitionMod', {targetKey: el.dataset.target || xeno.cogModTarget, removeRuleId: el.dataset.id});
+      await activate('applyCognitionMod', {targetKey: el.dataset.target || xeno.cogModTarget, removeRuleId: el.dataset.id});
       return;
     }
     if (act === 'mod-toggle-rule') {
-      await api.xenoAct('applyCognitionMod', {targetKey: el.dataset.target || xeno.cogModTarget, toggleRuleId: el.dataset.id});
+      await activate('applyCognitionMod', {targetKey: el.dataset.target || xeno.cogModTarget, toggleRuleId: el.dataset.id});
       return;
     }
   });
@@ -1237,6 +1273,7 @@ export function xenoApp(ctx) {
   v.on('change', '[data-change]', async el => {
     const act = el.dataset.change;
     const xeno = xenoState();
+    if (['vore-predator','select-body-mod-target','select-cog-mod-target','select-target'].includes(act)) linked = null;
     if (act === 'change-carrier') { await api.saveXeno({worldCarrier: el.value}); return; }
     if (act === 'select-target') {
       const person = getEntity(xeno, el.value), chat = api.statusChatKey?.();
@@ -1260,7 +1297,7 @@ export function xenoApp(ctx) {
     if (act === 'select-body-mod-target') { await api.xenoAct('selectBodyModTarget', {key: el.value}); return; }
     if (act === 'select-cog-mod-target') { await api.xenoAct('selectCogModTarget', {key: el.value}); return; }
     if (act === 'mod-voice-role') {
-      await api.xenoAct('applyBodyMod', {
+      await activate('applyBodyMod', {
         targetKey: xeno.bodyModTarget,
         patch: {voiceRole: el.value}
       });
@@ -1268,14 +1305,14 @@ export function xenoApp(ctx) {
       return;
     }
     if (act === 'mod-orifice') {
-      await api.xenoAct('applyBodyMod', {
+      await activate('applyBodyMod', {
         targetKey: xeno.bodyModTarget,
         patch: {orificeMods: {[el.dataset.slot]: el.value}}
       });
       return;
     }
     if (act === 'mod-venom') {
-      await api.xenoAct('applyBodyMod', {
+      await activate('applyBodyMod', {
         targetKey: xeno.bodyModTarget,
         patch: {orificeMods: {venomType: el.value}}
       });

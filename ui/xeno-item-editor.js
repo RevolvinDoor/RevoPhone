@@ -19,7 +19,7 @@ export function itemStructureFields(item) {
     + '<p class="xeno-hint">皮躯的本层下体开关启用时生效；肉躯还需前方延展开启。选择保留，或关闭本层开关时，取下一有效内层／本体。女性结构不会自动附加男性部位。旧装备可先保留兼容规则，再按需要修改。</p>'
     + field(item, 'abilities', '特殊能力（每行一项，可留空）', 4000, 4)
     + field(item, 'abilityConditions', '能力生效条件、代价及限制', 2000, 3)
-    + '<p class="xeno-hint">穿戴后把能力与条件提供给剧情模型；脱下后停止提供。这里记录玩法设定，不会自动执行未实现的数值系统或脚本。</p>'
+    + '<p class="xeno-hint">每行一项，例如「主动·丸吞」「被动·夜视【绘图：glowing eyes】」「条件·护盾」。终端能力可直接打开对应模块。自定义能力可切换状态并附加绘图词。条件与代价由玩家和剧情判断。</p>'
     + field(item, 'ringAppearance', '肉躯静息外观（其他分类可留空）', 800)
     + field(item, 'forwardExtension', '前方延展设定（按本件结构，不限定男性）', 1000)
     + field(item, 'backwardExtension', '后方延展设定', 1000);

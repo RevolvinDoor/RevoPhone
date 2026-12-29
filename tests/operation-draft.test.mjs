@@ -283,3 +283,18 @@ test('从衣柜删除转化装备和还原目标是两种结果，切换聊天�
     assert.equal(b.settings.xeno.protagonist.outfit.outerwearItemId,'');
   }
 });
+
+test('装备能力手动开关合并到正文，聊天切换或脱下后不能沿用旧入口',()=>{
+  const {act,api,wear,clear,brief}=fixture();
+  act('saveItem',{id:'skin',abilities:'主动·护盾【绘图：blue aura】'});
+  wear('skin');
+  clear();
+  const p={targetKey:hero,key:JSON.stringify(['skin','护盾']),chatKey:api.statusChatKey(),enabled:true};
+  assert.throws(()=>act('toggleAbility',{...p,chatKey:'other'}),/聊天已切换/);
+  act('toggleAbility',p);
+  assert.match(brief(),/开启了「星霜」的护盾/);
+  act('toggleAbility',{...p,enabled:false});
+  assert.equal(brief(),'');
+  act('unequipSlot',{slot:'all'});
+  assert.throws(()=>act('toggleAbility',p),/能力状态已变化/);
+});

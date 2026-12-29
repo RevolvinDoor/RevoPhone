@@ -1,3 +1,4 @@
+import {toggleAbility} from './abilities.js';
 import {changeSkin} from './skin-form.js';
 import {findVnPortrait, normalizeVnPortrait, vnPhotoBindings} from './vn-portraits.js';
 import {databaseOn, databaseView, switchCharacterDatabase, changeCharacterDatabase, queueCharacterChange, stripCurrentCharacterFacts} from './character-database.js';
@@ -1187,7 +1188,7 @@ export class TTSBackend {
         const live = fresh ? extractXenoSession(this.settings.xeno) : baseSession;
         const changed = fresh ? manualChanges(baseSession,live) : new Map();
         const {xeno:baseXeno} = this.prepareXenoStory(live);
-        const syncOptions = {routes: this.routesHere(), protagonistName: options.protagonistName, cardMembers: this.space?.members || []};
+        const syncOptions = {skipAbilities: !!options.replay, routes: this.routesHere(), protagonistName: options.protagonistName, cardMembers: this.space?.members || []};
         const syncStatus = databaseOn(this) || (baseXeno.enabled && baseXeno.autoUpdateTag);
         const finalXeno = syncStatus && messageText
             ? applyXenoUpdateFromText(baseXeno, messageText, syncOptions) || baseXeno
@@ -1283,6 +1284,7 @@ export class TTSBackend {
     }
     xenoAct(action, payload = {}) {
         const p = payload && typeof payload === 'object' ? clone(payload) : {};
+        if (p.abilityKey && p.chatKey !== (this.activeChatKey || '')) throw Error('聊天已切换，请重新选择能力');
         if (action==='undoStatus' && (databaseOn(this) || !sameVisit(this,p.visit))) throw Error('请在原本地聊天中重新打开历史记录');
         if (action==='equipItem' && p.chatKey!==undefined && p.chatKey!==this.activeChatKey) throw Error('请在原聊天中重新读取装备');
         return this.saveXeno((xeno, nextState, cardKey) => {
@@ -1431,6 +1433,12 @@ export class TTSBackend {
                     ? {voiceRole: captureItemVoice(p.voiceRole, {...this.settings, routes: this.routesHere()}), voiceRoleExplicit: true} : {})});
                 case 'registerItem': return xenoRegisterItem(xeno, {...p, ...('voiceRole' in p
                     ? {voiceRole: captureItemVoice(p.voiceRole, {...this.settings, routes: this.routesHere()}), voiceRoleExplicit: true} : {})});
+                case 'toggleAbility': {
+                    if (p.chatKey !== (this.activeChatKey || '')) throw Error('聊天已切换，请重新选择能力');
+                    const entity = getEntity(xeno,p.targetKey);
+                    if (!entity || !toggleAbility(xeno,entity,p.key,p.enabled)) throw Error('能力状态已变化，请重新选择');
+                    return xeno;
+                }
                 case 'skinForm': {
                     if (p.chatKey !== undefined && p.chatKey !== (this.activeChatKey || '')) throw Error('聊天已切换，请重新打开衣柜');
                     changeSkin(xeno, p);

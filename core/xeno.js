@@ -1,3 +1,4 @@
+import {abilityRule, cleanSource, equippedAbilities, sourceOf, terminalState, toggleAbility} from './abilities.js';
 import {normalizeForm, skinRule, readSkinRow} from './skin-form.js';
 import {englishPhotoTags} from './photo-tags.js';
 import {normalizeVnPortrait} from './vn-portraits.js';
@@ -153,6 +154,12 @@ export function normalizeOutfit(raw = {}) {
 export function normalizeVoreEntry(raw = {}) {
   return {
     id: clip(raw?.id, 80) || crypto.randomUUID(),
+    abilitySource: cleanSource(raw?.abilitySource),
+    storyAbility: raw?.storyAbility === true,
+    ...(raw?.storyAbility && raw.previousBody ? {previousBody:{
+      currentBody:clip(raw.previousBody.currentBody,160), changeReason:clip(raw.previousBody.changeReason,200),
+      hostingState:clip(raw.previousBody.hostingState,200)
+    }} : {}),
     preyName: clip(raw?.preyName, 80) || '未知猎物',
     channel: VORE_CHANNELS.includes(raw?.channel) ? raw.channel : '口腔',
     location: VORE_LOCATIONS.includes(raw?.location) ? raw.location : '胃部',
@@ -220,6 +227,9 @@ export function normalizeEntity(raw = {}, isProtagonist = false) {
     livingMount: normalizeLivingMount(raw?.livingMount),
     outfit: normalizeOutfit(raw?.outfit),
     statusLocks: normalizeStatusLocks(lowerBody.statusLocks),
+    abilityEffects: Array.isArray(raw?.abilityEffects) ? raw.abilityEffects.filter(k=>typeof k === 'string' && k.length <= 500).slice(0,200) : [],
+    bodySourceAbility: cleanSource(raw?.bodySourceAbility),
+    cognitionSourceAbility: cleanSource(raw?.cognitionSourceAbility),
     voreStorage: Array.isArray(raw?.voreStorage) ? raw.voreStorage.slice(0, 20).map(normalizeVoreEntry) : [],
     cognitionState: normalizeCognition(raw?.cognitionState),
     // === 肉体改造：丸吞尾 & 孔洞异化 ===
@@ -444,6 +454,10 @@ export function normalizeXeno(raw) {
         ent.outfit[slot] = '无';
       }
     }
+    if (ent.abilityEffects.length) {
+      const keys = new Set(equippedAbilities({items:existingItems}, ent).filter(a=>!a.module && !a.passive).map(a=>a.key));
+      ent.abilityEffects = ent.abilityEffects.filter(k=>keys.has(k));
+    }
     for (const layer of ent.livingMount.layers) {
       const item = byId.get(layer.itemId);
       const voice = clip(item?.voiceRoleExplicit ? item.voiceRole
@@ -497,6 +511,7 @@ export function normalizeXeno(raw) {
     targetPool: [...poolMap.values()].slice(0, 120),
     possession: {
       active: raw.possession?.active === true,
+      abilitySource: cleanSource(raw.possession?.abilitySource),
       targetName: clip(raw.possession?.targetName, 80),
       mode: POSSESSION_MODES.includes(raw.possession?.mode) ? raw.possession.mode : '浅层共鸣',
       entryWay: POSSESSION_WAYS.includes(raw.possession?.entryWay) ? raw.possession.entryWay : '近距锁定',
@@ -523,6 +538,7 @@ export function normalizeXeno(raw) {
     },
     fusion: {
       active: raw.fusion?.active === true,
+      abilitySource: cleanSource(raw.fusion?.abilitySource),
       targetName: clip(raw.fusion?.targetName, 80),
       mode: FUSION_MODES.includes(raw.fusion?.mode) ? raw.fusion.mode : '共存融合',
       resultingGender: GENDERS.includes(raw.fusion?.resultingGender) ? raw.fusion.resultingGender : '扶她',
@@ -553,6 +569,7 @@ export function normalizeParasiteEntry(raw = {}, forceKind = '') {
   return {
     id: clip(raw?.id, 80) || crypto.randomUUID(),
     kind,
+    abilitySource: cleanSource(raw?.abilitySource),
     targetName: clip(raw?.targetName, 80),
     site,
     form,
@@ -1241,6 +1258,8 @@ export function effectiveEntityView(xeno, entity, {forDrawing = false} = {}) {
   }
   if (wear.head && !wear.headVoice) voiceStateText += ' ｜ 当前头部未绑定音色，使用本体音色';
   const lowerBody = effectiveLowerBodyStatus(e, wear, gender);
+  const abilities = equippedAbilities(xeno,e,wear);
+  const effects = terminalState(xeno,e,abilities);
 
   return {
     // 6 core fields
@@ -1259,7 +1278,7 @@ export function effectiveEntityView(xeno, entity, {forDrawing = false} = {}) {
     bodySource: wear.bodySource,
     extensionText: wear.extensionText,
     layerText: wear.layerText,
-    equipmentAbilities: wear.abilities,
+    equipmentAbilities: wear.abilities, abilities, effects,
     // 8 detail fields
     originalBody: e.originalBody,
     currentBody,
@@ -1277,7 +1296,7 @@ export function effectiveEntityView(xeno, entity, {forDrawing = false} = {}) {
 
 // ==================== 1. 附身之术 Operations ====================
 
-export function xenoStartPossession(state, {targetName, mode = '浅层共鸣', entryWay = '近距锁定'}) {
+export function xenoStartPossession(state, {targetName, abilityKey, mode = '浅层共鸣', entryWay = '近距锁定'}) {
   const next = normalizeXeno(state);
   const target = ensureTarget(next, targetName);
   const chosenMode = POSSESSION_MODES.includes(mode) ? mode : (entryWay === '灵体游离' ? '完全占据' : '浅层共鸣');
@@ -1297,6 +1316,7 @@ export function xenoStartPossession(state, {targetName, mode = '浅层共鸣', e
   }
 
   next.possession.active = true;
+  next.possession.abilitySource = sourceOf(next,next.protagonist,'possession',abilityKey);
   next.possession.targetName = target.name;
   next.possession.mode = chosenMode;
   next.possession.entryWay = POSSESSION_WAYS.includes(entryWay) ? entryWay : '近距锁定';
@@ -1466,7 +1486,7 @@ export function computeFusionGender(g1, g2) {
   return (g1 === '男' || g1 === '扶她' || g2 === '男' || g2 === '扶她') ? '扶她' : '女';
 }
 
-export function xenoStartFusion(state, {targetName, mode = '共存融合', releaseBranch = '正常分离'}) {
+export function xenoStartFusion(state, {targetName, abilityKey, mode = '共存融合', releaseBranch = '正常分离'}) {
   const next = normalizeXeno(state);
   const target = ensureTarget(next, targetName);
   if (next.possession.active) next.possession.active = false;
@@ -1484,6 +1504,7 @@ export function xenoStartFusion(state, {targetName, mode = '共存融合', relea
   const chosenMode = FUSION_MODES.includes(mode) ? mode : '共存融合';
   const resultingGender = computeFusionGender(next.protagonist.baseSnapshot.gender, target.gender);
   next.fusion.active = true;
+  next.fusion.abilitySource = sourceOf(next,next.protagonist,'fusion',abilityKey);
   next.fusion.targetName = target.name;
   next.fusion.mode = chosenMode;
   next.fusion.resultingGender = resultingGender;
@@ -1652,6 +1673,7 @@ export function xenoRestoreFromLivingItem(state, itemId) {
 // ==================== 3. 丸吞之术 Operations ====================
 
 export function xenoStartParasite(state, {
+  abilityKey,
   kind = 'scion',
   targetName,
   site = 'crotch',
@@ -1665,6 +1687,7 @@ export function xenoStartParasite(state, {
   const actualKind = site === 'back_hulk' ? 'scion' : (kind === 'body' ? 'body' : 'scion');
   const entry = normalizeParasiteEntry({
     kind: actualKind,
+    abilitySource: sourceOf(next,next.protagonist,'parasite',abilityKey),
     targetName: target.name,
     site,
     form,
@@ -1845,13 +1868,15 @@ export function xenoReleaseParasite(state, {kind = 'scion', targetName = '', bra
   return next;
 }
 
-export function xenoStartVore(state, {predatorKey = '__protagonist__', preyName, channel = '口腔', location = '胃部'}) {
+export function xenoStartVore(state, {abilityKey, predatorKey = '__protagonist__', preyName, channel = '口腔', location = '胃部'}) {
   const next = normalizeXeno(state);
-  const predator = getEntity(next, predatorKey) || next.protagonist;
+  const predator = getEntity(next, predatorKey);
+  if (!predator) throw Error('发动角色已变化，请重新选择');
   const prey = ensureTarget(next, preyName);
   if (predator.name === prey.name) throw Error('不能吞噬自己');
 
   const entry = normalizeVoreEntry({
+    abilitySource: sourceOf(next,predator,'vore',abilityKey),
     preyName: prey.name,
     channel,
     location,
@@ -1899,6 +1924,8 @@ export function xenoRemoveVore(state, {predatorKey = '__protagonist__', entryId,
       prey.currentBody = '已被彻底消化吸收为养分';
       prey.changeReason = `被${predator.name}的${item.location}彻底消化吸收`;
       prey.hostingState = '已消融';
+    } else if (item.storyAbility && item.previousBody) {
+      Object.assign(prey,item.previousBody);
     } else {
       prey.currentBody = prey.originalBody;
       prey.changeReason = `从${predator.name}体内排出恢复自由`;
@@ -1971,10 +1998,12 @@ export function writeBodyLook(state, entity, patch, {story = false} = {}) {
   }
 }
 
-export function xenoApplyBodyMod(state, {targetKey = '__protagonist__', patch = {}}) {
+export function xenoApplyBodyMod(state, {abilityKey, targetKey = '__protagonist__', patch = {}}) {
   const next = normalizeXeno(state);
   const entity = getEntity(next, targetKey);
   if (!entity) throw Error('该角色已不存在，请重新打开编辑');
+  if (abilityKey || ['appearance','bodyBuild','gender','predatorTail','physiology','orificeMods'].some(k=>k in patch))
+    entity.bodySourceAbility = sourceOf(next,entity,'body_mod',abilityKey);
   writeBodyLook(next, entity, patch);
   if (entity === next.protagonist && (patch.name || patch.identity || patch.gender || patch.appearance || patch.bodyBuild || patch.physiology)) {
     next.protagonistCleared = false;
@@ -2015,9 +2044,10 @@ export function xenoApplyBodyMod(state, {targetKey = '__protagonist__', patch = 
   return next;
 }
 
-export function xenoApplyCognitionMod(state, {targetKey, relationOverride, fakeMemory, addRule, toggleRuleId, removeRuleId}) {
+export function xenoApplyCognitionMod(state, {abilityKey, targetKey, relationOverride, fakeMemory, addRule, toggleRuleId, removeRuleId}) {
   const next = normalizeXeno(state);
   const entity = getEntity(next, targetKey || next.cogModTarget || next.selectedTarget) || next.targets[0] || next.protagonist;
+  entity.cognitionSourceAbility = sourceOf(next,entity,'cognition_mod',abilityKey);
   const cog = entity.cognitionState;
   if (relationOverride !== undefined) cog.relationOverride = clip(relationOverride, 200);
   if (fakeMemory !== undefined) cog.fakeMemory = clip(fakeMemory, 600);
@@ -2209,7 +2239,9 @@ export function xenoDrawTagsFor(xeno, name) {
       tags.push(normalizeCharacterDrawPrompt(app.drawPrompt));
     }
   }
-  return applyLowerBodyDrawState(tags.filter(Boolean).join(', '), effectiveEntityView(xeno, entity, {forDrawing: true}).lowerBodyState);
+  const view = effectiveEntityView(xeno, entity, {forDrawing:true});
+  tags.push(view.effects.tags);
+  return applyLowerBodyDrawState(tags.filter(Boolean).join(', '), view.lowerBodyState);
 }
 
 /** Builds a full-body current-state portrait prompt (Danbooru tags + effective appearance/body/equipment/vore/alienation). */
@@ -2235,12 +2267,7 @@ export function buildEntityPortraitPrompt(xeno, entity, routes = []) {
   if (isFuta && !/\bfutanari\b/i.test(equipTags)) tags.push('futanari');
 
   if (wear.body && wear.head?.itemId !== wear.body.itemId) tags.push('retracted hood');
-  if (e.voreStorage?.length > 0) {
-    tags.push('distended belly, stomach bulge, vore, belly bulge, squirming bulge');
-  }
-  if (e.predatorTail === 'deployed') {
-    tags.push('monster tail, thick biological tail, tail mouth');
-  }
+  if (!state.enabled && view.effects.tags) tags.push(view.effects.tags);
   const cleanDesc = s => String(s || '').replace(/【[^】]*】/g, ' ').replace(/\s+/g, ' ').trim();
   if (cleanDesc(view.appearance)) tags.push(cleanDesc(view.appearance));
   else if (fixed) tags.push(...fixed.split(', ').filter(t => !/^(?:1girl|1boy|solo|full body)$/i.test(t)));
@@ -2304,6 +2331,7 @@ export function xenoPromptPlan(xeno, presetOverride = null, {chat = [], input = 
     ...(protNeedSync ? ['- [主角外观同步指令] 当前主角外观尚未写入终端，请务必遵循当前角色卡与世界书对主角（{{user}}）的外观/身份/身材设定，并在本轮正文末尾 <xeno_update> 中第一行输出主角六项基础资料，省略衣着。'] : []),
     `- 头部：${pView.headSource} ｜ 外观：${pView.headAppearance} ｜ 音色：${pView.voiceStateText}`,
     `- 下体外观：${pView.organAppearance || '本体未记录'} ｜ 来源：${pView.organSource}`,
+    ...(pView.effects.summary ? ['- 终端能力状态：' + pView.effects.summary] : []),
     ...(pView.equipmentAbilities ? [`- 装备能力及条件：${pView.equipmentAbilities}`] : []),
     `- [详情] 原始肉体：${pView.originalBody} ｜ 当前肉体：${pView.currentBody} ｜ 变更原因：${pView.changeReason}`,
     `- [详情] 本体托管状态：${pView.hostingState}`,
@@ -2327,6 +2355,7 @@ export function xenoPromptPlan(xeno, presetOverride = null, {chat = [], input = 
         `  - 下体记录（JSON数据）：${organRecordText(t, tv)}`,
         `  - 头部：${tv.headSource} ｜ 外观：${tv.headAppearance} ｜ 音色：${tv.voiceStateText}`,
         `  - 下体外观：${tv.organAppearance || '本体未记录'} ｜ 来源：${tv.organSource}`,
+        ...(tv.effects.summary ? ['- 终端能力状态：' + tv.effects.summary] : []),
         ...(tv.equipmentAbilities ? [`  - 装备能力及条件：${tv.equipmentAbilities}`] : []),
         `  - [详情] 原始肉体：${tv.originalBody} ｜ 当前肉体：${tv.currentBody} ｜ 变更原因：${tv.changeReason} ｜ 托管/意识：${tv.hostingState}`,
         `  - [详情] 声带与音色：${tv.voiceStateText}`,
@@ -2386,6 +2415,8 @@ export function xenoPromptPlan(xeno, presetOverride = null, {chat = [], input = 
       : XENO_PROMPT_DEFAULTS.autoSync;
     if (autoSyncText) {
       statusLines.push('', autoSyncText);
+      const abilities = abilityRule(state);
+      if (abilities) statusLines.push('', abilities);
       const forms = skinRule(state, wornSkinIds);
       if (forms) statusLines.push('', forms);
       const organSync = entryMap.get('organSyncGuidance');
@@ -2458,6 +2489,36 @@ export function stripXenoUpdate(text) {
     .trimEnd();
 }
 
+// Only explicit, reversible actions on existing actors can be reported by a story.
+function applyAbilityRow(state, parts) {
+  if (!state.enabled || !state.autoUpdateTag || parts.length !== 6) return false;
+  const [,actor,id,name,action,target] = parts;
+  if (!actor || !['开启','结束'].includes(action)) return false;
+  const predatorKey = actor === '主角' ? '__protagonist__' : actor;
+  const e = getEntity(state,predatorKey);
+  if (!e) return false;
+  const a = equippedAbilities(state,e).find(row=>row.itemId === id && row.name === name);
+  if (!a) return false;
+  const enabled = action === '开启';
+  if (!a.module) return target === '-' && toggleAbility(state,e,a.key,enabled);
+  if (a.module !== 'vore' || !target || target === e.name || !state.targets.some(t=>t.name === target)) return false;
+  const entry = e.voreStorage.find(v=>v.preyName === target);
+  if (enabled) {
+    if (e.voreStorage.length >= 20 || [state.protagonist,...state.targets].some(person=>person.voreStorage.some(v=>v.preyName === target))) return false;
+    const {currentBody,changeReason,hostingState} = getEntity(state,target);
+    if (hostingState === '已消融' || [state.possession,state.fusion,state.parasite.bodyHost,...state.parasite.scions]
+      .some(record => record && record.active !== false && record.targetName === target)) return false;
+    const next = xenoStartVore(state,{predatorKey,preyName:target,abilityKey:a.key});
+    Object.assign(getEntity(next,predatorKey).voreStorage[0],{storyAbility:true,previousBody:{currentBody,changeReason,hostingState}});
+    next.selectedTarget = state.selectedTarget;
+    Object.assign(state,next);
+  } else {
+    if (!entry?.storyAbility || entry.abilitySource?.itemId !== id || entry.abilitySource.name !== name) return false;
+    Object.assign(state,xenoRemoveVore(state,{predatorKey,entryId:entry.id}));
+  }
+  return true;
+}
+
 /** Parses `<xeno_update>` blocks from a story reply and merges any new/updated character rows into `xeno`. */
 export function applyXenoUpdateFromText(state, text, options = {}) {
   // Strip thinking chains and <tts> tags first so CoT mentions or dialogue lines are never parsed
@@ -2476,6 +2537,10 @@ export function applyXenoUpdateFromText(state, text, options = {}) {
     for (const line of lines) {
       if (/<\/?tts\b|<\/?xeno_update\b|[<>“”"]/i.test(line)) continue;
       const parts = line.split(/[|｜]/).map(s => s.trim());
+      if (parts[0] === '能力状态') {
+        if (!options.skipAbilities) changed = applyAbilityRow(next, parts) || changed;
+        continue;
+      }
       if (parts[0] === '皮躯形态') {
         changed = readSkinRow(next, parts) || changed;
         continue;

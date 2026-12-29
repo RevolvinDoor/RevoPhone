@@ -1,3 +1,4 @@
+import {equippedAbilities} from './abilities.js';
 import {STATUS_FIELDS, STATUS_OUTFIT_FIELDS} from './character-status.js';
 import {ORIFICE_SLOTS, VENOM_TYPES, parasiteSiteLabel, getEntity} from './xeno.js';
 import {parseBoundVoiceRef} from './xeno-voice.js';
@@ -56,6 +57,11 @@ function facts(state, action, payload) {
       put('outfit',e,slot,{id:item?.id || '',name,open:slot==='outerwear' && e.outfit.coatPose==='open'});
     }
     if (e.livingMount.layers.length) put('layers',e,'',e.livingMount.layers.map(l=>layerState(l,items)));
+    if (e.abilityEffects?.length) {
+      for (const a of equippedAbilities(state,e)) {
+        if (a.active && !a.passive && !a.module) put('ability',e,a.key,{item:a.itemName,name:a.name});
+      }
+    }
     const c = e.cognitionState;
     put('mind',e,'关系认知',c.relationOverride);
     put('mind',e,'记忆',c.fakeMemory);
@@ -204,6 +210,10 @@ function describe(row,state) {
       title = v.kind==='body'?'本体寄生':'子体寄生';
       text = b ? '我对'+v.targetName+'的'+title+'位于'+parasiteSiteLabel(v.site).split('（')[0]+'，'+join([v.mode,v.form,v.hulkFutaMode,v.hulkAppearance])
         : '我解除了对'+v.targetName+'的'+title;
+      break;
+    case 'ability':
+      title = '装备能力';
+      text = who + (b ? '开启了' : '结束了') + '「' + v.item + '」的' + v.name;
       break;
     case 'vore':
       title = '丸吞';
