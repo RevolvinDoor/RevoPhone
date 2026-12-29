@@ -640,6 +640,11 @@ export function resolveWear(xeno, entity) {
   };
 }
 
+export function headDrawingTags(appearance) {
+  return normalizeCharacterDrawPrompt(appearance, {stripPenis: true})
+    .split(/[,，;；。\n]+/).map(tag => tag.trim()).filter(tag => facial.test(tag)).join(', ');
+}
+
 export function wearDrawingTags(xeno, entity) {
   const view = resolveWear(xeno, entity);
   const organTag = /(?:futanari|penis|erection|testicles|scrotum|genital|vagina|vulva|阴茎|肉棒|玉囊|女性结构|男性结构|双性结构)/i;
@@ -648,8 +653,8 @@ export function wearDrawingTags(xeno, entity) {
   if (view.body) result.push(...parts(normalizeCharacterDrawPrompt(view.body.item.drawPrompt, {stripPenis: true})).filter(part =>
     (view.body.itemId === view.head?.itemId || !facial.test(part))
     && !organTag.test(part)));
-  if (view.head && view.head.itemId !== view.body?.itemId) result.push(...parts(normalizeCharacterDrawPrompt(view.head.item.drawPrompt, {stripPenis: true})).filter(part => facial.test(part)));
-  if (view.body && !view.head) result.push(...parts(normalizeCharacterDrawPrompt(entity.appearance, {stripPenis: true})).filter(part => facial.test(part)));
+  if (view.head && view.head.itemId !== view.body?.itemId) result.push(...parts(headDrawingTags(view.head.item.drawPrompt)));
+  if (view.body && !view.head) result.push(...parts(headDrawingTags(entity.appearance)));
   if (view.organ) {
     const organType = itemLowerBodyType(view.organ.item);
     if (!['female', 'none'].includes(organType)) {

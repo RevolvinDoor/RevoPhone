@@ -1,3 +1,7 @@
+# 1.5.14 绘图跟随穿戴和总开关
+
+手机绘图按角色 ID 跟随穿戴，和正文共用 `core/draw.js` 的外貌解析。手动修改只暂停当前绘图草稿里该角色的跟随。总开关保存在酒馆扩展设置的 `stTtsDialogueDisabled`，独立于手机备份。真实酒馆开关、实际出图与 Android 实机待试用。
+
 # 1.5.13 角色资料与当前状态
 
 `core/xeno.js` 负责当前状态与共用身体的外观写入。`core/backend.js` 绑定角色名，保留角色配音中的长资料和固定外貌 Tag。两份记录通过 `ui/character-status.js`、`ui/xeno.js` 和 `ui/roles.js` 互相跳转。旧存档已写成中文的外貌词需要玩家核对。

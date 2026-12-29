@@ -18,6 +18,7 @@ import {tokenBudget, counterNow, estimateTokens, countField, tagCost} from './to
 import {strength as vibeStrength} from './vibes.js';
 import {DRAW_ENGINES, DRAW_ENGINE_NAMES, defaultGpt, normalizeGpt, defaultComfy, normalizeComfy} from './image-engines.js';
 import {escapeHTML, isPlaceholderRole} from './protocol.js';
+import {headDrawingTags} from './xeno-wear.js';
 import {xenoDrawTagsFor, getEntity, resolveWear, effectiveEntityView} from './xeno.js';
 import {normalizeComic, comicGuide, hasComicPage, compileComicPage} from './comic.js';
 
@@ -886,7 +887,7 @@ export function peopleCount(prompt) {
   for (const m of String(prompt).matchAll(/(?:^|[,\s(])(\d+)\+?\s*(?:girls?|boys?|others?)\b/gi)) n += Number(m[1]);
   return n;
 }
-const drawable = settings => settings.routes.map(route => {
+function drawingRoute(settings, route, includeEquipment = false) {
   if (!settings.xeno?.enabled) return route;
   const entity = getEntity(settings.xeno, route.name);
   if (!entity) return route;
@@ -895,15 +896,41 @@ const drawable = settings => settings.routes.map(route => {
     const possession = settings.xeno.possession;
     if (entity === settings.xeno.protagonist && possession?.active) {
       const host = settings.routes.find(r => r.name === possession.targetName);
-      return {...route, appearance: host?.appearance || ''};
+      route = {...route, appearance: host?.appearance || ''};
     }
-    return route;
+    const tags = includeEquipment && xenoDrawTagsFor(settings.xeno, route.name);
+    return tags ? {...route, appearance: mergeTags(route.appearance, tags)} : route;
   }
   const view = effectiveEntityView(settings.xeno, entity, {forDrawing: true});
-  const appearance = [xenoDrawTagsFor(settings.xeno, route.name), !wear.body.item.drawPrompt ? view.appearance : '',
-    !wear.head?.item.drawPrompt ? view.headAppearance : '', view.bodyBuild].filter(Boolean).join(', ');
+  const head = wear.head ? wear.head.item.appearance : view.headAppearance || route.appearance;
+  const appearance = mergeTags(xenoDrawTagsFor(settings.xeno, route.name),
+    !wear.body.item.drawPrompt ? view.appearance : '',
+    !wear.head?.item.drawPrompt ? headDrawingTags(head) : '', view.bodyBuild);
   return {...route, appearance};
-}).filter(route => route.appearance?.trim() && !isPlaceholderRole(route.name));
+}
+const drawable = settings => settings.routes.map(route => drawingRoute(settings, route))
+  .filter(route => route.appearance?.trim() && !isPlaceholderRole(route.name));
+
+export function drawingChoices(settings) {
+  return settings.routes.map(route => drawingRoute(settings, route, true));
+}
+
+// Only role-linked drafts follow changes. Imported pictures and custom prompts are snapshots.
+export function refreshDrawingCast(settings, characters) {
+  const choices = new Map(settings.routes.map(r => [r.id, r]));
+  let changed = false;
+  for (const c of characters) {
+    if (!c.routeId || !c.follow) continue;
+    const route = choices.get(c.routeId);
+    const prompt = route ? drawingRoute(settings, route, true).appearance || '' : '';
+    if (prompt !== c.prompt || (route && route.name !== c.name)) {
+      if (route) c.name = route.name;
+      c.prompt = prompt;
+      changed = true;
+    }
+  }
+  return changed;
+}
 /**
  * Roles whose appearance goes into an older one-line picture tag. Names in the tag come first; when the tag names
  * nobody we know, the roles mentioned in the story just before the tag are used, up to the number of people.

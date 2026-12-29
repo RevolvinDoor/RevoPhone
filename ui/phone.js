@@ -884,6 +884,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     }
     if (active === 'roles' && ['xeno','settings'].includes(event.type)) views.get('roles')?.refresh();
     if (event.type === 'audio-ready') views.get('listen')?.onPlayback?.(api.status());
+    if (active === 'draw' && ['xeno', 'settings'].includes(event.type)) run(() => views.get('draw')?.onAppearance?.());
     if (event.type === 'draw') views.get('draw')?.onDraw?.(event);
     if (event.type === 'logs') views.get('logs')?.onLogs?.();
     if (event.type === 'assistant') run(() => views.get('assistant')?.onAssistant?.(event));

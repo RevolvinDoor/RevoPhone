@@ -660,7 +660,54 @@ async function storyReceived(id,{count=true}={}){
  if(count){momentsHost?.storyReplied();callHost?.storyReplied();}
 }
 function storyRendered(id){soundHost?.rendered(id);pictures?.autoPictures(Number(id)).catch(e=>notice(e.message));}
-function mountEntry(){const mount=document.querySelector('#extensions_settings');if(!mount)return;const entry=document.createElement('div');entry.id='sttts-extension-entry';entry.innerHTML='<div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header" id="sttts-entry-header" tabindex="0"><b>ST-iPhonie</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div><div class="inline-drawer-content"><div class="sttts-entry-controls"><button type="button" id="sttts-all" class="menu_button">整条播放</button><button type="button" id="sttts-toggle" class="menu_button" disabled>暂停</button><button type="button" id="sttts-stop" class="menu_button" disabled>停止</button></div><span class="sttts-status" role="status">等待播放</span><button type="button" id="sttts-open" class="menu_button">打开小手机</button></div></div>';entry.querySelector('#sttts-all').addEventListener('click',playSelected);entry.querySelector('#sttts-toggle').addEventListener('click',()=>player.toggle());entry.querySelector('#sttts-stop').addEventListener('click',()=>player.stop());entry.querySelector('#sttts-open').addEventListener('click',()=>openPanel());entry.querySelector('#sttts-entry-header').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.currentTarget.click();}});mount.append(entry);}
+// Kept outside the phone settings so importing a backup cannot turn the extension on or off.
+const powerKey = NAMESPACE + 'Disabled';
+function mountEntry() {
+ const mount = document.querySelector('#extensions_settings');
+ if (!mount) return;
+ let entry = mount.querySelector('#sttts-extension-entry');
+ if (!entry) {
+  entry = document.createElement('div');
+  entry.id = 'sttts-extension-entry';
+  entry.innerHTML = `<div class="inline-drawer">
+   <div class="inline-drawer-toggle inline-drawer-header" id="sttts-entry-header" tabindex="0"><b>RevoPhone</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
+   <div class="inline-drawer-content">
+    <button type="button" id="sttts-power" role="switch" aria-label="RevoPhone 总开关" class="menu_button"></button>
+    <div class="sttts-powered">
+     <div class="sttts-entry-controls"><button type="button" id="sttts-all" class="menu_button">整条播放</button><button type="button" id="sttts-toggle" class="menu_button" disabled>暂停</button><button type="button" id="sttts-stop" class="menu_button" disabled>停止</button></div>
+     <span class="sttts-status" role="status">等待播放</span>
+     <button type="button" id="sttts-open" class="menu_button">打开小手机</button>
+    </div>
+   </div>
+  </div>`;
+  entry.querySelector('#sttts-power').addEventListener('click', togglePower);
+  entry.querySelector('#sttts-all').addEventListener('click',playSelected);
+  entry.querySelector('#sttts-toggle').addEventListener('click',()=>player.toggle());
+  entry.querySelector('#sttts-stop').addEventListener('click',()=>player.stop());
+  entry.querySelector('#sttts-open').addEventListener('click',()=>openPanel());
+  entry.querySelector('#sttts-entry-header').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.currentTarget.click();}});
+  mount.append(entry);
+ }
+ const button = entry.querySelector('#sttts-power');
+ button.setAttribute('aria-checked', String(active));
+ button.textContent = active ? '总开关 · 已开启' : '总开关 · 已关闭';
+ entry.querySelector('.sttts-powered').hidden = !active;
+}
+async function togglePower(event) {
+ const button = event.currentTarget, ctx = context();
+ button.disabled = true;
+ try {
+  if (active) await stopPhone();
+  else await startPhone();
+  ctx.extensionSettings[powerKey] = !active;
+  ctx.saveSettingsDebounced();
+ } catch (error) {
+  notice(error.message);
+ } finally {
+  button.disabled = false;
+  mountEntry();
+ }
+}
 // The tavern's 魔法棒 menu (left of the input) gets a 小手机 item too: a way in without the floating ball or the extensions panel.
 // The menu is made when the tavern starts; an extension enabled before that waits for it a little.
 function mountWand(tries=0){if(!active||document.querySelector('#sttts-wand-entry'))return;const menu=document.querySelector('#extensionsMenu');if(!menu){if(tries<40)setTimeout(()=>mountWand(tries+1),500);return;}const item=document.createElement('div');item.id='sttts-wand-entry';item.className='list-group-item flex-container flexGap5';item.title='打开 ST-iPhonie 小手机';item.innerHTML='<div class="fa-solid fa-mobile-screen-button extensionsMenuExtensionButton"></div><span>小手机</span>';item.addEventListener('click',()=>openPanel());menu.append(item);}
@@ -703,7 +750,15 @@ if(!ctx?.setExtensionPrompt||!ctx.generateRaw||!(ctx.messageFormatter?.addHook||
  actions:{download:async line=>{const file=await backend.audioFile({line});await saveFile(document,file.blob,file.name);},favorite:async line=>{const key=await player.lineKey(line);if(!key)throw Error('这句还没有生成语音，先播放一次');await backend.favoriteAudio(key);notice('已收藏');},
  vn:id=>visualNovel.open(id),dialogue:openVoiceWindow,draw:id=>pictures.drawMessage(id),play:id=>{if(!voiceOn())throw Error('请先打开正文语音');if(!messageLines(currentMessage(id)).length)throw Error('这层楼还没有配音台词');return playMessage(id);}}});
  document.addEventListener('click',click,true);document.addEventListener('keydown',keyUnlock,true);mountEntry();mountWand();syncFloating();observer=new MutationObserver(chatChanged);const chat=document.querySelector('#chat');if(chat)observer.observe(chat,{childList:true,subtree:true});inject();rerender();}
-export function enable(){if(enabling)return enabling;enabling=enableInternal().finally(()=>{enabling=null;});return enabling;}
-export async function disable(){if(enabling)await enabling;stopDiagnostics?.();stopDiagnostics=null;if(!active)return;active=false;visualNovel?.close();visualNovel=null;storyRewriteControl.dispose();rewriteGate?.dispose();rewriteGate=null;readings.clear();cancelAnimationFrame(lineRaf);lineMedia?.removeEventListener('change',animateLines);document.removeEventListener('visibilitychange',animateLines);voiceWindowMessage=voiceWindowTail=null;playbackMessage=selectedMessage=dialogueMessage=null;dialogueRevision++;dialogueChoices.clear();healed.clear();player.stop();clearPrompts();for(const [source,event,fn] of listeners)source.removeListener(event,fn);listeners.length=0;observer?.disconnect();renderQueue?.dispose();renderQueue=null;document.removeEventListener('click',click,true);document.removeEventListener('keydown',keyUnlock,true);document.removeEventListener('visibilitychange',flushSync);watchPanelLayout(false);document.querySelector('#sttts-extension-entry')?.remove();document.querySelector('#sttts-wand-entry')?.remove();floating?.destroy();floating=null;document.querySelectorAll('[data-sttts-owned="toolbar"]').forEach(el=>el.remove());panel?.remove();panel=frame=null;delete globalThis.__stIphoniePanelBridge;storyTools?.dispose();storyTools=null;pictures=null;chats=null;momentsHost=null;appsHost=null;xenoHost=null;assistantHost?.close();assistantHost=null;voiceIsland?.dispose();voiceIsland=null;momentsWatch?.dispose();momentsWatch=null;noteIsland?.dispose();noteIsland=null;callHost?.dispose();callHost=null;soulHost?.dispose();soulHost=null;memoryHost?.close();memoryHost=null;voiceHost=null;soundHost?.close();soundHost=null;pendingDraw=null;await backend.close();rerender();}
+export async function enable(){
+ if(context()?.extensionSettings?.[powerKey] === true){mountEntry();return;}
+ return startPhone();
+}
+function startPhone(){if(enabling)return enabling;enabling=enableInternal().finally(()=>{enabling=null;});return enabling;}
+export async function disable(){
+ try { await stopPhone(); }
+ finally { document.querySelector('#sttts-extension-entry')?.remove(); }
+}
+async function stopPhone(){if(enabling)await enabling;stopDiagnostics?.();stopDiagnostics=null;if(!active)return;active=false;visualNovel?.close();visualNovel=null;storyRewriteControl.dispose();rewriteGate?.dispose();rewriteGate=null;readings.clear();cancelAnimationFrame(lineRaf);lineMedia?.removeEventListener('change',animateLines);document.removeEventListener('visibilitychange',animateLines);voiceWindowMessage=voiceWindowTail=null;playbackMessage=selectedMessage=dialogueMessage=null;dialogueRevision++;dialogueChoices.clear();healed.clear();player.stop();clearPrompts();for(const [source,event,fn] of listeners)source.removeListener(event,fn);listeners.length=0;observer?.disconnect();renderQueue?.dispose();renderQueue=null;document.removeEventListener('click',click,true);document.removeEventListener('keydown',keyUnlock,true);document.removeEventListener('visibilitychange',flushSync);watchPanelLayout(false);callIsland?.dispose();callIsland=null;msgIsland?.dispose();msgIsland=null;document.querySelector('#sttts-wand-entry')?.remove();floating?.destroy();floating=null;document.querySelectorAll('[data-sttts-owned="toolbar"]').forEach(el=>el.remove());panel?.remove();panel=frame=null;delete globalThis.__stIphoniePanelBridge;storyTools?.dispose();storyTools=null;pictures=null;chats=null;momentsHost=null;appsHost=null;xenoHost=null;assistantHost?.close();assistantHost=null;voiceIsland?.dispose();voiceIsland=null;momentsWatch?.dispose();momentsWatch=null;noteIsland?.dispose();noteIsland=null;callHost?.dispose();callHost=null;soulHost?.dispose();soulHost=null;memoryHost?.close();memoryHost=null;voiceHost=null;soundHost?.close();soundHost=null;pendingDraw=null;await backend.close();rerender();}
 export const dispose=disable;
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>enable().catch(e=>notice(e.message)),{once:true});else enable().catch(e=>notice(e.message));

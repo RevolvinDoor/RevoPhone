@@ -1,3 +1,4 @@
+import {drawingChoices, refreshDrawingCast} from '../core/draw.js';
 import {createView, esc, btn, field, input, select, textArea, toggle, heading, help, groupTitle, plate, avatar, empty, pictureCopies} from './common.js';
 import {icon} from './icons.js';
 import {saveFile, shareFile, canShareFiles} from '../download.js';
@@ -73,7 +74,12 @@ export function drawApp(ctx) {
     return `<span class="chip" data-engine="none">${icon(q.guard ? 'lock' : 'unlock')}免费档内 · 订阅未确认</span>`;
   }
 
+  function syncCast() {
+    return characters.some(c => c.follow) && refreshDrawingCast(api.getState(), characters);
+  }
+  v.onAppearance = () => { if (syncCast()) return render(); };
   async function render() {
+    syncCast();
     const ticket = ++epoch, d = state(), e = d.engine, q = quote(d), p = q.params, keyed = api.drawReady(), seed = activeSeed(d);
     // ComfyUI: the scheme in use, which parameters its workflow takes, and its LoRAs.
     let comfy = null;
@@ -111,6 +117,7 @@ export function drawApp(ctx) {
       <div class="group pad draw-char" data-engine="${ctx.engineOf(c.name)}"><div class="row-heading">${avatar(c.name, ctx.engineOf(c.name), 30)}<strong style="flex:1">${esc(c.name)}</strong><span class="chip">位置 ${POSITION(c.position)}</span>${btn('remove-char', icon('trash'), 'text-button', `data-index="${i}" aria-label="移除 ${esc(c.name)}"`)}</div>
         <div class="char-body">${textArea('char', c.prompt, `data-index="${i}" rows="3" aria-label="${esc(c.name)} 的提示词"`)}
           <div class="pos-grid" aria-label="画面位置">${Array.from({length: 25}, (_, k) => `<button data-action="position" data-index="${i}" data-position="${k}" aria-pressed="${c.position === k}" aria-label="位置 ${POSITION(k)}"></button>`).join('')}</div></div>
+        ${c.routeId ? btn('follow-role', c.follow ? '跟随当前穿戴' : '恢复跟随（替换当前词）', 'text-button', `data-index="${i}" aria-pressed="${!!c.follow}"`) : ''}
         ${btn('position', '让模型自己决定位置', 'text-button', `data-index="${i}" data-position="-1" aria-pressed="${c.position < 0}"`)}</div>`).join('') : empty('还没有加入角色', e === 'gpt' ? '每个角色的外貌和在画面里的位置，会写进给 GPT 的描述里。' : e === 'comfy' ? 'ComfyUI 没有分角色的提示词：每个人的外貌接在提示词后面，位置不起作用。' : 'V4 / 4.5 可以给每个角色单独写外貌，并指定在画面里的大致位置。', 'person'))
       + `<div class="token-meter" data-token-meter="positive" hidden></div><div class="actions">${btn('add-char', icon('add') + '从角色里添加', 'secondary')}${btn('add-custom', icon('add') + '手动添加', 'secondary')}</div>`;
     if (tab === 'params' && e === 'gpt') body = gptParams(d.gpt);
@@ -308,8 +315,17 @@ export function drawApp(ctx) {
     if (key === 'idea') { idea = el.value; grow(el); }
     else if (key === 'prompt') { prompt = el.value; meters(); }
     else if (key === 'negative') { negative = el.value; meters(); }
-    else if (key === 'char') { characters[Number(el.dataset.index)].prompt = el.value; meters(); }
-    else if (key === 'seed') seed = el.value === '' ? -1 : Math.max(-1, Math.floor(Number(el.value) || -1));
+    else if (key === 'char') {
+      const c = characters[Number(el.dataset.index)];
+      c.prompt = el.value;
+      if (c.follow) {
+        c.follow = false;
+        const button = el.closest('.draw-char').querySelector('[data-action="follow-role"]');
+        button.textContent = '恢复跟随（替换当前词）';
+        button.setAttribute('aria-pressed', 'false');
+      }
+      meters();
+    } else if (key === 'seed') seed = el.value === '' ? -1 : Math.max(-1, Math.floor(Number(el.value) || -1));
   });
   v.on('input', '[data-param]', el => { el.previousElementSibling.querySelector('output').textContent = el.dataset.param === 'scale' ? Number(el.value).toFixed(1) : el.value; });
   v.on('change', '[data-param]', el => { api.saveDraw({params: {[el.dataset.param]: Number(el.value)}}); render(); });
@@ -394,6 +410,7 @@ export function drawApp(ctx) {
       case 'go-key': ctx.open('engines'); ctx.editEngine?.(eng()); break;
       case 'open-presets': ctx.open('presets'); ctx.showPresetKind?.('draw'); break;
       case 'position': characters[index].position = Number(el.dataset.position); render(); break;
+      case 'follow-role': characters[index].follow = !characters[index].follow; render(); break;
       case 'remove-char': characters.splice(index, 1); render(); break;
       case 'add-custom': characters.push({name: '角色', prompt: '', position: -1}); render(); break;
       case 'add-char': pickCharacter(); break;
@@ -494,6 +511,7 @@ export function drawApp(ctx) {
     const paid = await askPaid(q, count);
     if (paid === false || target!==portrait || v.disposed) return;
     target?.verify();
+    syncCast();
     const currentDraw = state();
     const cast = characters.filter(c => c.prompt.trim()).map(c => ({prompt:c.prompt,position:c.position}));
     const background = target && vnPortraitBackground(currentDraw,prompt,cast,{inpaint:Boolean(extra.base?.mask)});
@@ -666,17 +684,17 @@ export function drawApp(ctx) {
 
   /** The registered people a written prompt names, added to 角色 with their looks (once). Returns who was added. */
   function addPeople(names = []) {
-    const routes = api.getState().routes, added = [];
+    const routes = drawingChoices(api.getState()), added = [];
     for (const name of names) {
       const r = routes.find(x => x.name === name);
       if (!r || characters.some(c => c.name === r.name)) continue;
-      characters.push({name: r.name, prompt: r.appearance || '', position: -1});
+      characters.push({routeId: r.id, follow: true, name: r.name, prompt: r.appearance || '', position: -1});
       added.push(r.name);
     }
     return added;
   }
   function pickCharacter() {
-    const routes = api.getState().routes;
+    const routes = drawingChoices(api.getState());
     const d = ctx.dialog('从角色里添加', routes.length
       ? `<div class="group">${routes.map(r => `<button class="list-row" data-pick="${esc(r.id)}">${avatar(r.name, r.voice ? r.engine : 'none', 36)}<span><strong>${esc(r.name)}</strong><small>${esc(r.appearance?.trim() || '还没有填写外貌 tag')}</small></span>${icon('add')}</button>`).join('')}</div>`
       : '<p class="hint">还没有角色。可以先在角色 App 里新增，并填写外貌 tag。</p>');
@@ -684,7 +702,7 @@ export function drawApp(ctx) {
       const b = e.target.closest('[data-pick]');
       if (!b) return;
       const r = routes.find(x => x.id === b.dataset.pick);
-      characters.push({name: r.name, prompt: r.appearance || '', position: -1});
+      characters.push({routeId: r.id, follow: true, name: r.name, prompt: r.appearance || '', position: -1});
       d.close();
       render();
     });
