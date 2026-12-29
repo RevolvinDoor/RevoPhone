@@ -106,9 +106,10 @@ const command = (evidence = '你制作完成了名为星霜的女性皮躯。', 
     {action: 'register', target: '主角', item: itemInput, evidence}, ...extra
   ]) + '</xeno_action>';
 function backendFixture() {
-  const b = Object.create(TTSBackend.prototype);
-  Object.assign(b, {settings: {...freshState(), xeno: base()}, closed: false, space: {key: 'card:a', name: '卡A', members: []},
-    activeChatKey: 'chat:a', xenoFloors: new Map(), xenoImages: new Map(), emit() {}, notify() {}, routesHere: () => [],
+  const b = new TTSBackend({settings: freshState()});
+  b.settings.xeno = base();
+  Object.assign(b, {space: {key: 'card:a', name: '卡A', members: []},
+    activeChatKey: 'chat:a', emit() {}, notify() {}, routesHere: () => [],
     cardState() {return structuredClone(this.settings);},
     saveXeno(update) {
       const next = structuredClone(this.settings);

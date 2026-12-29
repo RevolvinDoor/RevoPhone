@@ -17,7 +17,8 @@ function fixture(t) {
     executeSqlBatch:async sql=>{db.exec('BEGIN');try{db.exec(sql);db.exec('COMMIT');return {success:true};}catch(e){db.exec('ROLLBACK');throw e;}}};
   globalThis.AutoCardUpdaterAPI=api;
   let x=normalizeXeno({protagonist:{name:'林遥'},items:[{id:'coat',name:'雨青风衣',slot:'outerwear',category:'apparel',owned:true}]});
-  const b=Object.assign(Object.create(TTSBackend.prototype),{activeChatKey:'A',xenoChatEpoch:1,xenoFloors:new Map(),settings:freshState(),
+  const b=new TTSBackend({settings:freshState()});
+  Object.assign(b,{activeChatKey:'A',xenoChatEpoch:1,
     emit(){},notify(){},cardKey:()=>'',routesHere:()=>[],persistActiveChatXeno:async()=>{},
     cardState:()=>({xeno:databaseView(b,structuredClone(x))}),commitXeno(updated,next){x=next.xeno=normalizeXeno(updated);this.settings=next;return x;}});
   b.settings.xeno=x;
