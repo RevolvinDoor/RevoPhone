@@ -5,6 +5,11 @@ import {roleTypeOf} from '../core/routes.js';
 import {effectiveEntityView,itemOccupant} from '../core/xeno.js';
 import {STATUS_FIELDS, STATUS_OUTFIT_FIELDS, LOWER_BODY_FIELDS, lowerBodyStates} from '../core/character-status.js';
 
+function evidenceHint(evidence) {
+  if (evidence) return '提及 · '+evidence;
+  return evidence===null ? '有楼层尚未显示，暂未找到可核对的提及' : '当前可见内容中未找到可核对的提及';
+}
+
 export function characterStatusApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'character-status');
   let selected = '__protagonist__', chat = api.statusChatKey?.(), reading = false, disposed = false;
@@ -107,10 +112,10 @@ export function characterStatusApp(ctx) {
     }
     if (el.dataset.action === 'history') {
       const rows = api.statusHistory(selected);
-      const d = ctx.dialog('剧情变化',`<p class="hint">仅显示当前聊天保留的最近 25 楼记录。原句按当前可见文字匹配，供核对。撤销只恢复这一项，不改正文、购买记录和余额。</p>
+      const d = ctx.dialog('剧情变化',`<p class="hint">仅显示当前聊天保留的最近 25 楼记录。“提及”仅表示可见文字含相关词语，无法确认发言人或状态归属。撤销只恢复这一项，不改正文、购买记录和余额。</p>
         ${rows.map((row,i)=>`<section class="group pad"><strong>#${row.floor} · ${esc(row.label)}</strong>
           <p>${esc(row.old)} → ${esc(row.value)}</p>
-          <p class="hint">${esc(row.evidence || '未找到可核对的原句')}</p>
+          <p class="hint">${esc(evidenceHint(row.evidence))}</p>
           ${row.undo ? `<button type="button" class="secondary" data-undo="${i}">撤销这项变化</button>` : '<small>已有后续变更、锁定或来源限制</small>'}</section>`).join('') || '<p>当前角色暂无剧情变化记录。</p>'}`);
       d.body.addEventListener('click',async event=>{
         const button = event.target.closest('[data-undo]');
@@ -151,7 +156,7 @@ export function characterStatusApp(ctx) {
               old.category!=='consumable' && !itemOccupant(state,old.id)).sort((a,b)=>
                 Number(b.name===item.name)-Number(a.name===item.name));
             return `<section class="group pad"><strong>${esc(item.name)}</strong>
-              <p class="hint">${esc(item.evidence || '未找到可核对的原句，请对照角色面板确认。')}</p>
+              <p class="hint">${esc(evidenceHint(item.evidence))}</p>
               ${item.known ? '<p>衣柜或商城已有同名物品，请核对后再操作。</p>' : ''}
               ${similar.length ? `<label>关联衣柜同类单品<select data-existing="${i}"><option value="">选择已有单品</option>${similar.map(old=>`<option value="${esc(old.id)}">${esc(old.name)}</option>`).join('')}</select></label>
                 <button type="button" class="secondary" data-link="${i}">穿戴已有单品</button>` : ''}

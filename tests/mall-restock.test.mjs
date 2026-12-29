@@ -330,6 +330,13 @@ test('角色读取只返回可解析的独立衣物草稿，排除已收录款�
   const hidden = await host.readWornClothes(entity.id,{review:true,visible:()=> '已过滤'});
   assert.equal(hidden[1].evidence,'');
   assert.doesNotMatch(JSON.stringify(JSON.parse(calls.at(-1).prompt[1].content).story),/披肩/);
+  for (const visible of [undefined,()=>null,()=>'']) {
+    const result = await host.readWornClothes(entity.id,{review:true,visible});
+    assert.equal(result[1].evidence,visible?.() ?? null);
+    assert.deepEqual(JSON.parse(calls.at(-1).prompt[1].content).story,[]);
+  }
+  const denied = await host.readWornClothes(entity.id,{review:true,visible:()=> '遥没有穿墨绿披肩。'});
+  assert.equal(denied[1].evidence,'');
   const data = JSON.parse(calls[0].prompt[1].content);
   assert.equal(data.role, '遥'); assert.match(data.story.join(''), /刚披上/);
   assert.equal(data.outfit.outerwear, '墨绿披肩'); assert.match(data.phone[0].text, /胸针/);

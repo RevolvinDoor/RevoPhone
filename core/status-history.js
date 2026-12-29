@@ -14,16 +14,24 @@ const show = (state,entity,field) => {
 };
 
 // Evidence must come from visible story text or the selected private chat. Never show hidden model blocks.
-export function evidenceLine(text, terms) {
-  const lines = String(text || '').split(/\n+|(?<=[。！？!?])/u);
-  for (const term of terms) {
-    if (!term || term.length<2 || /^(未记录|无变化|未提及)$/.test(term)) continue;
-    const found = lines.findLast(line=>line.includes(term));
-    if (!found) continue;
-    const start = Math.max(0,found.indexOf(term)-55);
-    return (start?'…':'')+found.slice(start,start+160).trim()+(found.length>start+160?'…':'');
+export function evidenceLine(sources, terms, state, id) {
+  const words = terms.filter(term=>term?.length>=2 && !/^(未记录|无变化|未提及)$/.test(term));
+  if (!words.length) return '';
+  const others = state ? [state.protagonist,...state.targets].filter(e=>e.id!==id && e.name) : [];
+  let match = '';
+  for (const {text,source} of Array.isArray(sources) ? sources : [{text:sources}]) {
+    const lines = String(text || '').split(/\n+|(?<=[。！？!?])/u).filter(line=>line.trim());
+    for (const [i,line] of lines.entries()) {
+      const term = words.find(word=>line.includes(word));
+      if (!term) continue;
+      // A term is only a mention. Don't select one of several candidates or skip a denial to find an older match.
+      if (match || others.some(e=>line.includes(e.name))) return '';
+      if (/[?？]|没有|并非|不是|不再|从未|并未|没穿|未穿|否认|并不/.test(line) || /否认|并非如此|不是这样/.test(lines[i+1] || '')) return '';
+      const start = Math.max(0,line.indexOf(term)-55);
+      match = (source ? source+' · ' : '')+(start?'…':'')+line.slice(start,start+160).trim()+(line.length>start+160?'…':'');
+    }
   }
-  return '';
+  return match;
 }
 
 function canRestore(state,entity,before,after,field) {
@@ -37,7 +45,7 @@ function canRestore(state,entity,before,after,field) {
   });
 }
 
-export function statusHistory(state,floors,id,visible=()=>'',chat) {
+export function statusHistory(state,floors,id,visible,chat) {
   const rows = [], seen = new Set(), current = person(state,id);
   if (!current) return rows;
   for (const floor of Object.keys(floors).map(Number).sort((a,b)=>b-a)) {
@@ -49,10 +57,10 @@ export function statusHistory(state,floors,id,visible=()=>'',chat) {
     for (const [field,label] of Object.entries(fields)) {
       if (equal(statusValue(before,field),statusValue(after,field))) continue;
       const old = show(state,before,field), value = show(state,after,field);
-      text ??= visible(floor);
+      if (text===undefined) text = visible?.(floor) ?? null;
       const terms = [value.split(/[（(·，,]/)[0].trim(),...itemIds(after,field).map(key=>state.items.find(i=>i.id===key)?.name)];
       if (value==='无') terms.push(old.split(/[（(·，,]/)[0].trim());
-      rows.push({id,floor,swipe,field,label,old,value,evidence:evidenceLine(text,terms),
+      rows.push({id,floor,swipe,field,label,old,value,evidence:text===null ? null : evidenceLine(text,terms,state,id),
         undo:!seen.has(field) && canRestore(state,current,before,after,field)});
       seen.add(field);
     }

@@ -9,6 +9,7 @@ import {pictureInputs, storyPictureInputs, parsePictures} from '../core/draw.js'
 import {MemoryStore} from './helpers.mjs';
 import {freshState} from '../core/state.js';
 import {TTSBackend} from '../core/backend.js';
+import {statusHistory} from '../core/status-history.js';
 import {characterStatusApp} from '../ui/character-status.js';
 import {APPS, HOME} from '../ui/apps.js';
 
@@ -260,4 +261,43 @@ test('旧中文固定词不从近似人名、其他出图块、正文或无效�
   const pair='<img>\n场景：2girls\n角色：陆晴｜wave\n角色：陆晴姐姐｜smile\n新外貌：陆晴｜blue hair\n</img>';
   const {characters}=storyPictureInputs(state,[{mes:pair}],0,parsePictures(pair)[0]);
   assert.deepEqual(characters.map(c=>c.prompt),['blue hair, wave','purple hair, smile']);
+});
+
+test('剧情变化与装备核对只标明提及，排除其他角色、否认和歧义，区分未显示楼层', async () => {
+  const before = normalizeXeno({protagonist:{name:'林遥',appearance:'黑发'},targets:[{name:'许晴',id:'other'}]});
+  const xeno = structuredClone(before);
+  xeno.protagonist.appearance = '银发';
+  const floors = {1:{activeSwipe:'0',before,swipes:{0:xeno},texts:{0:'<xeno_update>林遥|旅人|女|银发</xeno_update>'}}};
+  let visible, html;
+  const clicks = [], doc = {createElement:()=>root,addEventListener(){}};
+  const root = {dataset:{},ownerDocument:doc,contains:el=>!!el,querySelectorAll:()=>[],querySelector:()=>null,
+    addEventListener(type,fn){if (type==='click') clicks.push(fn);}};
+  const api = {getState:()=>({xeno}),subscribe(){},statusChatKey:()=> 'chat',
+    statusHistory:id=>statusHistory(xeno,floors,id,()=>visible),
+    readWornClothes:async()=>[{name:'披肩',evidence:'正文 #1 · 披肩落在椅上。'}]};
+  const view = characterStatusApp({api,doc,win:{AbortController},notify:assert.fail,
+    dialog(title,body){html=body;return {body:{addEventListener(){}}};}});
+  function click(action) {
+    html = '';
+    const el = {dataset:{action},matches:()=>false,closest:s=>s==='[data-action]' ? el : null};
+    for (const fn of clicks) fn({target:el,preventDefault(){}});
+  }
+  for (visible of ['', '林遥站在门外。', '林遥望向许晴。许晴一头银发。', '林遥并没有银发。',
+    '林遥一头银发。她随即否认了。', '门外有人留着银发。海报上也写着银发。']) {
+    click('history');
+    assert.match(html,/当前可见内容中未找到/);
+    assert.doesNotMatch(html,/提及 · |尚未显示|xeno_update/);
+  }
+  visible = null;
+  click('history');
+  assert.match(html,/楼层尚未显示/);
+  assert.doesNotMatch(html,/提及 · |xeno_update/);
+  for (visible of ['林遥一头银发。','海报上写着银发。']) {
+    click('history');
+    assert.ok(html.includes('提及 · '+visible));
+  }
+  click('read-clothes');
+  await Promise.resolve();
+  assert.match(html,/提及 · 正文 #1 · 披肩落在椅上。/);
+  view.dispose();
 });

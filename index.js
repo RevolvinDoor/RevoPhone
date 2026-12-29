@@ -223,7 +223,8 @@ function openVoiceWindow(id){if(!voiceOn())throw Error('请先打开正文语音
 function visibleFloorText(id){
  const box=document.querySelector(`#chat .mes[mesid="${Number(id)}"] .mes_text`);
  const message=context()?.chat?.[id];
- if(!box || !message || message.is_system)return '';
+ if(!message || message.is_system)return '';
+ if(!box)return null;
  const lines=message.is_user?[]:messageLines({raw:message.mes||''});
  return visibleStoryPages(box,{id,lines,marker}).map(page=>page.text).join('\n');
 }

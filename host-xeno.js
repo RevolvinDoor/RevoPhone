@@ -49,12 +49,15 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     if (!entity) throw Error('找不到所选角色，请重新打开角色面板');
     const name = entity.name || userName();
     const sources = [];
+    let unrendered = false;
     if (review) {
       let used = 0;
       for (let id=(ctx.chat?.length || 0)-1; id>=0 && sources.length<16 && used<18000; id--) {
         const m = ctx.chat[id];
         if (!m || m.is_system) continue;
-        const text = String(visible ? visible(id) : storyLines([m],1,userName())[0]?.text || '').slice(-Math.min(3500,18000-used));
+        const shown = visible?.(id);
+        if (shown==null) {unrendered = true; continue;}
+        const text = shown.slice(-Math.min(3500,18000-used));
         if (!text) continue;
         used += text.length;
         sources.push({source:'正文 #'+id,name:m.name || (m.is_user?userName():'旁白'),text});
@@ -90,8 +93,8 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
       const corpus = [...sources,...phone.slice().reverse().map(row=>({...row,source:'私聊 · '+row.from}))];
       return drafts.map(item=>{
         const terms = [item.name,item.shortName];
-        const evidence = corpus.map(row=>({source:row.source,quote:evidenceLine(row.text,terms)})).find(row=>row.quote);
-        return {...item,evidence:evidence ? evidence.source+' · '+evidence.quote : '',
+        const evidence = evidenceLine(corpus,terms,xeno,entity.id);
+        return {...item,evidence:evidence || (unrendered ? null : ''),
           known:terms.some(name=>known.has(name?.trim().toLowerCase()))};
       });
     }
