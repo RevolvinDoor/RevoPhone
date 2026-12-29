@@ -1,3 +1,4 @@
+import {changeSkin} from './skin-form.js';
 import {findVnPortrait, normalizeVnPortrait, vnPhotoBindings} from './vn-portraits.js';
 import {databaseOn, databaseView, switchCharacterDatabase, changeCharacterDatabase, queueCharacterChange, stripCurrentCharacterFacts} from './character-database.js';
 import {selectableModel} from './voice-models.js';
@@ -1430,6 +1431,11 @@ export class TTSBackend {
                     ? {voiceRole: captureItemVoice(p.voiceRole, {...this.settings, routes: this.routesHere()}), voiceRoleExplicit: true} : {})});
                 case 'registerItem': return xenoRegisterItem(xeno, {...p, ...('voiceRole' in p
                     ? {voiceRole: captureItemVoice(p.voiceRole, {...this.settings, routes: this.routesHere()}), voiceRoleExplicit: true} : {})});
+                case 'skinForm': {
+                    if (p.chatKey !== undefined && p.chatKey !== (this.activeChatKey || '')) throw Error('聊天已切换，请重新打开衣柜');
+                    changeSkin(xeno, p);
+                    return xeno;
+                }
                 case 'saveItem': {
                     const idx = xeno.items.findIndex(i => i.id === p?.id);
                     const merged = idx >= 0 ? { ...xeno.items[idx], ...p } : p;

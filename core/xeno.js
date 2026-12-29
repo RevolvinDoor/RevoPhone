@@ -1,3 +1,4 @@
+import {normalizeForm, skinRule, readSkinRow} from './skin-form.js';
 import {englishPhotoTags} from './photo-tags.js';
 import {normalizeVnPortrait} from './vn-portraits.js';
 // Core state, status-bar engine, wardrobe/mall catalog logic, and SillyTavern prompt injection for RevoPhone's
@@ -284,6 +285,9 @@ export function normalizeCatalogItem(raw = {}) {
     slot,
     price,
     owned: raw?.owned === true,
+    ...(category === 'skin_suit' && raw?.owned && raw.form ? {form:normalizeForm(raw.form)} : {}),
+    ...(category === 'skin_suit' && raw?.owned && Array.isArray(raw.formLocks)
+      ? {formLocks:['appearance','bodyBuild'].filter(k => raw.formLocks.includes(k))} : {}),
     listed: typeof raw?.listed === 'boolean' ? raw.listed : raw?.source !== 'crafted',
     storyPurchaseId: clip(raw?.storyPurchaseId, 300),
     storyCraftId: clip(raw?.storyCraftId, 300),
@@ -2240,7 +2244,7 @@ export function buildEntityPortraitPrompt(xeno, entity, routes = []) {
   const cleanDesc = s => String(s || '').replace(/【[^】]*】/g, ' ').replace(/\s+/g, ' ').trim();
   if (cleanDesc(view.appearance)) tags.push(cleanDesc(view.appearance));
   else if (fixed) tags.push(...fixed.split(', ').filter(t => !/^(?:1girl|1boy|solo|full body)$/i.test(t)));
-  if (cleanDesc(view.bodyBuild)) tags.push(cleanDesc(view.bodyBuild));
+  if (cleanDesc(view.bodyBuild) && (!wear.body?.item.translatedBody || e.statusLocks?.bodyBuild)) tags.push(cleanDesc(view.bodyBuild));
   if (!e.outfit.outerwearItemId && e.outfit.outerwear && e.outfit.outerwear !== '无') tags.push(e.outfit.outerwear);
   if (!e.outfit.underwearItemId && e.outfit.underwear && !/真空|无/.test(e.outfit.underwear)) tags.push(e.outfit.underwear);
 
@@ -2382,6 +2386,8 @@ export function xenoPromptPlan(xeno, presetOverride = null, {chat = [], input = 
       : XENO_PROMPT_DEFAULTS.autoSync;
     if (autoSyncText) {
       statusLines.push('', autoSyncText);
+      const forms = skinRule(state, wornSkinIds);
+      if (forms) statusLines.push('', forms);
       const organSync = entryMap.get('organSyncGuidance');
       if (organSync?.enabled !== false && String(organSync?.text || '').trim()) statusLines.push('', organSync.text);
     }
@@ -2470,6 +2476,10 @@ export function applyXenoUpdateFromText(state, text, options = {}) {
     for (const line of lines) {
       if (/<\/?tts\b|<\/?xeno_update\b|[<>“”"]/i.test(line)) continue;
       const parts = line.split(/[|｜]/).map(s => s.trim());
+      if (parts[0] === '皮躯形态') {
+        changed = readSkinRow(next, parts) || changed;
+        continue;
+      }
       if (parts.length < 6) continue;
       // Accept optional role prefix and ignore legacy outfit columns. Only the player changes gear.
       let roleHint = '', rawName = '', identity = '', gender = '', appearance = '', bodyBuild = '', physiology = '';

@@ -1,7 +1,8 @@
+import {facial, normalizeForm, currentSkin} from './skin-form.js';
 const text = (value, limit = 120) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
 const kinds = ['skin_suit', 'flesh_ring'];
 const last = (list, predicate) => list.slice().reverse().find(predicate);
-const facial = /(?:hair|eyes?|eyebrows?|eyelashes?|face|facial|head|ears?|horns?|bangs|braid|ponytail|pigtails|beard|lipstick|lips|makeup|mouth|teeth|fangs|头发|发色|瞳|眼睛|脸|面容|面貌|耳朵|[黑白红蓝绿金银紫粉棕灰长短]发)/i;
+
 const FUTA_TAG_RE = /^(?:[\d.]*::)?(?:\d*futanari|futa|hermaphrodite|futanari\s+female|female\s+futanari|扶她)(?:::)?$/i;
 const PENIS_TAG_RE = /(?:^|[\s(::])(?:\d*futanari\s+penis|penis|penises|phallus|dick|cock|erect|erection|flaccid|glans|foreskin|phimosis|testicles?|scrotum|precum|pre-cum|semen|ejaculation|urethra|urethral|veiny\s+shaft|thick\s+shaft|veins\s+on\s+penis|crotch\s+bulge|pelvic\s+bulge|groin\s+bulge)(?:$|[\s)::'])|^(?:[\d.]*::)?(?:bulge|veins|prominent\s+veins|thick\s+veins|veiny|dripping\s+pre-?cum|excessive\s+semen)(?:::)?$|(?:肉棒|阴茎|阳具|巨根|龟头|冠状沟|马眼|阴囊|睾丸|玉囊|包皮|勃起|前列腺液)/i;
 
@@ -561,6 +562,7 @@ export function normalizeWearMount(raw = {}) {
     seen.add(itemId);
     layers.push({
       itemId, kind: entry.kind,
+      ...(entry.kind === 'skin_suit' && entry.temporaryForm ? {temporaryForm:normalizeForm(entry.temporaryForm)} : {}),
       faceMode: entry.faceMode === 'neck' ? 'neck' : 'full',
       extendMode: ['idle', 'forward', 'backward', 'both'].includes(entry.extendMode) ? entry.extendMode : 'idle',
       organOut: entry.organOut !== false,
@@ -605,7 +607,7 @@ export function itemOccupant(xeno, itemId) {
 
 export function resolveWear(xeno, entity) {
   const items = new Map((xeno.items || []).map(item => [item.id, item]));
-  const layers = wearLayers(entity).map((layer, index) => ({...layer, index, item: items.get(layer.itemId)}))
+  const layers = wearLayers(entity).map((layer, index) => ({...layer, index, item: currentSkin(items.get(layer.itemId), layer)}))
     .filter(layer => layer.item && layer.item.category === layer.kind);
   const covering = layer => layer.kind === 'skin_suit' || extensionEnabled(layer.extendMode, 'backward');
   const body = last(layers, covering) || null;

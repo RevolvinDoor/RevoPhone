@@ -1,3 +1,5 @@
+import {editSkinForm} from './skin-form.js';
+import {currentSkin, skinOwner} from '../core/skin-form.js';
 // App 2: 衣柜 (wardrobe)
 // Top: 全身穿戴总览 (Full-body Wear Overview) with a dropdown to switch between Protagonist and any Target Character,
 //      displaying all 6 slots vertically (活体皮躯槽, 活体肉躯槽, 外搭衣物槽, 内衣裤装槽, 隐私遮挡槽, 附加饰品槽) with instant controls.
@@ -159,6 +161,8 @@ export function wardrobeApp(ctx) {
             ${owned.map(item => {
               const occupied = itemOccupant(xeno, item.id);
               const isEquipped = occupied?.entity.name === entity.name;
+              const layer = item.category === 'skin_suit' && skinOwner(xeno, item.id).layer;
+              const current = currentSkin(item, layer);
               const isDrawing = drawingIds.has(item.id);
               return `
                 <article class="tb-card ${isEquipped ? 'equipped' : ''}" data-action="view-design" data-id="${esc(item.id)}">
@@ -182,7 +186,8 @@ export function wardrobeApp(ctx) {
                     <p class="tb-desc">${esc(item.summary)}</p>
                     <button type="button" class="xeno-mini-btn" data-action="item-tags" data-id="${esc(item.id)}">${item.wardrobeTags?.length ? esc(item.wardrobeTags.join('、')) : '添加标签'}</button>
                     ${occupied ? `<p class="tb-spec">使用中：${esc(occupied.entity.name || '主角')}${occupied.layer ? ` · 第 ${occupied.layer} 层` : ''}</p>` : ''}
-                    ${item.bodyBuild ? `<p class="tb-spec"><b>体态：</b>${esc(item.bodyBuild)}</p>` : ''}
+                    ${item.category === 'skin_suit' ? `<button type="button" class="xeno-mini-btn" data-action="skin-form" data-id="${esc(item.id)}">当前形态 · ${layer?.temporaryForm ? '临时' : item.form ? '已变化' : '原形'}</button>` : ''}
+                    ${current.bodyBuild ? `<p class="tb-spec"><b>体态：</b>${esc(current.bodyBuild)}</p>` : ''}
                     ${item.gender ? `<p class="tb-spec"><b>身体类型：</b>${esc(item.gender)}${item.source === 'crafted' ? ' · 自制／已获得' : ''}</p>` : ''}
                     ${item.abilities ? `<p class="tb-spec"><b>特殊能力：</b>${esc(item.abilities)}</p>` : ''}
                     <div class="tb-bottom-row">
@@ -318,6 +323,11 @@ export function wardrobeApp(ctx) {
         const note = bound ? '删除后，视觉小说会解除这套搭配的立绘绑定，图片保留在相册。' : '';
         if (await ctx.confirm('删除「'+set.name+'」搭配？',note)) await api.xenoAct('deleteWardrobeSet',{id:set.id});
       }
+      return;
+    }
+    if (act === 'skin-form') {
+      const item = xeno.items.find(i => i.id === el.dataset.id && i.owned && i.category === 'skin_suit');
+      if (item) editSkinForm(ctx, xeno, item);
       return;
     }
     if (act === 'item-tags') {
@@ -459,7 +469,7 @@ export function wardrobeApp(ctx) {
       drawingIds.add(item.id);
       v.refresh();
       try {
-        const url = await generateItemPreview(ctx, item);
+        const url = await generateItemPreview(ctx, currentSkin(item, skinOwner(xeno,item.id).layer));
         if (url) ctx.notify(`已生成「${item.shortName}」的配图并同步至商城与衣柜`);
       } finally {
         drawingIds.delete(item.id);

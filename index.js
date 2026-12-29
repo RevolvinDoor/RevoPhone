@@ -662,7 +662,35 @@ async function storyReceived(id,{count=true}={}){
 function storyRendered(id){soundHost?.rendered(id);pictures?.autoPictures(Number(id)).catch(e=>notice(e.message));}
 // Kept outside the phone settings so importing a backup cannot turn the extension on or off.
 const powerKey = NAMESPACE + 'Disabled';
+let switchingPower = false, powerObserver;
+function mountPowerButton() {
+ const input = document.querySelector('#send_textarea');
+ const anchor = document.querySelector('#send_form') || input?.closest?.('form') || input;
+ if (!anchor?.before) {
+  if (!powerObserver && globalThis.MutationObserver && document.body) {
+   powerObserver = new MutationObserver(mountPowerButton);
+   powerObserver.observe(document.body, {childList:true, subtree:true});
+  }
+  return;
+ }
+ powerObserver?.disconnect();
+ powerObserver = null;
+ let button = document.querySelector('#sttts-chat-power');
+ if (!button) {
+  button = document.createElement('button');
+  button.id = 'sttts-chat-power';
+  button.type = 'button';
+  button.setAttribute('role', 'switch');
+  button.setAttribute('aria-label', 'RevoPhone 总开关');
+  button.addEventListener('click', togglePower);
+  anchor.before(button);
+ }
+ button.disabled = switchingPower;
+ button.setAttribute('aria-checked', String(active));
+ button.textContent = active ? 'RevoPhone · 开' : 'RevoPhone · 关';
+}
 function mountEntry() {
+ mountPowerButton();
  const mount = document.querySelector('#extensions_settings');
  if (!mount) return;
  let entry = mount.querySelector('#sttts-extension-entry');
@@ -689,13 +717,16 @@ function mountEntry() {
   mount.append(entry);
  }
  const button = entry.querySelector('#sttts-power');
+ button.disabled = switchingPower;
  button.setAttribute('aria-checked', String(active));
  button.textContent = active ? '总开关 · 已开启' : '总开关 · 已关闭';
  entry.querySelector('.sttts-powered').hidden = !active;
 }
-async function togglePower(event) {
- const button = event.currentTarget, ctx = context();
- button.disabled = true;
+async function togglePower() {
+ if (switchingPower) return;
+ const ctx = context();
+ switchingPower = true;
+ mountEntry();
  try {
   if (active) await stopPhone();
   else await startPhone();
@@ -704,7 +735,7 @@ async function togglePower(event) {
  } catch (error) {
   notice(error.message);
  } finally {
-  button.disabled = false;
+  switchingPower = false;
   mountEntry();
  }
 }
@@ -757,7 +788,12 @@ export async function enable(){
 function startPhone(){if(enabling)return enabling;enabling=enableInternal().finally(()=>{enabling=null;});return enabling;}
 export async function disable(){
  try { await stopPhone(); }
- finally { document.querySelector('#sttts-extension-entry')?.remove(); }
+ finally {
+  powerObserver?.disconnect();
+  powerObserver = null;
+  document.querySelector('#sttts-extension-entry')?.remove();
+  document.querySelector('#sttts-chat-power')?.remove();
+ }
 }
 async function stopPhone(){if(enabling)await enabling;stopDiagnostics?.();stopDiagnostics=null;if(!active)return;active=false;visualNovel?.close();visualNovel=null;storyRewriteControl.dispose();rewriteGate?.dispose();rewriteGate=null;readings.clear();cancelAnimationFrame(lineRaf);lineMedia?.removeEventListener('change',animateLines);document.removeEventListener('visibilitychange',animateLines);voiceWindowMessage=voiceWindowTail=null;playbackMessage=selectedMessage=dialogueMessage=null;dialogueRevision++;dialogueChoices.clear();healed.clear();player.stop();clearPrompts();for(const [source,event,fn] of listeners)source.removeListener(event,fn);listeners.length=0;observer?.disconnect();renderQueue?.dispose();renderQueue=null;document.removeEventListener('click',click,true);document.removeEventListener('keydown',keyUnlock,true);document.removeEventListener('visibilitychange',flushSync);watchPanelLayout(false);callIsland?.dispose();callIsland=null;msgIsland?.dispose();msgIsland=null;document.querySelector('#sttts-wand-entry')?.remove();floating?.destroy();floating=null;document.querySelectorAll('[data-sttts-owned="toolbar"]').forEach(el=>el.remove());panel?.remove();panel=frame=null;delete globalThis.__stIphoniePanelBridge;storyTools?.dispose();storyTools=null;pictures=null;chats=null;momentsHost=null;appsHost=null;xenoHost=null;assistantHost?.close();assistantHost=null;voiceIsland?.dispose();voiceIsland=null;momentsWatch?.dispose();momentsWatch=null;noteIsland?.dispose();noteIsland=null;callHost?.dispose();callHost=null;soulHost?.dispose();soulHost=null;memoryHost?.close();memoryHost=null;voiceHost=null;soundHost?.close();soundHost=null;pendingDraw=null;await backend.close();rerender();}
 export const dispose=disable;

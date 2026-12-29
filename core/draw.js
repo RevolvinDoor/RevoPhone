@@ -905,7 +905,8 @@ function drawingRoute(settings, route, includeEquipment = false) {
   const head = wear.head ? wear.head.item.appearance : view.headAppearance || route.appearance;
   const appearance = mergeTags(xenoDrawTagsFor(settings.xeno, route.name),
     !wear.body.item.drawPrompt ? view.appearance : '',
-    !wear.head?.item.drawPrompt ? headDrawingTags(head) : '', view.bodyBuild);
+    !wear.head?.item.drawPrompt ? headDrawingTags(head) : '',
+    wear.body.item.translatedBody && !entity.statusLocks?.bodyBuild ? '' : view.bodyBuild);
   return {...route, appearance};
 }
 const drawable = settings => settings.routes.map(route => drawingRoute(settings, route))

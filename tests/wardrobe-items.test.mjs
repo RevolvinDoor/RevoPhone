@@ -717,3 +717,20 @@ test('角色草稿按类型预选，支持审查改类，道具只在选好效�
     if (category === 'consumable') assert.equal(item.effectKind, 'physiology');
   }
 });
+
+test('衣柜与剧情使用同一份皮躯形态，结束临时变化后恢复手动身材', () => {
+  const b = backendFixture();
+  b.xenoAct('registerItem', {...itemInput,id:'moon',bodyBuild:'纤细',drawPrompt:'slim, blue eyes'});
+  b.xenoAct('equipItem',{itemId:'moon'});
+  const manual = {id:'moon',mode:'持久',chatKey:'chat:a',patch:{bodyBuild:{text:'高挑', tags:'tall'}}};
+  assert.throws(()=>b.xenoAct('skinForm',{...manual,chatKey:'other'}), /聊天已切换/);
+  b.xenoAct('skinForm',manual);
+  const view = () => resolveWear(b.settings.xeno,b.settings.xeno.protagonist).body.item;
+  assert.equal(view().bodyBuild,'高挑');
+  b.applyXenoFloorReply(1,0,'<xeno_update>皮躯形态|moon|临时|-|-|健壮|athletic</xeno_update>');
+  assert.equal(view().bodyBuild,'健壮');
+  assert.match(view().drawPrompt,/athletic/);
+  b.xenoAct('skinForm',{id:'moon',mode:'结束临时'});
+  assert.equal(view().bodyBuild,'高挑');
+  assert.doesNotMatch(view().drawPrompt,/athletic|slim/);
+});
