@@ -104,6 +104,48 @@ test('照片清理跳过默认和搭配变体，单删按最新绑定确认', as
   assert.deepEqual([...photos.keys()],['base','other']);
 });
 
+test('绘图清理按照片去重保护头像和立绘，执行前新增的群头像也保留，单删仍可确认', async () => {
+  const {api,backend,photos,scope} = portraitLibrary(['me','shared','late','free','import']);
+  photos.get('import').name = 'local.png';
+  const deleted = [];
+  backend.library.deletePhotos = async ids => { deleted.push(...ids); return ids.filter(id=>photos.delete(id)); };
+  const photo = photoId => ({kind:'photo',photoId});
+  api.saveChatOptions({avatars:{me:photo('me'),林遥:photo('shared'),许舟:photo('shared')}});
+  await api.xenoAct('setVnSprite',{...scope,photo:'shared'});
+  const {sources:{draw}} = await api.generatedPhotos();
+  assert.equal(draw.count,4);
+  assert.equal(draw.protectedCount,2);
+  api.saveChatOptions({avatars:{'g:one':photo('late')}});
+  assert.equal(await api.deleteGeneratedPhotos(['draw']),1);
+  assert.deepEqual(deleted,['free']);
+  assert.deepEqual([...photos.keys()],['me','shared','late','import']);
+  assert.equal(api.getState().chat.avatars['g:one'].photoId,'late');
+  assert.equal((await api.generatedPhotos()).sources.draw.protectedCount,3);
+  const usage = await api.photoUsage('me');
+  assert.ok(usage.labels.includes('头像 · me'));
+  assert.equal(await api.deletePhoto('me',usage.confirmation),true);
+  assert.equal(api.getState().chat.avatars.me,undefined);
+  assert.equal(photos.has('me'),false);
+});
+
+test('相册多选保留 Soul 公开头像和已认识的联系人，逐张删除时复查后续头像', async () => {
+  const {api,backend,photos} = portraitLibrary(['profile','contact','first','late']);
+  backend.soulSession = {...api.getSoul(),profile:{photoId:'profile'},candidates:[
+    {name:'林遥',accepted:true,photoId:'contact'},{name:'许舟',accepted:false,photoId:'first'}
+  ]};
+  const ids = [...photos.keys()];
+  assert.deepEqual(api.removablePhotoIds(ids),['first','late']);
+  backend.library.deletePhoto = async id => {
+    if (id==='first') api.saveChatOptions({avatars:{许舟:{kind:'photo',photoId:'late'}}});
+    return photos.delete(id);
+  };
+  assert.equal(await api.deletePhotos(ids),1);
+  assert.deepEqual([...photos.keys()],['profile','contact','late']);
+  assert.equal(await api.deletePhotos([...photos.keys()]),0);
+  api.saveChatOptions({avatars:{许舟:null}});
+  assert.equal(await api.deletePhotos(['late']),1);
+});
+
 test('删除进行中不能把刚删的图片绑定成立绘', async () => {
   const {api,backend,photos,scope} = portraitLibrary(['remove']);
   let announce, release;

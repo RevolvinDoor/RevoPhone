@@ -747,7 +747,8 @@ export interface BackendFacade {
     photoUsage(id: string): Promise<{labels: string[]; confirmation: string}>;
     portraitPhotoUsage(id: string): { labels: string[]; confirmation: string };
     deletePhoto(id: string, confirmation?: string): Promise<boolean>;
-    /** Deletes selected album photos, keeping every photo used as a visual novel portrait. */
+    /** Bulk preview excludes bound avatars and visual novel portraits. Deletion rechecks both. */
+    removablePhotoIds(ids: string[]): string[];
     deletePhotos(ids: string[]): Promise<number>;
     listNotes(): Promise<Note[]>;
     saveNote(value: NoteInput): Promise<Note>;
@@ -765,8 +766,7 @@ export interface BackendFacade {
     /** Album photos made by drawing (the workbench and in-text pictures). */
     /** The photos the phone drew, by where: 绘图 App (draw), 正文图片 (chat), 查手机 (peek), 朋友圈 (moments). */
     generatedPhotos(): Promise<{ count: number; bytes: number; sources: Record<'draw' | 'chat' | 'peek' | 'moments' | 'chatapp' | 'assistant', { label: string; count: number; bytes: number; protectedCount: number }> }>;
-    /** Deletes those photos from the album; returns how many were deleted. Imported photos stay. */
-    /** Deletes the drawn photos of those sources (all when none); what showed them goes back to «not drawn». */
+    /** Deletes generated photos from selected sources, keeping bound avatars and portraits. */
     deleteGeneratedPhotos(sources?: Array<'draw' | 'chat' | 'peek' | 'moments' | 'chatapp' | 'assistant'>): Promise<number>;
     saveChatPreset(preset: Partial<ChatPreset> & { name: string }): ChatPreset;
     /** Independent assistant settings; no conversation or model context is saved here. */

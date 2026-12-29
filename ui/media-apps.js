@@ -4,7 +4,6 @@ import {openAlbum} from './album-viewer.js';
 import {swipeRow, mountSwipeList} from './swipe-list.js';
 import {saveFile, shareFile, canShareFiles, zipFiles} from '../download.js';
 import {decodeMono, joinClips, encodeWav, JOIN_RATE} from '../core/audio-join.js';
-import {vnPhotoBindings} from '../core/vn-portraits.js';
 
 const NOTE_COLORS = ['#fff4b0', '#ffd9e6', '#d9ecff', '#e3f5d9', '#efe0ff', '#ffe6cc'];
 const hash = text => [...String(text)].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7);
@@ -206,11 +205,11 @@ export function galleryApp(ctx) {
       case 'select-delete': {
         const ids = [...selecting];
         if (!ids.length) break;
-        const used = vnPhotoBindings(api.getState().xeno), removable = ids.filter(id=>!used.has(id));
-        if (!removable.length) {ctx.notify('选中的照片都在用作立绘，可打开单张照片查看绑定再删除');break;}
+        const removable = api.removablePhotoIds(ids);
+        if (!removable.length) {ctx.notify('选中的照片都在用作头像或立绘，可打开单张照片查看绑定再删除');break;}
         const kept = ids.length-removable.length;
-        const note = kept ? `选中照片里有 ${kept} 张立绘会保留。\n\n` : '';
-        if (!await ctx.confirm(`批量删除 ${removable.length} 张照片？`,note+'用已删除照片的壁纸、图标、头像和聊天背景会恢复默认。朋友圈配图和查手机照片可以再画。')) break;
+        const note = kept ? `选中照片里有 ${kept} 张用作头像或立绘，会自动保留。\n\n` : '';
+        if (!await ctx.confirm(`批量删除 ${removable.length} 张照片？`,note+'用已删除照片的壁纸、图标和聊天背景会恢复默认。朋友圈配图和查手机照片可以再画。')) break;
         const n = await v.busy(el, () => api.deletePhotos(removable));
         selecting = null; await render(); ctx.notify(`已删除 ${n} 张${n<ids.length ? ` · 跳过 ${ids.length-n} 张` : ''}`);
         break;

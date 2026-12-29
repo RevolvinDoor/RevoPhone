@@ -3029,13 +3029,37 @@ export class TTSBackend {
         if (!lines.length) throw Error('这条语音没有内容');
         return this.player.start(lines.map(l => ({ role: l.role, emotion: l.emotion || 'calm', text: l.text, translation: l.translation || '' })), () => !this.closed);
     }
+    // Match the avatar references that #forgetPhotos can clear, including Soul's chat avatars.
+    // Discovery thumbnails alone are not avatar bindings.
+    #protectedPhotoIds() {
+        const used = new Set(vnPhotoBindings(this.settings.xeno).keys());
+        for (const avatar of Object.values(this.settings.chat.avatars)) {
+            if (avatar.kind === 'photo') used.add(avatar.photoId);
+        }
+        const keepSoul = session => {
+            if (session?.profile?.photoId) used.add(session.profile.photoId);
+            for (const person of session?.candidates || []) {
+                if (person.accepted && person.photoId) used.add(person.photoId);
+            }
+        };
+        keepSoul(this.soulSession);
+        for (const template of this.settings.soul.templates) keepSoul(template);
+        for (const [key, record] of this.xenoChatRecords) {
+            if (key !== this.activeChatKey) keepSoul(record.soul);
+        }
+        return used;
+    }
+    removablePhotoIds(ids) {
+        const used = this.#protectedPhotoIds();
+        return ids.filter(id => !used.has(id));
+    }
     /**
      * Album photos the phone drew, by where they were drawn (told apart by the name generateImage gives them):
      * {count, bytes, ids, sources: {draw|chat|peek|moments: {label, count, bytes, ids}}}. Imported photos are not here.
      */
     async generatedPhotos() {
         const rows = await this.library.listPhotos(), sources = {}, all = [];
-        const used = vnPhotoBindings(this.settings.xeno);
+        const used = this.#protectedPhotoIds();
         for (const [key, label, pattern] of DRAWN_SOURCES) {
             const mine = rows.filter(row => pattern.test(row.name || ''));
             sources[key] = { label, count: mine.length, bytes: mine.reduce((n, row) => n + (row.size || 0), 0),
@@ -3046,8 +3070,7 @@ export class TTSBackend {
     }
     /**
      * Deletes the drawn photos of the given sources (all when none are given). Whatever showed them lets go: a 朋友圈
-     * post's picture and a 查手机 photo go back to «not drawn» (they can be drawn again), an avatar or a chat background
-     * that used one goes back to the default.
+     * post's picture and a 查手机 photo can be drawn again. Bound avatars and portraits are kept.
      */
     async deleteGeneratedPhotos(sources = null) {
         const found = await this.generatedPhotos();
@@ -3323,21 +3346,24 @@ export class TTSBackend {
             return this.xenoAct('setVnSprite',input);
         });
     }
-    /** Bulk deletion keeps every picture used as a portrait. Single deletion must confirm the current bindings. */
+    /** Recheck bulk protection inside the queue. Single deletion confirms current portrait bindings. */
     deletePhotos(ids,{single=false,confirmation=''}={}) {
         const wanted = [...new Set((Array.isArray(ids) ? ids : [ids]).map(String).filter(Boolean))];
         return this.#queuePhotoChange(async()=>{
             this.assertOpen();
-            const used = vnPhotoBindings(this.settings.xeno);
-            if (single && this.portraitPhotoUsage(wanted[0],used).confirmation!==confirmation) {
+            if (single && this.portraitPhotoUsage(wanted[0]).confirmation!==confirmation) {
                 throw Error('照片的立绘绑定需要确认，请在相册中查看后重新删除');
             }
             const gone = new Set();
             try {
-                const targets = wanted.filter(id=>single || !used.has(id));
-                if (this.library.deletePhotos && targets.length) {
+                if (this.library.deletePhotos && wanted.length) {
+                    const targets = single ? wanted : this.removablePhotoIds(wanted);
+                    if (!targets.length) return 0;
                     for (const id of await this.library.deletePhotos(targets)) gone.add(id);
-                } else for (const id of targets) if (await this.library.deletePhoto(id)) gone.add(id);
+                } else for (const id of wanted) {
+                    if (!single && this.#protectedPhotoIds().has(id)) continue;
+                    if (await this.library.deletePhoto(id)) gone.add(id);
+                }
             } finally {
                 if (gone.size) {
                     this.noteGone('photos',[...gone]);
@@ -3442,6 +3468,7 @@ export class TTSBackend {
             deleteFavorite: id => this.mutateLibrary('favorites', 'deleteFavorite', id),
             listPhotos: () => this.library.listPhotos(), addPhoto: value => this.mutateLibrary('photos', 'addPhoto', value),
             getPhoto: id => this.library.getPhoto(id), portraitPhotoUsage: id => this.portraitPhotoUsage(id), photoUsage:id=>this.photoUsage(id),
+            removablePhotoIds: ids => this.removablePhotoIds(ids),
             deletePhoto: (id,confirmation) => this.deletePhotos([id],{single:true,confirmation}).then(n=>n>0), deletePhotos: ids => this.deletePhotos(ids),
             listNotes: () => this.library.listNotes(), saveNote: value => this.mutateLibrary('notes', 'saveNote', value), deleteNote: id => this.mutateLibrary('notes', 'deleteNote', id),
             getPhone: () => this.getPhone(), savePhone: patch => this.savePhone(patch), libraryStats: () => this.library.stats(), storageBudget: () => this.budget.read(),
