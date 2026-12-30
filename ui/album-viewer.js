@@ -290,9 +290,11 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
       if (result === 'removed' && !closed) {
         const gone = urls.get(id);
         if (gone) { win.URL.revokeObjectURL(gone); urls.delete(id); }
+        const currentId = list[at]; // The user may have paged away while the action was pending.
         list = list.filter(x => x !== id);
         if (!list.length) return close();
-        at = Math.min(at, list.length - 1);
+        const currentIndex = list.indexOf(currentId);
+        at = currentIndex < 0 ? Math.min(at, list.length - 1) : currentIndex;
         fill();
       }
     } catch (error) { ctx.notify(error.message, {error: true}); }
