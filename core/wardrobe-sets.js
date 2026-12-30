@@ -1,5 +1,5 @@
 import {STATUS_OUTFIT_FIELDS} from './character-status.js';
-import {getEntity, xenoEquipItem} from './xeno.js';
+import {effectiveEntityView, getEntity, xenoEquipItem} from './xeno.js';
 
 export const OUTFIT_LABELS = {outerwear:'外搭', underwear:'内衣', privacyCover:'遮挡', accessories:'饰品'};
 export const clothingItems = xeno => xeno.items.filter(item => item.owned && item.category === 'apparel' && STATUS_OUTFIT_FIELDS.includes(item.slot));
@@ -12,6 +12,26 @@ export function wardrobeSlotSignature(xeno, targetKey, slot) {
   }
   return JSON.stringify([wearer.id, wearer.name, wearer.databaseCurrentBody || wearer.currentBody,
     wearer.livingMount.layers.map(layer => layer.itemId), slot, wearer.outfit[slot], wearer.outfit[slot + 'ItemId']]);
+}
+
+// Discard also clears bindings outside the visible wardrobe, including saved card outfits.
+export function wardrobeDiscardSignature(xeno, item) {
+  if (!item?.owned) throw Error('单品归属已变化，请重新确认删除');
+  const refs = [];
+  function record(scope, e) {
+    const layers = e.livingMount.layers;
+    const slots = STATUS_OUTFIT_FIELDS.filter(slot => e.outfit[slot+'ItemId'] === item.id);
+    if (!slots.length && !layers.some(layer => layer.itemId === item.id)) return;
+    const view = effectiveEntityView(xeno, e);
+    refs.push([scope, e.id, e.name, e.databaseCurrentBody, e.currentBody, view.currentBody,
+      layers, view.bodySource, slots.map(slot => [slot, e.outfit[slot], e.statusLocks?.[slot]])]);
+  }
+  record('protagonist', xeno.protagonist);
+  for (const e of xeno.targets) record('target', e);
+  for (const e of xeno.targetPool) record('pool', e);
+  for (const [key,e] of Object.entries(xeno.cardProtagonists)) record('card:'+key, e);
+  // Display images are hydrated separately from the saved item.
+  return JSON.stringify([{...item, imageData:undefined}, refs]);
 }
 
 export function wardrobePreview(xeno, targetKey, pieces) {

@@ -10,7 +10,7 @@ import {createView, esc, heading} from './common.js';
 import {icon} from './icons.js';
 import {getEntity, effectiveEntityView, formatVoiceRoleLabel, resolveWear, itemOccupant, wearLayers, itemVoiceRef, livingRestoreSignature} from '../core/xeno.js';
 import {extensionEnabled} from '../core/xeno-wear.js';
-import {clothingItems, OUTFIT_LABELS, wardrobePreview, wardrobeSlotSignature} from '../core/wardrobe-sets.js';
+import {clothingItems, OUTFIT_LABELS, wardrobePreview, wardrobeSlotSignature, wardrobeDiscardSignature} from '../core/wardrobe-sets.js';
 import {openItemEditor} from './xeno-item-editor.js';
 import {blobToDataUrl, generateItemPreview, openVoicePoolPickerDialog, openItemVoiceListPicker, generateEntityPortrait, openEntityPortraitDialog} from './xeno-media.js';
 
@@ -351,8 +351,10 @@ export function wardrobeApp(ctx) {
     }
     if (act === 'delete-wardrobe-item') {
       const item = xeno.items.find(i => i.id === el.dataset.id);
-      if (item && await ctx.confirm(`删除「${item.name}」？`, item.listed === false ? '将删除这件衣柜单品，并解除对应穿戴。' : '将从衣柜移除并解除穿戴。商城保留此商品，可重新购买。购买费用不退还。')) {
-        await api.xenoAct('discardWardrobeItem', {itemId: item.id});
+      const discardConfirm = {visit:api.statusVisit(), signature:wardrobeDiscardSignature(xeno,item)};
+      if (await ctx.confirm(`删除「${item.name}」？`, item.listed === false ? '将删除这件衣柜单品，并解除对应穿戴。' : '将从衣柜移除并解除穿戴。商城保留此商品，可重新购买。购买费用不退还。')) {
+        if (v.disposed) return;
+        await api.xenoAct('discardWardrobeItem', {itemId: item.id, discardConfirm});
         ctx.notify('单品已删除');
       }
       return;

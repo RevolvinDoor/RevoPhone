@@ -7,7 +7,7 @@ import {withProxyHeaders} from './proxy-url.js';
 import {forgetSoulPhotos} from './soul.js';
 import {catalogImportPlan} from './catalog-import.js';
 import {editCharacterStatus, manualChanges, restoreStatusField} from './character-status.js';
-import {clothingItems, wardrobePreview, wardrobeSlotSignature} from './wardrobe-sets.js';
+import {clothingItems, wardrobePreview, wardrobeSlotSignature, wardrobeDiscardSignature} from './wardrobe-sets.js';
 import {getEntity, effectiveEntityView, normalizeWardrobeSet, normalizeWardrobeTags} from './xeno.js';
 import { normalizeNarration, NARRATOR } from './narration.js';
 import {RequestLog} from './request-log.js';
@@ -1502,8 +1502,12 @@ export class TTSBackend {
                 case 'discardWardrobeItem':
                 case 'deleteItem': {
                     const item = xeno.items.find(i => i.id === p.itemId);
-                    if (!item) throw Error('找不到该单品');
                     const discard = action === 'discardWardrobeItem';
+                    if (discard && p.discardConfirm && (!sameVisit(this, p.discardConfirm.visit)
+                        || p.discardConfirm.signature !== wardrobeDiscardSignature(xeno, item))) {
+                        throw Error('正文聊天、单品或穿戴状态已变化，请重新确认删除');
+                    }
+                    if (!item) throw Error('找不到该单品');
                     if (discard && !item.owned) return xeno;
                     const keepListing = discard && item.listed !== false;
                     if (keepListing) {

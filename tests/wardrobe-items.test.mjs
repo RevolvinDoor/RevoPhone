@@ -120,10 +120,10 @@ function backendFixture() {
   return b;
 }
 
-function pendingRestore() {
+function pendingWardrobeAction(action, setup, category='skin_suit') {
   const settings = freshState();
   settings.xeno.protagonist.name = '旅人';
-  settings.xeno.items.push({id:'outer', name:'星霜', category:'skin_suit', owned:true});
+  settings.xeno.items.push({id:'outer', name:'星霜', category, owned:true});
   const b = new TTSBackend({settings, library:{listPhotos:async()=>[]}});
   b.apps = new MemoryStore();
   b.chats.exportThreads = b.chats.list = b.moments.list = async()=>[];
@@ -131,17 +131,19 @@ function pendingRestore() {
   b.activeChatKey = 'card:a|A';
   const api = b.api(), act = api.xenoAct, targetKey = '__protagonist__';
   act('addTarget', {name:'小晴'});
-  act('startFusion', {targetName:'小晴'});
-  act('releaseFusion', {branch:'皮躯化'});
-  const id = api.getState().xeno.items.find(i=>i.source==='fusion').id;
+  const id = setup(api, targetKey);
   const clicks = [], notices = [], decision = Promise.withResolvers();
   const doc = {activeElement:null, createElement:()=>root, addEventListener() {}};
   const root = {dataset:{}, ownerDocument:doc, contains:Boolean, querySelectorAll:()=>[],
     addEventListener(type, fn) {if (type==='click') clicks.push(fn);}};
   const view = wardrobeApp({doc, win:{AbortController}, api, notify:msg=>notices.push(msg), confirm:()=>decision.promise});
-  assert.ok(root.innerHTML.includes(`data-action="restore-fusion-item" data-id="${id}"`));
-  const target = {dataset:{action:'restore-fusion-item', id}, matches:()=>false, closest:s=>s==='[data-action]' ? target : null};
-  for (const fn of clicks) fn({target, preventDefault() {}});
+  const click = dataset => {
+    const target = {dataset, matches:()=>false, closest:s=>s==='[data-action]' ? target : null};
+    for (const fn of clicks) fn({target, preventDefault() {}});
+  };
+  if (category !== 'skin_suit') click({action:'wardrobe-tab',tab:category});
+  assert.ok(root.innerHTML.includes(`data-action="${action}" data-id="${id}"`));
+  click({action,id});
   const finish = async ok => {
     decision.resolve(ok);
     await new Promise(resolve=>setImmediate(resolve));
@@ -149,6 +151,55 @@ function pendingRestore() {
   };
   return {b, act, id, targetKey, notices, finish};
 }
+
+function pendingRestore() {
+  return pendingWardrobeAction('restore-fusion-item', ({xenoAct, getState})=>{
+    xenoAct('startFusion', {targetName:'小晴'});
+    xenoAct('releaseFusion', {branch:'皮躯化'});
+    return getState().xeno.items.find(i=>i.source==='fusion').id;
+  });
+}
+
+function pendingDiscard(worn, category) {
+  return pendingWardrobeAction('delete-wardrobe-item', ({xenoAct},targetKey)=>{
+    if (worn) xenoAct('equipItem',{targetKey,itemId:'outer'});
+    return 'outer';
+  },category);
+}
+
+test('衣柜删除单品拒绝新增穿戴、换人、身体、商城归属或聊天变化后的旧确认', async()=>{
+  for (const [label,worn,change,category] of [
+    ['新增衣物绑定',false,({act,id,targetKey})=>act('equipItem',{targetKey,itemId:id}),'apparel'],
+    ['新增穿戴',false,({act,id})=>act('equipItem',{targetKey:'小晴',itemId:id})],
+    ['换人',true,({act,id,targetKey})=>{
+      act('unequipSlot',{targetKey,slot:'outermost'});
+      act('equipItem',{targetKey:'小晴',itemId:id});
+    }],
+    ['身体',true,({b})=>{b.settings.xeno.protagonist.currentBody='新身体';}],
+    ['商城归属',false,({b,id})=>{b.settings.xeno.items.find(i=>i.id===id).listed=false;}],
+    ['切聊',true,({b})=>{b.activeChatKey='card:a|B';}],
+    ['切回',true,({b})=>{b.xenoChatEpoch=20;}]
+  ]) {
+    const pending = pendingDiscard(worn,category), {b,finish,notices} = pending;
+    change(pending);
+    const before = structuredClone(b.settings.xeno);
+    await finish(true);
+    assert.match(notices[0],/重新确认删除/,label);
+    assert.deepEqual(b.settings.xeno,before,label);
+  }
+});
+
+test('衣柜删除单品允许无关饰品更新，正常解除穿戴并保留商城商品', async()=>{
+  const {b,act,id,targetKey,notices,finish} = pendingDiscard(true);
+  act('updateMountOption',{targetKey,patch:{accessories:'手表'}});
+  await finish(true);
+  const x = b.settings.xeno, item = x.items.find(i=>i.id===id);
+  assert.deepEqual(notices,['单品已删除']);
+  assert.equal(item.owned,false);
+  assert.equal(item.listed,true);
+  assert.deepEqual(x.protagonist.livingMount.layers,[]);
+  assert.equal(x.protagonist.outfit.accessories,'手表');
+});
 
 test('衣柜还原角色拒绝切聊、同名换人、目标状态或穿戴层变化后的旧确认', async()=>{
   for (const [label,change] of [
@@ -271,7 +322,7 @@ test('衣柜和商城初始商品均有删除入口；取消不改数据，确�
       querySelectorAll: () => [], querySelector: () => null,
       addEventListener(type, handler) {if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(handler);}};
     let confirmed = false;
-    const view = app({api: {getState: () => b.settings, subscribe: () => () => {},
+    const view = app({api: {getState: () => b.settings, statusVisit:b.api().statusVisit, subscribe: () => () => {},
       xenoAct: (action, input) => b.xenoAct(action, input)}, doc, win: {AbortController},
       confirm: async () => confirmed, notify() {}});
     assert.ok(root.innerHTML.includes(`data-action="${action}" data-id="${item.id}"`));
