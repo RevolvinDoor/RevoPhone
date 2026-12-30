@@ -7,7 +7,7 @@ import {withProxyHeaders} from './proxy-url.js';
 import {forgetSoulPhotos} from './soul.js';
 import {catalogImportPlan} from './catalog-import.js';
 import {editCharacterStatus, manualChanges, restoreStatusField} from './character-status.js';
-import {clothingItems, wardrobePreview, wardrobeSlotSignature, wardrobeDiscardSignature} from './wardrobe-sets.js';
+import {clothingItems, wardrobePreview, wardrobeSlotSignature, wardrobeVoiceSignature, wardrobeDiscardSignature} from './wardrobe-sets.js';
 import {getEntity, effectiveEntityView, normalizeWardrobeSet, normalizeWardrobeTags} from './xeno.js';
 import { normalizeNarration, NARRATOR } from './narration.js';
 import {RequestLog} from './request-log.js';
@@ -1474,6 +1474,12 @@ export class TTSBackend {
                 }
                 case 'saveItem': {
                     const idx = xeno.items.findIndex(i => i.id === p?.id);
+                    if (p.voiceEdit) {
+                        if (!sameVisit(this, p.voiceEdit.visit) || idx < 0 ||
+                            p.voiceEdit.signature !== wardrobeVoiceSignature(xeno, xeno.items[idx]))
+                            throw Error('聊天、装备或绑定已变化，请重新选择音色');
+                        delete p.voiceEdit;
+                    }
                     const merged = idx >= 0 ? { ...xeno.items[idx], ...p } : p;
                     if ('voiceRole' in p) {
                         merged.voiceRole = captureItemVoice(p.voiceRole, {...this.settings, routes: this.routesHere()});

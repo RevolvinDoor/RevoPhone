@@ -120,7 +120,7 @@ function backendFixture() {
   return b;
 }
 
-function pendingWardrobeAction(action, setup, category='skin_suit') {
+function pendingWardrobeAction(action, setup, category='skin_suit', dialog) {
   const settings = freshState();
   settings.xeno.protagonist.name = '旅人';
   settings.xeno.items.push({id:'outer', name:'星霜', category, owned:true});
@@ -137,7 +137,8 @@ function pendingWardrobeAction(action, setup, category='skin_suit') {
   const root = {dataset:{}, ownerDocument:doc, contains:Boolean, querySelectorAll:()=>[],
     addEventListener(type, fn) {if (type==='click') clicks.push(fn);}};
   const app = action === 'delete-mall-item' ? mallApp : wardrobeApp;
-  const view = app({doc, win:{AbortController}, api, notify:msg=>notices.push(msg), confirm:()=>decision.promise});
+  if (action==='pick-item-list-voice') b.providers.voices = async()=>({voices:[{id:'v1',name:'测试音色'}]});
+  const view = app({doc, win:{AbortController}, api, dialog, notify:msg=>notices.push(msg), confirm:()=>decision.promise});
   const click = dataset => {
     const target = {dataset, matches:()=>false, closest:s=>s==='[data-action]' ? target : null};
     for (const fn of clicks) fn({target, preventDefault() {}});
@@ -152,6 +153,76 @@ function pendingWardrobeAction(action, setup, category='skin_suit') {
   };
   return {b, act, id, targetKey, notices, finish};
 }
+
+function pendingItemVoice(initial='', list=false) {
+  let pick;
+  const voices = {dataset:{}};
+  const dialog = () => ({
+    live:true,
+    body:{querySelector:s=>s==='[data-voices]' ? voices : null, addEventListener(type,fn) {if (type==='click') pick=fn;}},
+    close() {}
+  });
+  const pending = pendingWardrobeAction(list ? 'pick-item-list-voice' : 'pick-item-fav-voice', ({xenoAct,saveVoicePool},targetKey)=>{
+    saveVoicePool([{engine:'fish',voice:'v1',name:'测试音色',language:'zh'}]);
+    if (initial) xenoAct('saveItem',{id:'outer',voiceRole:initial});
+    xenoAct('equipItem',{targetKey,itemId:'outer'});
+    return 'outer';
+  },'skin_suit',dialog);
+  return {...pending, async select(clear=false) {
+    if (list) {
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.match(voices.innerHTML,/data-voice="v1"/);
+      pick({target:{closest:()=>({dataset:{voice:'v1'}})}});
+    } else {
+      const selector = clear ? '[data-pool-clear]' : '[data-pick-pool-idx]';
+      pick({target:{closest:s=>s===selector ? {dataset:{pickPoolIdx:'0'}} : null}});
+    }
+    await pending.finish(true);
+  }};
+}
+
+test('衣柜音色选择器不能复活已删除的装备', async()=>{
+  for (const list of [false,true]) {
+    const {b,act,id,notices,select} = pendingItemVoice('',list);
+    act('deleteItem',{itemId:id});
+    assert.equal(b.settings.xeno.items.some(i=>i.id===id),false);
+    const before = structuredClone(b.settings.xeno);
+    await select();
+    assert.deepEqual(b.settings.xeno,before);
+    assert.match(notices[0],/重新选择/);
+  }
+});
+
+test('衣柜音色选择器拒绝过期的清除与绑定，保留已有单品和后来绑定', async()=>{
+  for (const change of [
+    ({act,id})=>act('discardWardrobeItem',{itemId:id}),
+    ({act})=>act('selectWardrobeTarget',{key:'小晴'}),
+    ({b})=>{b.xenoChatEpoch=2;},
+    ({act,id})=>act('saveItem',{id,voiceRole:'后来绑定'})
+  ]) {
+    const pending = pendingItemVoice('原音色'), {b,select,notices} = pending;
+    change(pending);
+    const before = structuredClone(b.settings.xeno);
+    await select(true);
+    assert.match(notices[0],/重新选择/);
+    assert.deepEqual(b.settings.xeno,before);
+  }
+});
+
+test('衣柜音色选择器正常绑定和清除，保留无关衣物编辑', async()=>{
+  for (const clear of [false,true]) {
+    const {b,act,id,targetKey,notices,select} = pendingItemVoice('原音色');
+    act('updateMountOption',{targetKey,patch:{accessories:'手表'}});
+    await select(clear);
+    const x = b.settings.xeno, item = x.items.find(i=>i.id===id);
+    assert.match(notices[0],clear ? /已清除/ : /已为.*绑定/);
+    if (clear) assert.equal(item.voiceRole,'');
+    else assert.equal(JSON.parse(item.voiceRole.slice(6)).voice,'v1');
+    assert.equal(x.itemVoiceBindings[id] || '',item.voiceRole);
+    assert.equal(x.protagonist.livingMount.layers[0].voiceRole,item.voiceRole);
+    assert.equal(x.protagonist.outfit.accessories,'手表');
+  }
+});
 
 function pendingRestore() {
   return pendingWardrobeAction('restore-fusion-item', ({xenoAct, getState})=>{

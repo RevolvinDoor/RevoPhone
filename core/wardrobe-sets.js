@@ -1,5 +1,5 @@
 import {STATUS_OUTFIT_FIELDS} from './character-status.js';
-import {effectiveEntityView, getEntity, xenoEquipItem} from './xeno.js';
+import {effectiveEntityView, getEntity, itemVoiceRef, wearLayers, xenoEquipItem} from './xeno.js';
 
 export const OUTFIT_LABELS = {outerwear:'外搭', underwear:'内衣', privacyCover:'遮挡', accessories:'饰品'};
 export const clothingItems = xeno => xeno.items.filter(item => item.owned && item.category === 'apparel' && STATUS_OUTFIT_FIELDS.includes(item.slot));
@@ -12,6 +12,15 @@ export function wardrobeSlotSignature(xeno, targetKey, slot) {
   }
   return JSON.stringify([wearer.id, wearer.name, wearer.databaseCurrentBody || wearer.currentBody,
     wearer.livingMount.layers.map(layer => layer.itemId), slot, wearer.outfit[slot], wearer.outfit[slot + 'ItemId']]);
+}
+
+// The overview edits the equipped item itself. A stale choice must never create a listing.
+export function wardrobeVoiceSignature(xeno, item) {
+  const wearer = getEntity(xeno, xeno.wardrobeTarget);
+  const layer = item?.owned && wearLayers(wearer).find(row => row.itemId === item.id);
+  if (!layer || layer.kind !== item.category) throw Error('装备已变化，请重新选择音色');
+  return JSON.stringify([xeno.wardrobeTarget, wearer.id, wearer.name, item.id, item.category,
+    item.name, item.source, item.voiceRoleExplicit, itemVoiceRef(xeno, item, layer)]);
 }
 
 // Discard also clears bindings outside the visible wardrobe, including saved card outfits.

@@ -10,7 +10,7 @@ import {createView, esc, heading} from './common.js';
 import {icon} from './icons.js';
 import {getEntity, effectiveEntityView, formatVoiceRoleLabel, resolveWear, itemOccupant, wearLayers, itemVoiceRef, livingRestoreSignature} from '../core/xeno.js';
 import {extensionEnabled} from '../core/xeno-wear.js';
-import {clothingItems, OUTFIT_LABELS, wardrobePreview, wardrobeSlotSignature, wardrobeDiscardSignature} from '../core/wardrobe-sets.js';
+import {clothingItems, OUTFIT_LABELS, wardrobePreview, wardrobeSlotSignature, wardrobeVoiceSignature, wardrobeDiscardSignature} from '../core/wardrobe-sets.js';
 import {openItemEditor} from './xeno-item-editor.js';
 import {blobToDataUrl, generateItemPreview, openVoicePoolPickerDialog, openItemVoiceListPicker, generateEntityPortrait, openEntityPortraitDialog} from './xeno-media.js';
 
@@ -407,12 +407,16 @@ export function wardrobeApp(ctx) {
     if (act === 'pick-item-fav-voice' || act === 'pick-item-list-voice') {
       const item = xeno.items.find(i => i.id === el.dataset.id);
       if (!item) return;
+      const voiceEdit = {visit:api.statusVisit(), signature:wardrobeVoiceSignature(xeno, item)};
       const picker = act === 'pick-item-list-voice' ? openItemVoiceListPicker : openVoicePoolPickerDialog;
       picker(ctx, {
         currentValue: itemVoiceRef(xeno, item),
         onSelect: async (ref, label) => {
-          await api.xenoAct('saveItem', {id: item.id, voiceRole: ref});
-          ctx.notify(ref ? `已为「${item.shortName || item.name}」绑定${label}` : '已清除该装备的音色绑定');
+          if (v.disposed) return;
+          try {
+            await api.xenoAct('saveItem', {id: item.id, voiceRole: ref, voiceEdit});
+            ctx.notify(ref ? `已为「${item.shortName || item.name}」绑定${label}` : '已清除该装备的音色绑定');
+          } catch (error) { ctx.notify(error.message, {error:true}); }
         }
       });
       return;
