@@ -511,18 +511,41 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   }
   /** Deletes every picture (all versions) of the open chat from the tavern; their tags show "点击生成" again. */
   async function clearPictures() {
-    const ctx = context();
-    let count = 0, failed = 0;
-    for (const m of ctx.chat || []) {
-      const pics = m?.extra?.sttts_pics;
-      if (!pics) continue;
-      for (const record of Object.values(pics)) for (const version of versionsOf(record)) {
-        try { await removeFile(version.url); count++; } catch { failed++; }
+    const ctx = context(), chat = ctx.chat, key = getActiveChatKey(ctx);
+    // Snapshot the files before awaiting any deletion. New versions are not part of this cleanup.
+    const batches = [];
+    for (const message of chat || []) {
+      const pics = message?.extra?.sttts_pics;
+      for (const [hash, record] of Object.entries(pics || {})) {
+        batches.push({message, pics, hash, paths: versionsOf(record).map(v => v?.url)});
       }
-      delete m.extra.sttts_pics;
     }
-    await ctx.saveChat();
-    scheduleRender();
+    let count = 0, failed = 0;
+    for (const {message, pics, hash, paths} of batches) {
+      const deleted = new Set();
+      for (const path of paths) {
+        if (!path) { failed++; continue; }
+        try { await removeFile(path); deleted.add(path); count++; } catch { failed++; }
+        const now = context();
+        if (now?.chat !== chat || getActiveChatKey(now) !== key) throw Error('正文聊天已切换，清理已停止，请回到原聊天核对并重试');
+      }
+      if (!deleted.size || message.extra?.sttts_pics !== pics) continue;
+      // Keep the selected version, or the nearest earlier survivor as in single-version deletion.
+      const selected = shown(message, hash)?.index, kept = [];
+      let index = 0;
+      for (const [i, version] of versionsOf(pics[hash]).entries()) {
+        if (deleted.has(version?.url)) continue;
+        if (i <= selected) index = kept.length;
+        kept.push(version);
+      }
+      if (kept.length) pics[hash] = {...pics[hash], versions: kept, index};
+      else delete pics[hash];
+      if (!Object.keys(pics).length) delete message.extra.sttts_pics;
+    }
+    if (count) {
+      await ctx.saveChat();
+      scheduleRender();
+    }
     return {count, failed};
   }
 

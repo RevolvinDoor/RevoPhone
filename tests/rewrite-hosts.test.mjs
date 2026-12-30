@@ -107,6 +107,65 @@ test('自动图片请求结束时如果已换 swipe，即使正文标签相同�
   assert.equal(uploads,0);assert.equal(f.message.extra?.sttts_pics,undefined);
 });
 
+function cleanupFixture(t) {
+  const f=pictureFixture(), paths=[], failures=new Set();
+  f.ctx.getRequestHeaders=()=>({});
+  f.message.mes+=imageReply;
+  const versions=['a','b','c','d'].map((url,seed)=>({url,seed,prompt:'park'}));
+  f.message.extra={other:'keep',sttts_pics:{main:{versions,index:2},legacy:{url:'old',seed:44}}};
+  t.mock.method(globalThis,'fetch',async (endpoint,{body})=>{
+    assert.equal(endpoint,'/api/images/delete');
+    const {path}=JSON.parse(body);paths.push(path);
+    if(failures.has(path))throw Error('offline');
+    return {ok:path!=='gone',status:path==='gone'?404:200};
+  });
+  return {...f,paths,failures,versions};
+}
+
+test('清理正文图片仅移除成功的版本，保留选中图及旧格式，重试只处理余图',async t=>{
+  const {host,message,paths,failures,versions,writes}=cleanupFixture(t);
+  const raw=message.mes;
+  for(const url of ['c','d','old'])failures.add(url);
+  assert.deepEqual(await host.clearPictures(),{count:2,failed:3});
+  assert.deepEqual(message.extra.sttts_pics,{main:{versions:versions.slice(2),index:0},legacy:{url:'old',seed:44}});
+  assert.equal(host.pictureStats().count,3);
+  paths.length=0;failures.clear();
+  assert.deepEqual(await host.clearPictures(),{count:3,failed:0});
+  assert.deepEqual(paths,['c','d','old']);
+  assert.deepEqual(message.extra,{other:'keep'});
+  assert.equal(message.mes,raw);
+  assert.deepEqual(writes,['save','save']);
+});
+
+test('正文图片全部删除失败时保留原记录且不保存空结果',async t=>{
+  const {host,message,failures,writes}=cleanupFixture(t), original=structuredClone(message);
+  for(const url of ['a','b','c','d','old'])failures.add(url);
+  assert.deepEqual(await host.clearPictures(),{count:0,failed:5});
+  assert.deepEqual(message,original);
+  assert.deepEqual(writes,[]);
+});
+
+test('清理正文图片选中版本已删时回退到上一张，已不存在的文件按成功处理',async t=>{
+  const {host,message,failures,versions}=cleanupFixture(t);
+  versions[2].url='gone';
+  failures.add('b');failures.add('d');
+  assert.deepEqual(await host.clearPictures(),{count:3,failed:2});
+  assert.deepEqual(message.extra.sttts_pics,{main:{versions:[versions[1],versions[3]],index:0}});
+});
+
+test('正文图片清理中切换聊天会停止后续删除，不保存新聊天',async t=>{
+  const {host,ctx,writes}=cleanupFixture(t), other=structuredClone(ctx.chat);
+  const gate=deferred();
+  const request=t.mock.method(globalThis,'fetch',()=>gate.promise);
+  const job=host.clearPictures();
+  ctx.chatId='other';ctx.chat=other;
+  gate.resolve({ok:true});
+  await assert.rejects(job,/聊天已切换/);
+  assert.equal(request.mock.callCount(),1);
+  assert.deepEqual(writes,[]);
+  assert.equal(host.pictureStats().count,5);
+});
+
 function phoneFixture(t) {
   const rows=new Map(), previous=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
   const storage={getItem:k=>rows.get(k)||null,setItem:(k,v)=>rows.set(k,v),removeItem:k=>rows.delete(k)};
