@@ -346,10 +346,18 @@ export function rolesApp(ctx) {
         if (key !== scope()) throw Error('聊天已切换，请重新打开角色');
         // An 别名 that is another role's name: that role was this one all along, so it can be merged in.
         const aliases = api.cleanAliases(current.aliases, current.name);
-        const twins = api.getState().routes.filter(x => x.id !== current.id && aliases.includes(x.name));
-        if (twins.length && await ctx.confirm(`把「${twins.map(x => x.name).join('」「')}」合并进来？`, `${twins.length > 1 ? '这些名字' : '这个名字'}现在是单独的角色。合并后删掉${twins.length > 1 ? '它们' : '它'}，以后都用「${current.name.trim()}」的音色。`)) {
-          if (key !== scope() || current !== draft) throw Error('聊天或角色已切换，请重新打开角色');
-          for (const x of twins) { api.deleteRoute(x.id); drafts.delete(x.id); originals.delete(x.id); }
+        const routes = api.getState().routes;
+        const twins = routes.filter(x => x.id !== current.id && aliases.includes(x.name));
+        if (twins.length) {
+          // Inputs and syncProfile can mutate the same draft while the confirmation is open.
+          const snapshot = rows => JSON.stringify([api.statusVisit?.(), draft, rows.filter(x =>
+            x.id === draft.id || x.name === draft.name.trim() || aliases.includes(x.name))]);
+          if (draft.id && !routes.some(x => x.id === draft.id)) throw Error('该角色已不存在');
+          const before = snapshot(routes);
+          const merge = await ctx.confirm(`把「${twins.map(x => x.name).join('」「')}」合并进来？`, `${twins.length > 1 ? '这些名字' : '这个名字'}现在是单独的角色。合并后删掉${twins.length > 1 ? '它们' : '它'}，以后都用「${current.name.trim()}」的音色。`);
+          if (v.disposed || key !== scope() || current !== draft) throw Error('聊天或角色已切换，请重新打开角色');
+          if (snapshot(api.getState().routes) !== before) throw Error('别名或角色资料已变化，请重新确认合并');
+          if (merge) for (const x of twins) { api.deleteRoute(x.id); drafts.delete(x.id); originals.delete(x.id); }
         }
         if (key !== scope() || current !== draft) throw Error('聊天或角色已切换，请重新打开角色');
         const previous = current.id || 'new';
