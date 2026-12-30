@@ -90,18 +90,23 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (!response.ok && response.status !== 404) throw Error('没能从酒馆删除图片文件（' + response.status + '）');
   }
 
-  /** Asks before spending Anlas (or paying for a GPT picture). Returns 'free', 'paid' or false (declined, or no key). */
+  // A subscription lookup or an earlier picture in the same batch can outlive the quoted settings.
+  function permissionKey({engine, params, guard, relay, vibe, gpt}) {
+    return JSON.stringify([backend.imageConnectionRevision, engine, params, guard, engine === 'nai' ? [relay, vibe] : engine === 'gpt' ? gpt : null]);
+  }
+  /** Asks before spending Anlas (or paying for a GPT picture). */
   async function allowed(interactive, current) {
     if (!backend.drawReady()) { if (interactive) notice(backend.drawMissing() + '，请在小手机的引擎卡包里填写'); return false; }
-    const engine = settings().draw.engine;
+    const draw = settings().draw, engine = draw.engine, key = permissionKey(draw);
     // Through a relay counted as Opus, a subscription it does not pass on is expected, not worth a notice.
     if (engine === 'nai') try { await backend.naiSubscription(); } catch (error) { const relay = settings().draw.relay; if (!relay.url&&interactive)notice(error.message);else backend.reportDiagnostic?.('绘图订阅查询',{message:error.message,drawStillAvailable:true},'warn'); }
     if (current && !current()) return false;
+    if (engine === 'nai' && key !== permissionKey(settings().draw)) return false;
     const quote = backend.drawQuote();
-    if (quote.free === true) return 'free';
+    if (quote.free === true) return {key, paid: false};
     if (!interactive) return false;
     const why = engine === 'gpt' ? 'GPT 生图每张都要花钱（按 OpenAI 或中转的价格）。' : quote.free === null ? '暂时读不到 NovelAI 订阅信息，无法确认是否免费。' : '按当前参数和订阅，这张图会扣 Anlas。';
-    return globalThis.confirm(why + '\n确定要生成吗？') ? 'paid' : false;
+    return globalThis.confirm(why + '\n确定要生成吗？') ? {key, paid: true} : false;
   }
 
   /** Queues one picture. Redrawing adds a version; the earlier versions stay. */
@@ -113,10 +118,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     try {
       permission ??= await allowed(interactive, current);
       if (!permission || !current()) return;
+      const snapshot = settings();
+      if (permission.key !== permissionKey(snapshot.draw)) return;
       jobs.set(key, {state: 'generating'});
       scheduleRender();
-      const inputs = storyPictureInputs(settings(), context().chat, id, tag);
-      const result = await backend.generateImage({...inputs, allowPaid: permission === 'paid', name: 'chat', key, label: '正文图片 · ' + tag.prompt.slice(0, 24)});
+      const inputs = storyPictureInputs(snapshot, context().chat, id, tag);
+      const result = await backend.generateImage({...inputs, allowPaid: permission.paid, name: 'chat', key, label: '正文图片 · ' + tag.prompt.slice(0, 24)});
       if (!current()) { jobs.delete(key); return; }
       const url = await upload(result.blob, 'st-iphonie-' + Date.now());
       // Only store the picture when the same message is still there with this tag.

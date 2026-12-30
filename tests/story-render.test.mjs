@@ -139,9 +139,42 @@ function drawFixture(t) {
     const button={dataset:{stttsPicAction:action},closest:()=>box};
     host.click({target:{closest:()=>button},preventDefault(){}});
   }
-  return {subscriptions,prompts,queued,uploads,saves,backend,ctx,click,redo:()=>redo(),
+  return {subscriptions,prompts,queued,uploads,saves,backend,ctx,host,draw:state.draw,click,redo:()=>redo(),
     record:()=>ctx.chat[1].extra?.sttts_pics?.[placeholders[0][0].dataset.stttsHash]};
 }
+
+test('正文插图等订阅时切换引擎，不拿 NovelAI 确认授权 GPT，重新点击使用当前引擎',async t=>{
+  const f=drawFixture(t),quotes=[];
+  f.backend.drawQuote=()=>{quotes.push(f.draw.engine);return {free:false};};
+  f.click();f.draw.engine='gpt';f.subscriptions[0].resolve();await turn();
+  assert.deepEqual(f.prompts,[]);assert.deepEqual(f.queued,[]);
+  f.click();await turn();
+  assert.deepEqual(quotes,['gpt']);assert.equal(f.prompts.length,1);assert.match(f.prompts[0],/GPT/);
+  assert.equal(f.queued.length,1);assert.equal(f.queued[0].allowPaid,true);
+});
+
+test('正文插图等待订阅时改参数，取消旧点击，新请求仍按新参数检查费用',async t=>{
+  const f=drawFixture(t);
+  f.draw.guard=false;f.draw.params.steps=20;
+  f.backend.drawQuote=()=>({free:f.draw.params.steps<=28});
+  f.click();f.draw.params.steps=40;f.subscriptions[0].resolve();await turn();
+  assert.deepEqual(f.queued,[]);assert.deepEqual(f.prompts,[]);
+  f.click();f.subscriptions[1].resolve();await turn();
+  assert.equal(f.prompts.length,1);assert.equal(f.queued[0].params.steps,40);
+  assert.equal(f.queued[0].allowPaid,true);
+});
+
+for(const free of [true,false])test(`整层绘图第一张完成后切换高步数，剩余图片不得复用${free?'免费判断':'付费确认'}`,async t=>{
+  const f=drawFixture(t);
+  const steps=free?20:30;
+  f.draw.guard=false;f.draw.params.steps=steps;
+  f.backend.drawQuote=()=>({free:f.draw.params.steps<=28});
+  f.ctx.saveChat=async()=>{f.draw.params.steps=48;};
+  const job=f.host.drawMessage(1);
+  f.subscriptions[0].resolve();await job;
+  assert.equal(f.prompts.length,free?0:1);
+  assert.deepEqual(f.queued.map(v=>[v.params.steps,v.allowPaid]),[[steps,!free]]);
+});
 
 test('正文插图连点只检查和确认一次，完成后重画可追加一版',async t=>{
   const f=drawFixture(t);
