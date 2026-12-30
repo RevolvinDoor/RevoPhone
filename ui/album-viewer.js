@@ -38,10 +38,11 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
   host.append(root);
   const track = root.querySelector('.album-track'), stage = root.querySelector('.album-stage'), slots = [...root.querySelectorAll('.album-slide img')], sheet = root.querySelector('.album-info');
 
+  let nearby;
   async function ensure(id) {
     if (urls.has(id)) return urls.get(id);
     const photo = await load(id);
-    if (closed || !photo) return null;
+    if (closed || !photo || !nearby.has(id)) return null;
     if (urls.has(id)) return urls.get(id);
     const url = win.URL.createObjectURL(photo.blob);
     urls.set(id, url); names.set(id, photo.name || ''); if (photo.info?.length) infos.set(id, photo.info);
@@ -58,19 +59,23 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
   }
   /** The three slides: the one before, this one, the one after; pictures further away are let go. */
   function fill() {
+    // Late loads and eviction use the same current window, including two photos on either side.
+    nearby = new Set(list.slice(Math.max(0, at - 2), at + 3));
     const want = [at - 1, at, at + 1];
     want.forEach((i, slot) => {
       const img = slots[slot], id = list[i];
       img.dataset.id = id || '';
-      if (!id) { img.hidden = true; img.removeAttribute('src'); return; }
-      const ready = urls.get(id);
+      const ready = id && urls.get(id);
       if (ready) { img.src = ready; img.hidden = false; img.alt = names.get(id) || ''; }
       else {
         img.hidden = true;
+        img.removeAttribute('src');
+        img.alt = '';
+        if (!id) return;
         ensure(id).then(url => { if (url && img.dataset.id === id) { img.src = url; img.hidden = false; img.alt = names.get(id) || ''; if (id === list[at]) { title(); grown(img); describe(); } } }).catch(() => {});
       }
     });
-    for (const [id, url] of urls) if (Math.abs(list.indexOf(id) - at) > 2) { win.URL.revokeObjectURL(url); urls.delete(id); }
+    for (const [id, url] of urls) if (!nearby.has(id)) { win.URL.revokeObjectURL(url); urls.delete(id); }
     track.style.transform = `translateX(-${SLIDE}%)`;
     for (const img of slots) { img.style.transform = ''; img.style.transition = ''; }
     z = 1; zx = 0; zy = 0; root.removeAttribute('data-zoomed');
