@@ -265,6 +265,24 @@ test('自动图片请求结束时如果已换 swipe，即使正文标签相同�
   assert.equal(uploads,0);assert.equal(f.message.extra?.sttts_pics,undefined);
 });
 
+test('正文插图转换 Base64 期间切聊天或 swipe 不再发起上传',async t=>{
+  const uploads=[];
+  t.mock.method(globalThis,'fetch',async path=>{uploads.push(path);return {ok:true,json:async()=>({path:'/new.png'})};});
+  for(const change of ['chat','swipe']){
+    const f=pictureFixture(),started=deferred(),converted=deferred();
+    f.s.draw.mode='inline';f.s.draw.auto=true;f.message.mes+=imageReply;
+    f.ctx.getRequestHeaders=()=>({});
+    f.backend.generateImage=async()=>({blob:new Blob(['mock']),params:{}});
+    f.backend.base64=async()=>{started.resolve();return converted.promise;};
+    const job=f.host.autoPictures(1);await started.promise;
+    if(change==='chat'){f.ctx.chatId='other';f.ctx.chat=structuredClone(f.ctx.chat);}
+    else f.message.swipe_id=1;
+    converted.resolve('bW9jaw==');await job;
+    assert.deepEqual(f.writes,[]);assert.equal(f.message.extra,undefined);assert.equal(f.ctx.chat[1].extra,undefined);
+  }
+  assert.deepEqual(uploads,[]);
+});
+
 function cleanupFixture(t) {
   const f=pictureFixture(), paths=[], failures=new Set();
   f.ctx.getRequestHeaders=()=>({});

@@ -73,9 +73,10 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   // The queue changes often (positions, retry countdowns): redraw the placeholders when it does.
   backend.subscribe?.(event => { if (event.type === 'draw' && event.queue) scheduleRender(); });
 
-  async function upload(blob, name) {
+  async function upload(blob, name, current) {
     const ctx = context();
     const base64 = await backend.base64(blob);
+    if (current && !current()) return null;
     const response = await fetch('/api/images/upload', {
       method: 'POST', headers: ctx.getRequestHeaders(),
       body: JSON.stringify({image: base64, format: 'png', ch_name: ctx.name2 || 'ST-iPhonie', filename: String(name).replace(/\./g, '_')})
@@ -125,10 +126,10 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       const inputs = storyPictureInputs(snapshot, context().chat, id, tag);
       const result = await backend.generateImage({...inputs, allowPaid: permission.paid, name: 'chat', key, label: '正文图片 · ' + tag.prompt.slice(0, 24)});
       if (!current()) { jobs.delete(key); return; }
-      const url = await upload(result.blob, 'st-iphonie-' + Date.now());
+      const url = await upload(result.blob, 'st-iphonie-' + Date.now(), current);
       // Only store the picture when the same message is still there with this tag.
       const now = context().chat[id];
-      if (current() && parsePictures(now.mes).some(t => t.hash === tag.hash)) {
+      if (url && current() && parsePictures(now.mes).some(t => t.hash === tag.hash)) {
         const list = versionsOf(stored(now, tag.hash));
         list.push({url, seed: result.seed, width: result.params.width, height: result.params.height, model: result.params.model, steps: result.params.steps, prompt: tag.prompt, characters: inputs.names, at: Date.now()});
         keep(now, tag.hash, list, list.length - 1);
