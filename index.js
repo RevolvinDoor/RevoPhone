@@ -448,7 +448,8 @@ globalThis.addEventListener?.('popstate',()=>{
 // time the event reaches the window, so the window hears it last (and once more right after, for what opens late).
 // What opens something of ours on the tavern page (a picture, the tools of a reply, a wave, the phone): touched, the
 // entries are laid before it opens (a handler may keep the event from the window); nothing opened, they go again.
-const OPENERS='.sttts-pic,.sttts-pic-zoom,[data-sttts-pic-action],[data-sttts-action],[data-sttts-tools],.sttts-context-menu,#sttts-open,#sttts-wand-entry,#sttts-floating,[data-sttts-owned]';
+// The floating ball may just expand or be dragged. Its actual opening click arms Back synchronously in openPanel.
+const OPENERS='.sttts-pic,.sttts-pic-zoom,[data-sttts-pic-action],[data-sttts-action],[data-sttts-tools],.sttts-context-menu,#sttts-open,#sttts-wand-entry,[data-sttts-owned]';
 let preArmed=0;
 const touched=e=>{
  if(e?.type==='pointerdown'&&!oursOpen()&&e.target?.closest?.(OPENERS)&&!guards){armBack(true);clearTimeout(preArmed);preArmed=setTimeout(()=>{if(!oursOpen())unarmBack();},1500);return;}
