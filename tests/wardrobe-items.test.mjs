@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {MemoryStore} from './helpers.mjs';
 import {freshState} from '../core/state.js';
 import {TTSBackend} from '../core/backend.js';
 import {normalizeXeno, normalizeCatalogItem, xenoRegisterItem, xenoEquipItem, xenoUnequipSlot, xenoUpdateMountOption,
@@ -118,6 +119,73 @@ function backendFixture() {
     }, persistActiveChatXeno: async () => {}, persistXenoImage: async () => {}});
   return b;
 }
+
+function pendingRestore() {
+  const settings = freshState();
+  settings.xeno.protagonist.name = '旅人';
+  settings.xeno.items.push({id:'outer', name:'星霜', category:'skin_suit', owned:true});
+  const b = new TTSBackend({settings, library:{listPhotos:async()=>[]}});
+  b.apps = new MemoryStore();
+  b.chats.exportThreads = b.chats.list = b.moments.list = async()=>[];
+  b.setSpace({key:'card:a', name:'世界', members:[]}, {syncRoles:false});
+  b.activeChatKey = 'card:a|A';
+  const api = b.api(), act = api.xenoAct, targetKey = '__protagonist__';
+  act('addTarget', {name:'小晴'});
+  act('startFusion', {targetName:'小晴'});
+  act('releaseFusion', {branch:'皮躯化'});
+  const id = api.getState().xeno.items.find(i=>i.source==='fusion').id;
+  const clicks = [], notices = [], decision = Promise.withResolvers();
+  const doc = {activeElement:null, createElement:()=>root, addEventListener() {}};
+  const root = {dataset:{}, ownerDocument:doc, contains:Boolean, querySelectorAll:()=>[],
+    addEventListener(type, fn) {if (type==='click') clicks.push(fn);}};
+  const view = wardrobeApp({doc, win:{AbortController}, api, notify:msg=>notices.push(msg), confirm:()=>decision.promise});
+  assert.ok(root.innerHTML.includes(`data-action="restore-fusion-item" data-id="${id}"`));
+  const target = {dataset:{action:'restore-fusion-item', id}, matches:()=>false, closest:s=>s==='[data-action]' ? target : null};
+  for (const fn of clicks) fn({target, preventDefault() {}});
+  const finish = async ok => {
+    decision.resolve(ok);
+    await new Promise(resolve=>setImmediate(resolve));
+    view.dispose();
+  };
+  return {b, act, id, targetKey, notices, finish};
+}
+
+test('衣柜还原角色拒绝切聊、同名换人、目标状态或穿戴层变化后的旧确认', async()=>{
+  for (const [label,change] of [
+    ['切聊', ({b})=>{b.activeChatKey='card:a|B';}],
+    ['切回', ({b})=>{b.xenoChatEpoch=20;}],
+    ['总览目标', ({act})=>act('selectWardrobeTarget',{key:'小晴'})],
+    ['换人', ({act})=>act('addTarget',{name:'小晴',id:'other'})],
+    ['身体', ({act})=>act('addTarget',{name:'小晴',currentBody:'新身体'})],
+    ['意识', ({act})=>act('addTarget',{name:'小晴',hostingState:'新状态'})],
+    ['外层', ({act,targetKey})=>act('equipItem',{targetKey,itemId:'outer'})],
+    ['被穿戴', ({act,targetKey,id})=>{act('equipItem',{targetKey,itemId:id}); act('equipItem',{targetKey,itemId:'outer'});}],
+    ['装备', ({act,id})=>act('saveItem',{id,name:'更名'})]
+  ]) {
+    const pending = pendingRestore(), {b,finish,notices} = pending;
+    change(pending);
+    const before = structuredClone(b.settings.xeno);
+    await finish(true);
+    assert.match(notices[0],/重新确认/,label);
+    assert.deepEqual(b.settings.xeno,before,label);
+  }
+});
+
+test('衣柜还原角色允许无关栏位变化，保留取消与正常还原', async()=>{
+  for (const ok of [false,true]) {
+    const {b,act,id,targetKey,notices,finish} = pendingRestore();
+    act('updateMountOption',{targetKey,patch:{accessories:'手表'}});
+    const before = structuredClone(b.settings.xeno);
+    await finish(ok);
+    const x = b.settings.xeno;
+    if (!ok) { assert.deepEqual(x,before); assert.deepEqual(notices,[]); continue; }
+    assert.match(notices[0],/成功还原/);
+    assert.ok(!x.items.some(i=>i.id===id));
+    assert.deepEqual(x.protagonist.livingMount.layers,[]);
+    assert.equal(x.protagonist.outfit.accessories,'手表');
+    assert.equal(x.targets[0].currentBody,x.targets[0].originalBody);
+  }
+});
 
 function openCoatEdit() {
   const b = backendFixture(), clicks = [], notices = [];

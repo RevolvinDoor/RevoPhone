@@ -1650,12 +1650,36 @@ export function xenoReleaseFusion(state, branch = '正常分离') {
   return next;
 }
 
+const livingTargetName = item => item.sourceTargetName || item.shortName.replace(/(?:皮躯|肉躯)$/, '');
+
+// The wardrobe only offers restoration for unused items. A newly occupied item
+// would otherwise strip its wearer of that layer and every layer outside it.
+export function livingRestoreSignature(xeno, itemId) {
+  const item = xeno.items.find(i => i.id === itemId);
+  if (!item?.owned || item.source !== 'fusion' || itemOccupant(xeno, itemId)) {
+    throw Error('转化装备或穿戴状态已变化，请重新确认');
+  }
+  const name = livingTargetName(item);
+  const active = xeno.targets.find(t => t.name === name);
+  const target = active || xeno.targetPool.find(t => t.name === name);
+  const body = e => {
+    if (!e) return null;
+    const view = effectiveEntityView(xeno, e);
+    return [e.id, e.name, e.databaseCurrentBody, e.currentBody, view.currentBody,
+      e.livingMount.layers, view.bodySource, view.headSource, view.appearance, view.bodyBuild];
+  };
+  // Preview images are hydrated separately for display.
+  return JSON.stringify([{...item, imageData:undefined}, xeno.wardrobeTarget,
+    body(getEntity(xeno, xeno.wardrobeTarget)), !!active, body(target),
+    target?.originalBody, target?.changeReason, target?.hostingState]);
+}
+
 /** Restores a fusion-created skin_suit or flesh_ring back into the living character via re-fusion. */
 export function xenoRestoreFromLivingItem(state, itemId) {
   const next = normalizeXeno(state);
   const item = next.items.find(i => i.id === itemId);
   if (!item || item.source !== 'fusion') throw Error('找不到这件转化装备');
-  const targetName = item.sourceTargetName || item.shortName.replace(/(?:皮躯|肉躯)$/, '');
+  const targetName = livingTargetName(item);
   // Unequip from anyone wearing it
   for (const ent of [next.protagonist, ...next.targets]) {
     const index = ent.livingMount.layers.findIndex(layer => layer.itemId === itemId);

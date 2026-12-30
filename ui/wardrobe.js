@@ -8,7 +8,7 @@ import {currentSkin, skinOwner} from '../core/skin-form.js';
 
 import {createView, esc, heading} from './common.js';
 import {icon} from './icons.js';
-import {getEntity, effectiveEntityView, formatVoiceRoleLabel, resolveWear, itemOccupant, wearLayers, itemVoiceRef} from '../core/xeno.js';
+import {getEntity, effectiveEntityView, formatVoiceRoleLabel, resolveWear, itemOccupant, wearLayers, itemVoiceRef, livingRestoreSignature} from '../core/xeno.js';
 import {extensionEnabled} from '../core/xeno-wear.js';
 import {clothingItems, OUTFIT_LABELS, wardrobePreview, wardrobeSlotSignature} from '../core/wardrobe-sets.js';
 import {openItemEditor} from './xeno-item-editor.js';
@@ -484,8 +484,11 @@ export function wardrobeApp(ctx) {
     }
     if (act === 'restore-fusion-item') {
       const item = xeno.items.find(i => i.id === el.dataset.id);
-      if (item && await ctx.confirm(`还原「${item.name}」？`, '将通过再次肉体融合并正常分离，把该活体装备重新还原为鲜活的目标角色。')) {
-        await api.xenoAct('restoreLivingItem', {itemId: item.id});
+      if (!item) return;
+      const restoreConfirm = {visit:api.statusVisit(), signature:livingRestoreSignature(xeno, item.id)};
+      if (await ctx.confirm(`还原「${item.name}」？`, '将通过再次肉体融合并正常分离，把该活体装备重新还原为鲜活的目标角色。')) {
+        if (v.disposed) return;
+        await api.xenoAct('restoreLivingItem', {itemId: item.id, restoreConfirm});
         ctx.notify('已成功还原为独立角色！');
       }
     }

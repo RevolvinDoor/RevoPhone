@@ -69,7 +69,7 @@ import {
     applyXenoUpdateFromText,
     defaultXenoPreset, normalizeXenoPreset, activeXenoPreset,
     xenoStartPossession, xenoSetPossessionMode, xenoToggleOrganSync, xenoReleasePossession, xenoBodySwap,
-    xenoStartFusion, xenoSetFusionMode, xenoToggleFusionController, xenoReleaseFusion, xenoRestoreFromLivingItem,
+    xenoStartFusion, xenoSetFusionMode, xenoToggleFusionController, xenoReleaseFusion, xenoRestoreFromLivingItem, livingRestoreSignature,
     xenoStartParasite, xenoUpdateParasite, xenoReleaseParasite,
     xenoStartVore, xenoUpdateVore, xenoRemoveVore,
     xenoResetProtagonist, xenoApplyBodyMod, xenoApplyCognitionMod, writeBodyLook, renameXenoTarget,
@@ -1379,7 +1379,14 @@ export class TTSBackend {
                 case 'setFusionMode': return xenoSetFusionMode(xeno, p.mode);
                 case 'toggleFusionController': return xenoToggleFusionController(xeno);
                 case 'releaseFusion': return xenoReleaseFusion(xeno, p.branch);
-                case 'restoreLivingItem': return xenoRestoreFromLivingItem(xeno, p.itemId);
+                case 'restoreLivingItem':
+                    if (p.restoreConfirm) {
+                        if (!sameVisit(this, p.restoreConfirm.visit)) throw Error('正文聊天已切换或删除，请重新确认还原');
+                        if (p.restoreConfirm.signature !== livingRestoreSignature(xeno, p.itemId)) {
+                            throw Error('角色、形态或装备已变化，请重新确认还原');
+                        }
+                    }
+                    return xenoRestoreFromLivingItem(xeno, p.itemId);
                 case 'startParasite': return xenoStartParasite(xeno, p);
                 case 'updateParasite': return xenoUpdateParasite(xeno, p);
                 case 'releaseParasite': return xenoReleaseParasite(xeno, p);
