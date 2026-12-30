@@ -106,6 +106,31 @@ test('转账、红包、礼物并发领取仅一次入账且只发送一条通�
 });
 
 const waitTurn=()=>new Promise(resolve=>setTimeout(resolve,0));
+test('手机普通回复只引用已显示正文，未渲染楼层沿用原文清理，世界书仍按原窗口扫描',async()=>{
+  const {b,api}=chatFixture(), dm=await api.createThread({members:['方宁']});
+  const chat=[
+    {mes:'旧楼。“早安”<tts>方宁|平静|VOICE_ONLY</tts>'},
+    {mes:'开头。REMOVED<details>FOLDED</details>结尾。'},
+    {mes:'HIDDEN_WHOLE'},
+    {mes:'<xeno_update>正常正文。<xeno_update>方宁|职员|女|INTERNAL</xeno_update>再见。'},
+    {mes:'<tts>未闭合之后仍有正文。'},
+    {is_system:true,mes:'SYSTEM_ONLY'}
+  ];
+  const original=structuredClone(chat);
+  const rendered=[null,'开头。结尾。','','正常正文。再见。','未闭合之后仍有正文。2 < 3 且 4 > 1。'];
+  let scan, prompt;
+  const ctx={name1:'林遥',chat,getWorldInfoPrompt:async texts=>{scan=texts;return {};}};
+  b.generateText=async(_,request)=>{prompt=JSON.stringify(request.prompt);return '方宁：收到。';};
+  const host=createChatHost({backend:b,settings:()=>b.cardState(),context:()=>ctx,visibleFloorText:id=>rendered[id]});
+  await host.reply(dm.id);
+  assert.match(prompt,/旧楼。“早安”/);
+  for(const text of rendered.filter(Boolean)) assert.ok(prompt.includes(text),text);
+  assert.doesNotMatch(prompt,/REMOVED|FOLDED|HIDDEN_WHOLE|INTERNAL|VOICE_ONLY|SYSTEM_ONLY/);
+  assert.match(scan.join('\n'),/REMOVEDFOLDED/);
+  assert.match(scan.join('\n'),/HIDDEN_WHOLE/);
+  assert.deepEqual(chat,original);
+});
+
 test('同卡聊天隔离带入、删好友和通话，切回后原选择只消费一次',async()=>{
   const {b,api}=chatFixture(),storage=memoryStorage();
   const a=b.activeChatKey;

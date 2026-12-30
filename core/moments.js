@@ -106,7 +106,7 @@ export function parseMoments(reply, {names, user = '我', mode = 'posts'}) {
 // long reply stopped mid-sentence), and the newest come first until `total` is used up.
 export const STORY_LIMITS = Object.freeze({each: 4000, total: 20000});
 // limit: how many replies, or a chat preset (its context, storyEach and storyTotal; 0 there is no limit).
-export function storyLines(chat, limit, user, {each = STORY_LIMITS.each, total = STORY_LIMITS.total, keepEnd = false} = {}) {
+export function storyLines(chat, limit, user, {each = STORY_LIMITS.each, total = STORY_LIMITS.total, keepEnd = false, visibleFloorText} = {}) {
   if (limit && typeof limit === 'object') { const p = limit; limit = p.context; each = p.storyEach ?? each; total = p.storyTotal ?? total; }
   each = each || Infinity; total = total || Infinity;
   const out = [];
@@ -114,7 +114,9 @@ export function storyLines(chat, limit, user, {each = STORY_LIMITS.each, total =
   for (let i = (chat?.length || 0) - 1; i >= 0 && out.length < limit; i--) {
     const m = chat[i];
     if (!m || m.is_system) continue;
-    let said = plainStory(m.mes);
+    // Rendered text is already plain. Only a missing floor may fall back to stored markup.
+    const visible = visibleFloorText?.(i);
+    let said = visible == null ? plainStory(m.mes) : visible.replace(/\s+/g, ' ').trim();
     if (!said) continue;
     if (said.length > each) said = keepEnd ? '……' + said.slice(-each) : said.slice(0, each) + '……';
     if (out.length && used + said.length > total) break;

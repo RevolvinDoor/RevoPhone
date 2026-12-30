@@ -30,7 +30,7 @@ const BRING_KEY = 'sttts.bring';
 /** The note older versions wrote into the chat for a choice; the chat shows the pending choice by itself now. */
 export const BRING_NOTE = /^\d+ 条消息会带进下一次正文$/;
 
-export function createChatHost({context, settings, backend, notice, memory = null, onCall = () => {}, storage = globalThis.localStorage, loadCompletion = loadCompletionModule, picture = pictureUrl, ask = requestAssistantText}) {
+export function createChatHost({context, settings, backend, notice, visibleFloorText, memory = null, onCall = () => {}, storage = globalThis.localStorage, loadCompletion = loadCompletionModule, picture = pictureUrl, ask = requestAssistantText}) {
   const busy = new Map();
   // 看图. A tavern connection sees when the tavern says so (its 发送内联图片, and a model it knows takes pictures); a
   // custom connection is tried. A model that failed with pictures and answered without them is not sent any again
@@ -119,7 +119,7 @@ export function createChatHost({context, settings, backend, notice, memory = nul
       .replaceAll('{{char}}', name).replaceAll('{{user}}', userName()).slice(0, 2000);
   }
   // The same recent story as the other apps (core/moments.js storyLines), as much as the chat preset says.
-  const story = preset => storyLines(context()?.chat || [], preset, userName());
+  const story = (preset, options) => storyLines(context()?.chat || [], preset, userName(), options);
   function members(thread) {
     // This card's contact first; a member the card's story has not met is still who they are (voice and all).
     const s = settings(), contacts = backend.contacts(), all = chatContacts(s);
@@ -154,7 +154,10 @@ export function createChatHost({context, settings, backend, notice, memory = nul
       // Voice switched off: nobody sends voice messages.
       if (s.general.voiceEnabled === false) for (const p of people) p.voice = false;
       if (!nudge) backend.emit('chat', {threadId, typing: true});
-      const recent = strangers ? [] : story(preset), forumSpace = s.chat.partition === 'card' ? {key: thread.space || backend.cardKey()} : null;
+      const recent = strangers ? [] : story(preset, {visibleFloorText});
+      // Keep the tavern's keyword scan independent of display filters and collapsed sections.
+      const loreStory = !strangers && preset.lore !== false && visibleFloorText ? story(preset) : recent;
+      const forumSpace = s.chat.partition === 'card' ? {key: thread.space || backend.cardKey()} : null;
       let forum = '';
       if (!strangers && promptOn(s.promptRules, 'chat-forum')) {
         try { forum = forumContext((await backend.apps.list('forum')).filter(p => inSpace(p, forumSpace)), user, s.chat.netNames); }
@@ -162,7 +165,7 @@ export function createChatHost({context, settings, backend, notice, memory = nul
       }
       // 世界书: scanned over who is in the chat, the recent story and the chat itself, as the story's own request would be.
       const lore = strangers || preset.lore === false ? '' : await worldInfoFor(context, {...loreOptions(preset), report: (...args) => backend.reportDiagnostic?.(...args), persona: userPersona(), characters: people.map(p => p.persona || p.card).join('\n'),
-        texts: [forum, people.map(p => p.name).join('、'), ...recent.map(r => `${r.name}: ${r.text}`), ...thread.messages.slice(-preset.history).map(m => messageLine(m, user))]});
+        texts: [forum, people.map(p => p.name).join('、'), ...loreStory.map(r => `${r.name}: ${r.text}`), ...thread.messages.slice(-preset.history).map(m => messageLine(m, user))]});
       // 记忆: the written-up older chat, and older messages that match the latest ones.
       const query = thread.messages.filter(m => m.kind !== 'system').slice(-6).map(m => messageLine(m, user)).join('\n');
       const remembered = memory ? (await memory.contextFor(thread, {query}).catch(() => ({text: ''}))).text : '';
