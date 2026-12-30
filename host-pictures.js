@@ -343,11 +343,11 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   }
 
   /** What the queue says about a job, for the placeholder. */
-  function queueText(key) {
+  function queueText(key, engine) {
     const job = backend.drawQueue?.get?.(key);
-    if (!job) return 'NovelAI 正在画……';
-    if (job.state === 'running') return job.attempt ? `NovelAI 正在画……（第 ${job.attempt + 1} 次尝试）` : 'NovelAI 正在画……';
-    if (job.state === 'busy') return `NovelAI 账号正忙，稍后自动重试（第 ${job.attempt} 次）`;
+    if (!job) return '正在绘图……';
+    if (job.state === 'running') return job.attempt ? `正在绘图……（第 ${job.attempt + 1} 次尝试）` : '正在绘图……';
+    if (job.state === 'busy') return `${engine === 'nai' ? 'NovelAI 账号' : '绘图服务'}正忙，稍后自动重试（第 ${job.attempt} 次）`;
     if (job.state === 'spacing') return '排队中，马上开始';
     if (job.state === 'remote') {
       const c = job.cloud || {};
@@ -362,7 +362,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const record = stored(message, tag.hash), pic = shown(message, tag.hash), key = jobKey(id, tag), job = jobs.get(key);
     const s = snapshot, folded = folds.get(foldKey(id, message, tag, chatKey)) ?? s.draw.fold;
     const state = job?.state || (pic ? 'done' : record?.removed ? 'removed' : 'idle');
-    const waiting = state === 'generating' ? queueText(key) : '';
+    const waiting = state === 'generating' ? queueText(key, s.draw.engine) : '';
     const signature = [state, pic?.url, pic?.count, folded, waiting, job?.message].join('|');
     if (el.dataset.stttsRendered === signature) return;
     el.dataset.stttsRendered = signature;

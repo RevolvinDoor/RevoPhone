@@ -139,9 +139,23 @@ function drawFixture(t) {
     const button={dataset:{stttsPicAction:action},closest:()=>box};
     host.click({target:{closest:()=>button},preventDefault(){}});
   }
-  return {subscriptions,prompts,queued,uploads,saves,backend,ctx,host,draw:state.draw,click,redo:()=>redo(),
+  return {subscriptions,prompts,queued,uploads,saves,backend,ctx,host,draw:state.draw,box:placeholders[0][0],click,redo:()=>redo(),
     record:()=>ctx.chat[1].extra?.sttts_pics?.[placeholders[0][0].dataset.stttsHash]};
 }
+
+test('正文 ComfyUI 插图的绘图和重试提示不误标为 NovelAI',async t=>{
+  const f=drawFixture(t),gate=deferred();
+  f.draw.engine='comfy';f.backend.drawQuote=()=>({free:true});
+  f.backend.generateImage=async()=>{await gate.promise;throw Object.assign(Error('模拟取消'),{cancelled:true});};
+  f.click();await turn();
+  for(const job of [null,{state:'running',attempt:0},{state:'running',attempt:1},{state:'busy',attempt:1}]){
+    f.backend.drawQueue={get:()=>job};
+    f.host.decorate(id=>f.ctx.chat[id]);
+    assert.doesNotMatch(f.box.innerHTML,/NovelAI/);
+    assert.match(f.box.innerHTML,job?.state==='busy'?/自动重试/:job?.attempt?/第 2 次尝试/:/正在绘图/);
+  }
+  gate.resolve();await turn();
+});
 
 test('正文插图等订阅时切换引擎，不拿 NovelAI 确认授权 GPT，重新点击使用当前引擎',async t=>{
   const f=drawFixture(t),quotes=[];
