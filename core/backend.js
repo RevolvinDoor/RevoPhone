@@ -1487,7 +1487,7 @@ export class TTSBackend {
                     }
                     if (p.voiceEdit) {
                         if (!sameVisit(this, p.voiceEdit.visit) || idx < 0 ||
-                            p.voiceEdit.signature !== wardrobeVoiceSignature(xeno, xeno.items[idx]))
+                            p.voiceEdit.signature !== wardrobeVoiceSignature(xeno, xeno.items[idx], p.voiceEdit.scope))
                             throw Error('聊天、装备或绑定已变化，请重新选择音色');
                         delete p.voiceEdit;
                     }

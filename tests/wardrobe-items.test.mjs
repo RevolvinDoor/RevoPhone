@@ -123,7 +123,7 @@ function backendFixture() {
 function pendingWardrobeAction(action, setup, category='skin_suit', dialog, upload) {
   const settings = freshState();
   settings.xeno.protagonist.name = '旅人';
-  settings.xeno.items.push({id:'outer', name:'星霜', category, owned:action!=='upload-mall-img'});
+  settings.xeno.items.push({id:'outer', name:'星霜', category, owned:!['upload-mall-img','view-mall-item'].includes(action)});
   const b = new TTSBackend({settings, library:{listPhotos:async()=>[]}});
   b.apps = new MemoryStore();
   b.chats.exportThreads = b.chats.list = b.moments.list = async()=>[];
@@ -140,9 +140,9 @@ function pendingWardrobeAction(action, setup, category='skin_suit', dialog, uplo
       if (type==='click') clicks.push(fn);
       if (type==='change' && upload) upload.change=fn;
     }};
-  if (upload) b.persistXenoImage=async()=>{};
-  const app = action === 'delete-mall-item' || action === 'upload-mall-img' ? mallApp : wardrobeApp;
-  if (action==='pick-item-list-voice') b.providers.voices = async()=>({voices:[{id:'v1',name:'测试音色'}]});
+  if (upload || action==='view-mall-item') b.persistXenoImage=async()=>{};
+  const app = action.includes('mall') ? mallApp : wardrobeApp;
+  if (action==='pick-item-list-voice' || action==='view-mall-item') b.providers.voices = async()=>({voices:[{id:'v1',name:'测试音色'}]});
   const view = app({doc, win:{AbortController,...upload?.win}, api, dialog, notify:msg=>notices.push(msg), confirm:()=>decision.promise});
   const click = dataset => {
     const target = {dataset, matches:()=>false, closest:s=>s==='[data-action]' ? target : null};
@@ -233,21 +233,29 @@ test('商城上传主图允许未购买商品并保留价格和描述更新',asy
   assert.match(notices[0],/已更新/);
 });
 
-function pendingItemVoice(initial='', list=false) {
-  let pick;
-  const voices = {dataset:{}};
-  const dialog = () => ({
+function pendingItemVoice(initial='', list=false, mall=false) {
+  let pick, detail;
+  const voices = {dataset:{}}, label = {};
+  const dialog = (_,html) => ({
     live:true,
-    body:{querySelector:s=>s==='[data-voices]' ? voices : null, addEventListener(type,fn) {if (type==='click') pick=fn;}},
-    close() {}
+    body:{querySelector:s=>s==='[data-voices]' ? voices : s==='[data-item-voice-label]' ? label : null,
+      addEventListener(type,fn) {
+        if (type!=='click') return;
+        if (html.includes('data-item-voice-label')) detail=fn;
+        else pick=fn;
+      }},
+    close() {this.live=false;}
   });
-  const pending = pendingWardrobeAction(list ? 'pick-item-list-voice' : 'pick-item-fav-voice', ({xenoAct,saveVoicePool},targetKey)=>{
+  const action = mall ? 'view-mall-item' : list ? 'pick-item-list-voice' : 'pick-item-fav-voice';
+  const pending = pendingWardrobeAction(action, ({xenoAct,saveVoicePool},targetKey)=>{
     saveVoicePool([{engine:'fish',voice:'v1',name:'测试音色',language:'zh'}]);
     if (initial) xenoAct('saveItem',{id:'outer',voiceRole:initial});
-    xenoAct('equipItem',{targetKey,itemId:'outer'});
+    if (!mall) xenoAct('equipItem',{targetKey,itemId:'outer'});
     return 'outer';
   },'skin_suit',dialog);
-  return {...pending, async select(clear=false) {
+  const open = ()=>detail({target:{closest:s=>s.includes(list ? '[data-pick-list-voice]' : '[data-pick-fav-voice]')}});
+  if (mall) open();
+  return {...pending, label, open, async select(clear=false,again=false) {
     if (list) {
       await new Promise(resolve=>setImmediate(resolve));
       assert.match(voices.innerHTML,/data-voice="v1"/);
@@ -256,9 +264,52 @@ function pendingItemVoice(initial='', list=false) {
       const selector = clear ? '[data-pool-clear]' : '[data-pick-pool-idx]';
       pick({target:{closest:s=>s===selector ? {dataset:{pickPoolIdx:'0'}} : null}});
     }
-    await pending.finish(true);
+    if (again) await new Promise(resolve=>setImmediate(resolve));
+    else await pending.finish(true);
   }};
 }
+
+test('商城详情音色选择器拒绝商品删除、同编号重建、下架、绑定更新、切聊和换人后的旧回调',async()=>{
+  for (const [label,change] of [
+    ['删除',({act,id})=>act('deleteItem',{itemId:id})],
+    ['同编号重建',({act,id,b})=>{
+      const original = structuredClone(b.settings.xeno.items.find(i=>i.id===id));
+      act('deleteItem',{itemId:id});
+      act('saveItem',original);
+    }],
+    ['下架',({act,id})=>act('saveItem',{id,listed:false})],
+    ['改音色',({act,id})=>act('saveItem',{id,voiceRole:'后来绑定'})],
+    ['切聊',({b})=>{b.activeChatKey='card:a|B';}],
+    ['换人',({act})=>act('selectWardrobeTarget',{key:'小晴'})]
+  ]) {
+    const p = pendingItemVoice('原音色',label==='同编号重建',true);
+    change(p);
+    const before = structuredClone(p.b.settings.xeno);
+    await p.select(label==='改音色');
+    assert.equal(p.b.settings.xeno.items.some(i=>i.id===p.id),label!=='删除',label);
+    assert.deepEqual(p.b.settings.xeno,before,label);
+    assert.match(p.notices[0],/重新选择/,label);
+    assert.equal(p.label.textContent,undefined);
+  }
+});
+
+test('商城详情允许购买前选音色并在同一详情清除，保留价格变化', async()=>{
+  for (const list of [false,true]) {
+    const p = pendingItemVoice('',list,true);
+    p.act('saveItem',{id:p.id,price:88});
+    await p.select(false,!list);
+    const item = ()=>p.b.settings.xeno.items.find(i=>i.id===p.id);
+    assert.equal(JSON.parse(item().voiceRole.slice(6)).voice,'v1');
+    assert.equal(item().owned,false);
+    assert.equal(item().price,88);
+    if (!list) {
+      p.open();
+      await p.select(true);
+      assert.equal(item().voiceRole,'');
+      assert.match(p.label.textContent,/未绑定/);
+    }
+  }
+});
 
 test('衣柜音色选择器不能复活已删除的装备', async()=>{
   for (const list of [false,true]) {

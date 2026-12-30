@@ -14,11 +14,14 @@ export function wardrobeSlotSignature(xeno, targetKey, slot) {
     wearer.livingMount.layers.map(layer => layer.itemId), slot, wearer.outfit[slot], wearer.outfit[slot + 'ItemId']]);
 }
 
-// The overview edits the equipped item itself. A stale choice must never create a listing.
-export function wardrobeVoiceSignature(xeno, item) {
+// The mall also allows voice binding before purchase. The wardrobe edits a worn layer.
+export function wardrobeVoiceSignature(xeno, item, scope = 'wardrobe') {
   const wearer = getEntity(xeno, xeno.wardrobeTarget);
-  const layer = item?.owned && wearLayers(wearer).find(row => row.itemId === item.id);
-  if (!layer || layer.kind !== item.category) throw Error('装备已变化，请重新选择音色');
+  const layer = scope === 'wardrobe' && item?.owned && wearLayers(wearer).find(row => row.itemId === item.id);
+  const eligible = item && (scope === 'mall'
+    ? item.listed !== false && ['skin_suit','flesh_ring'].includes(item.category)
+    : layer && layer.kind === item.category);
+  if (!wearer || !eligible) throw Error('装备已变化，请重新选择音色');
   return JSON.stringify([xeno.wardrobeTarget, wearer.id, wearer.name, item.id, item.category,
     item.name, item.source, item.voiceRoleExplicit, itemVoiceRef(xeno, item, layer)]);
 }

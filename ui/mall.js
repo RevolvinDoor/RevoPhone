@@ -5,7 +5,7 @@
 //    generate new <skin_suit_design> / <flesh_ring_design> / <apparel_design> items and put them on the shelves.
 // 3. 4 Shelves: 皮躯专柜, 肉躯专柜, 服饰与饰品, 异构道具与消耗品.
 
-import {wardrobeDiscardSignature} from '../core/wardrobe-sets.js';
+import {wardrobeDiscardSignature, wardrobeVoiceSignature} from '../core/wardrobe-sets.js';
 import {catalogImportPlan} from '../core/catalog-import.js';
 import {createView, esc, heading} from './common.js';
 import {icon} from './icons.js';
@@ -50,12 +50,17 @@ export function mallApp(ctx) {
   let restockAutoDraw = false;
   let restocking = false;
   const upload = itemImageUpload(ctx, v, 'mall');
+  let voiceDetail;
   const drawingIds = new Set();
 
   const xenoState = () => api.getState().xeno;
   const walletState = () => api.wallet?.() || {balance: 0};
   const unsubscribe = api.subscribe(e => {
     upload.observe(e);
+    // Once delisted, even an identical replacement cannot reuse the old dialog.
+    const state = e?.type === 'settings' && e.state?.xeno;
+    if (voiceDetail && state && (state.wardrobeTarget !== voiceDetail.targetKey ||
+        !state.items.some(i=>i.id===voiceDetail.id && i.listed !== false))) voiceDetail = null;
     if (e?.type === 'xeno' || e?.type === 'wallet' || e?.type === 'settings') v.refresh();
   });
   const origDispose = v.dispose.bind(v);
@@ -666,6 +671,8 @@ export function mallApp(ctx) {
       const state = api.getState();
       const voicePool = state.voicePool || [];
       let currentVoice = itemVoiceRef(state.xeno, item);
+      const detail = voiceDetail = isLiving ? {id:item.id, targetKey} : null;
+      let voiceEdit = isLiving && {scope:'mall', visit:api.statusVisit(), signature:wardrobeVoiceSignature(xeno,item,'mall')};
       const d = ctx.dialog(item.name, `
         <div class="xeno-sheet-form">
           ${item.imageData ? `<img class="wardrobe-sheet-img" src="${esc(item.imageData)}" alt="">` : ''}
@@ -707,13 +714,21 @@ export function mallApp(ctx) {
           }
           if (e.target.closest('[data-pick-fav-voice],[data-pick-list-voice]')) {
             const picker = e.target.closest('[data-pick-list-voice]') ? openItemVoiceListPicker : openVoicePoolPickerDialog;
+            const edit = voiceEdit;
             picker(ctx, {
               currentValue: currentVoice,
               onSelect: async (ref, label) => {
-                await api.xenoAct('saveItem', {id: item.id, voiceRole: ref});
-                currentVoice = ref;
-                d.body.querySelector('[data-item-voice-label]').textContent = `当前音色：${label || '未绑定，使用本体音色'}`;
-                ctx.notify(ref ? `已为「${item.shortName || item.name}」绑定${label}` : '已清除声带音色绑定');
+                if (v.disposed || !d.live) return;
+                try {
+                  if (!detail || detail !== voiceDetail || edit !== voiceEdit) throw Error('商品已变化，请重新选择音色');
+                  const saved = await api.xenoAct('saveItem', {id:item.id, voiceRole:ref, voiceEdit:edit});
+                  if (v.disposed || !d.live || detail !== voiceDetail) return;
+                  const updated = saved.items.find(i=>i.id===item.id);
+                  voiceEdit = {...edit, signature:wardrobeVoiceSignature(saved,updated,'mall')};
+                  currentVoice = ref;
+                  d.body.querySelector('[data-item-voice-label]').textContent = `当前音色：${label || '未绑定，使用本体音色'}`;
+                  ctx.notify(ref ? `已为「${item.shortName || item.name}」绑定${label}` : '已清除声带音色绑定');
+                } catch (error) { ctx.notify(error.message,{error:true}); }
               }
             });
             return;
