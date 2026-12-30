@@ -771,11 +771,13 @@ export function cleanSuggestion(text) {
 export function insertPlanned(message, reply) {
   const source = String(message), paras = paragraphs(source), blocks = [];
   // A model that thinks out loud may write sample blocks in its thinking: only the answer counts.
-  const answer = String(reply ?? '').replace(/<(think|thinking|reasoning)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
-  const bodies = [...answer.matchAll(/<img\b[^<>]*>([^<]*)<\/img\s*>/gi)].map(m => m[1]);
+  const answer = String(reply ?? '').replace(/<(think|thinking|reasoning|thought|analysis|cot)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '');
+  // A normal HTML image must not become a plan, even in the truncated-block fallback.
+  const isPlan = match => !/\bsrc\s*=/i.test(match[1]);
+  const bodies = [...answer.matchAll(PAIRED)].filter(isPlan).map(m => m[2]);
   // Cut off at the length limit: the last block, without its unfinished line, when it is the only one.
-  const open = !bodies.length && answer.match(/<img\b[^<>]*>([^<]*)$/i);
-  if (open) bodies.push(/\n\s*$/.test(open[1]) ? open[1] : open[1].replace(/\n[^\n]*$/, ''));
+  const open = !bodies.length && answer.match(/<img\b([^<>]*)>([^<]*)$/i);
+  if (open && isPlan(open)) bodies.push(/\n\s*$/.test(open[2]) ? open[2] : open[2].replace(/\n[^\n]*$/, ''));
   for (const raw of bodies) {
     const at = raw.match(/(?:^|\n)\s*位置\s*[:：]\s*P?\s*(\d+)/i);
     const body = raw.replace(/(?:^|\n)\s*位置\s*[:：][^\n]*/i, '').trim();

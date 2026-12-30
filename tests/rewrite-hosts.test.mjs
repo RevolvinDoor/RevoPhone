@@ -20,6 +20,50 @@ function pictureFixture({voice=false}={}) {
   return {s,ctx,message,backend,host,started,answer,writes};
 }
 
+async function autoPlan(reply) {
+  const f=pictureFixture(), queued=[];
+  f.s.draw.auto=true;
+  f.message.mes=f.message.swipes[0]='第一段。\n第二段。\n第三段。';
+  f.backend.generateImage=async input=>{
+    queued.push(input);
+    throw Object.assign(Error('模拟队列到此为止'),{cancelled:true});
+  };
+  f.answer.resolve(reply);
+  await f.host.autoPictures(1);
+  return {...f,queued};
+}
+
+test('自动配图不把规划回复中的 HTML 图片或推理示例写入正文和队列',async()=>{
+  for(const reply of [
+    '<img src="/old.png">\n场景：old photo\n',
+    '<IMG alt="preview" SRC = "/old.png">\n场景：old photo\n</img>',
+    '<analysis>'+imageReply+'</analysis>',
+    '<think>'+imageReply+'</think><thought>'+imageReply+'</thought>',
+    '<reasoning>'+imageReply
+  ]){
+    const {queued,message,writes}=await autoPlan(reply);
+    assert.equal(queued.length,0,reply);
+    assert.deepEqual(writes,[]);
+    assert.equal(message.mes,'第一段。\n第二段。\n第三段。');
+    assert.equal(message.swipes[0],message.mes);
+  }
+});
+
+test('自动配图只排入真实计划，保留插入段落、角色词和末块截断恢复',async()=>{
+  const noise='<analysis type="draft">'+imageReply+'</analysis><img src="/old.png">\n场景：old photo\n</img>';
+  const plan='<img>\n位置：P2\n场景：garden\n角色：林｜red scarf｜hat｜B2\n';
+  for(const end of ['</img>','角色：未写完']){
+    const {queued,message,writes}=await autoPlan(noise+plan+end);
+    assert.equal(queued.length,1);
+    assert.match(queued[0].prompt,/garden/);
+    assert.match(queued[0].characters[0].prompt,/red scarf/);
+    assert.equal(queued[0].characters[0].negative,'hat');
+    assert.equal(message.mes,'第一段。\n第二段。\n\n<img>\n场景：garden\n角色：林｜red scarf｜hat｜B2\n</img>\n\n第三段。');
+    assert.equal(message.swipes[0],message.mes);
+    assert.deepEqual(writes,['save']);
+  }
+});
+
 test('没有版本变化时，原有后台配图仍正常写入正文和当前 swipe',async()=>{
   const f=pictureFixture(), job=f.host.planPictures(1); await f.started.promise;
   f.answer.resolve(imageReply); assert.equal(await job,true);
