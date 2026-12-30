@@ -3,7 +3,7 @@ import {createView, esc, heading, help} from './common.js';
 import {icon} from './icons.js';
 import {roleTypeOf} from '../core/routes.js';
 import {effectiveEntityView,itemOccupant} from '../core/xeno.js';
-import {STATUS_FIELDS, STATUS_OUTFIT_FIELDS, LOWER_BODY_FIELDS, lowerBodyStates} from '../core/character-status.js';
+import {STATUS_FIELDS, STATUS_OUTFIT_FIELDS, LOWER_BODY_FIELDS, lowerBodyStates, statusValue} from '../core/character-status.js';
 
 function evidenceHint(evidence) {
   if (evidence) return '提及 · '+evidence;
@@ -78,7 +78,8 @@ export function characterStatusApp(ctx) {
     const xeno = api.getState().xeno, entity = current(xeno), field = el.dataset.edit;
     if (entity.statusLocks?.[field]) return;
     const view = effectiveEntityView(xeno, entity);
-    const value = STATUS_OUTFIT_FIELDS.includes(field) ? entity.outfit[field] : view[field];
+    const expectedOutfit = STATUS_OUTFIT_FIELDS.includes(field) ? statusValue(entity, field) : undefined;
+    const value = expectedOutfit ? expectedOutfit.value : view[field];
     const chatKey = api.statusChatKey();
     const d = ctx.dialog(`编辑${STATUS_FIELDS[field]}`, `<label class="status-editor">${esc(STATUS_FIELDS[field])}${field === 'lowerBodyState' ? `<select data-status-value aria-label="下体当前状态"><option value="">尚未记录</option>${lowerBodyStates(view.lowerBodyGender).map(state => `<option value="${esc(state)}" ${state === value ? 'selected' : ''}>${esc(state)}${state === '缩回' ? '（仅扶她）' : state === '无' ? '（仅女性）' : ''}</option>`).join('')}</select>` : `<textarea data-status-value rows="5" maxlength="${STATUS_OUTFIT_FIELDS.includes(field) ? 500 : 1000}">${esc(value || '')}</textarea>`}</label>
       ${STATUS_OUTFIT_FIELDS.includes(field) ? '<p class="status-note">编辑为文字记录会解除该栏的衣柜商品绑定；实际更换装备请到衣柜操作。</p>' : ''}
@@ -90,7 +91,8 @@ export function characterStatusApp(ctx) {
         const fresh = api.getState().xeno;
         const target = entities(fresh).find(person => person.id === entity.id);
         if (api.statusChatKey() !== chatKey || !target) throw Error('角色或聊天已切换，请重新打开编辑');
-        await api.xenoAct('editCharacterStatus', {targetKey: target.id === '__protagonist__' ? target.id : target.name, chatKey, field, value: d.body.querySelector('[data-status-value]').value});
+        await api.xenoAct('editCharacterStatus', {targetKey: target.id === '__protagonist__' ? target.id : target.name,
+          chatKey, field, expectedOutfit, value: d.body.querySelector('[data-status-value]').value});
         d.close(); ctx.notify('状态记录已保存');
       } catch (error) {ctx.notify(error.message, {error: true});}
     });

@@ -125,6 +125,44 @@ function roleFixture() {
   return {api, b, hero, guest, read:()=>api.getState(), act:(a,p)=>api.xenoAct(a,p)};
 }
 
+test('角色状态旧编辑不能解绑同描述的新装备，其他栏换装不影响正常手写', async () => {
+  const {b, api, act, read, guest} = roleFixture();
+  b.settings.xeno.items.push(...['first','second'].map(id => ({
+    id, name:'旅行外套', category:'apparel', slot:'outerwear', summary:'蓝色', owned:true
+  })), {id:'hat', name:'帽子', category:'apparel', slot:'accessories', owned:true});
+  const outfit = () => read().xeno.targets[0].outfit;
+  const equip = itemId => act('equipItem', {targetKey:guest.name, itemId});
+  equip('first');
+  const clicks = [], notices = [], doc = {createElement:()=>root, addEventListener(){}};
+  const root = {dataset:{}, ownerDocument:doc, contains:Boolean, querySelectorAll:()=>[], querySelector:()=>null,
+    addEventListener(type,fn) {if (type === 'click') clicks.push(fn);}};
+  let save;
+  const view = characterStatusApp({api, doc, win:{AbortController}, notify:msg=>notices.push(msg),
+    dialog() {
+      return {close() {}, body:{querySelector:()=>({value:'手写描述'}),
+        addEventListener(type,fn) {save = () => fn({target:{closest:s=>s==='[data-save]'}});}}};
+    }});
+  view.edit(read().xeno.targets[0].id);
+  function open() {
+    const el = {dataset:{edit:'outerwear'}, matches:()=>false, closest:s=>s==='[data-edit]' ? el : null};
+    for (const fn of clicks) fn({target:el, preventDefault(){}});
+  }
+  open();
+  const first = outfit();
+  equip('second');
+  const second = outfit();
+  assert.equal(first.outerwear, second.outerwear);
+  assert.equal(second.outerwearItemId, 'second');
+  await save();
+  assert.match(notices.pop(), /衣物已变化/);
+  assert.deepEqual(outfit(), second);
+  open();
+  equip('hat');
+  await save();
+  assert.deepEqual([outfit().outerwear, outfit().outerwearItemId, outfit().accessoriesItemId], ['手写描述', '', 'hat']);
+  view.dispose();
+});
+
 test('音色档案和当前状态独立，清空后不会被角色卡缓存、长资料或 Tag 回填',()=>{
   const {api,hero,guest,act,read} = roleFixture();
   const profile = extractCardProtagonistProfile({},read().routes,'card:a');
