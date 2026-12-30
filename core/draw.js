@@ -1063,7 +1063,10 @@ export function storyPictureInputs(settings, chat, id, tag) {
     const appearance = englishPhotoTags(line.appearance);
     if (appearance) storyRoles.set(role.name, drawingRoute(settings, {...role, appearance}));
   }
-  return pictureInputs(settings, tag, text, changes, storyRoles);
+  const input = pictureInputs(settings, tag, text, changes, storyRoles);
+  // ComfyUI takes the block's orientation from the current scheme, not NovelAI's size or fixed seed.
+  if (settings.draw.engine === 'comfy') input.params = sizeFor(settings.draw.comfy, tag.spec?.size);
+  return input;
 }
 
 export function pictureInputs(settings, tag, text = '', history = [], storyRoles) {

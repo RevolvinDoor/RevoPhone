@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {setImmediate as turn} from 'node:timers/promises';
 import {TTSBackend} from '../core/backend.js';
 import {freshState} from '../core/state.js';
+import {parsePictures,storyPictureInputs} from '../core/draw.js';
 import {drawApp} from '../ui/draw.js';
 
 // Dispatch through the view's actual button listener, even while an old button
@@ -128,4 +129,26 @@ test('ComfyUI 入口在异步分发前固定立绘目标，队列取消后可重
   assert.equal(f.requests.length,2);
   f.requests[1].resolve({params:{},photoId:'ok'});
   await turn();
+});
+
+test('ComfyUI 重画正文插图按出图块和当前方案定画幅，不沿用 NovelAI 的方图和种子', () => {
+  const settings = freshState(), {draw} = settings;
+  draw.engine = 'comfy';
+  Object.assign(draw.params,{width:1024,height:1024,seed:123456});
+  Object.assign(draw.comfy,{width:896,height:1344,model:'current.safetensors',steps:19});
+  const backend = new TTSBackend({settings});
+  for (const [body,width,height] of [
+    ['画幅：横\n场景：blue sky',1344,896],
+    ['画幅：竖\n场景：blue sky',896,1344],
+    ['画幅：方\n场景：blue sky',1096,1096],
+    ['blue sky',896,1344]
+  ]) {
+    const mes = '<img>'+body+'</img>';
+    const input = storyPictureInputs(settings,[{mes}],0,parsePictures(mes)[0]);
+    const quote = backend.drawQuote(input.params);
+    assert.equal(quote.engine,'comfy');
+    const p = quote.params;
+    assert.deepEqual([p.width,p.height,p.seed,p.model,p.steps],[width,height,-1,'current.safetensors',19]);
+  }
+  assert.equal(draw.params.seed,123456);
 });
