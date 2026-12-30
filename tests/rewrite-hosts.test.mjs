@@ -8,14 +8,14 @@ import {DEFAULT_FORMAT} from '../core/protocol.js';
 function deferred() { let resolve; const promise=new Promise(done=>{resolve=done;}); return {promise,resolve}; }
 const imageReply='<img>\n位置：P1\n场景：park, daylight\n</img>';
 
-function pictureFixture({voice=false,phone=null,notice=()=>{}}={}) {
+function pictureFixture({voice=false,phone=null,notice=()=>{},redrawMessage=()=>{},voiced=()=>{}}={}) {
   const s=freshState(), started=deferred(), answer=deferred(), writes=[];
   s.chat.presets.forEach(p=>{p.lore=false;}); s.draw.engine='gpt'; s.draw.enabled=!voice;
   s.draw.mode='separate'; s.draw.auto=false;
   const message={mes:'林走进公园。',swipe_id:0,swipes:['林走进公园。']};
   const ctx={chatId:'chat',chat:[{is_user:true,mes:'去散步'},message],name1:'玩家',saveChat:async()=>writes.push('save')};
   const backend={subscribe(){},async generateText(){started.resolve();return answer.promise;},drawReady:()=>true,drawQuote:()=>({free:true})};
-  const host=createPictureHost({context:()=>ctx,settings:()=>s,backend,scheduleRender(){},redrawMessage(){},notice,phone,
+  const host=createPictureHost({context:()=>ctx,settings:()=>s,backend,scheduleRender(){},redrawMessage,voiced,notice,phone,
     voice:voice?{wanted:()=>true,has:text=>text.includes('<tts>'),strip:text=>text.replace(/<tts>.*?<\/tts>/g,''),rules:()=>'',format:()=>DEFAULT_FORMAT}:null});
   return {s,ctx,message,backend,host,started,answer,writes};
 }
@@ -116,17 +116,46 @@ test('规划保存失败只撤销未变化的字段，保留并行编辑及切�
 
 test('合并规划保存成功后才投递手机内容并排队绘图',async()=>{
   const events=[];
-  const f=pictureFixture({voice:true,phone:{wanted:()=>true,rule:async()=>'手机',deliver:async()=>events.push('phone')}});
+  const f=pictureFixture({voice:true,phone:{wanted:()=>true,rule:async()=>'手机',deliver:async()=>events.push('phone')},
+    redrawMessage:()=>events.push('redraw'),voiced:()=>events.push('voice')});
   f.s.draw.enabled=f.s.draw.auto=true;
   f.message.mes=f.message.swipes[0]='林说：“你好”';
   f.ctx.saveChat=async()=>events.push('save');
   f.backend.generateImage=async()=>{events.push('draw');throw Object.assign(Error('模拟队列'),{cancelled:true});};
   f.answer.resolve(voicedReply+'\n'+imageReply+'\n【手机】\n林：下午好');
   await f.host.autoPictures(1);
-  assert.deepEqual(events,['save','phone','draw']);
+  assert.deepEqual(events,['save','redraw','phone','voice','draw']);
   assert.match(f.message.mes,/<tts>[\s\S]*<img>[\s\S]*<phone>/);
   assert.equal(f.message.swipes[0],f.message.mes);
 });
+
+for(const [mode,change] of [['合并规划','聊天'],['合并规划','swipe'],['最新回复配图','聊天'],['仅手机','swipe']]){
+  test(`${mode}保存期间切换${change}，保存成功后保留原稿且不操作新楼层`,async()=>{
+    const effects=[], started=deferred(), gate=deferred(), saved=[];
+    const phone={wanted:()=>true,rule:async()=>'手机',deliver:async()=>effects.push('phone')};
+    const f=pictureFixture({voice:mode!=='最新回复配图',phone,
+      redrawMessage:()=>effects.push('redraw'),voiced:()=>effects.push('voice')});
+    f.s.draw.enabled=mode!=='仅手机';f.s.draw.auto=true;
+    f.message.mes=f.message.swipes[0]='林说：“你好”';
+    f.ctx.saveChat=async()=>{saved.push([f.ctx.chatId,f.message.mes]);started.resolve();await gate.promise;};
+    f.backend.saveRoute=r=>effects.push('register '+r.name);
+    f.backend.generateImage=async()=>{effects.push('draw');throw Object.assign(Error('模拟队列'),{cancelled:true});};
+    f.answer.resolve((mode==='仅手机'?'无':voicedReply+'\n'+imageReply)+'\n【手机】\n林：下午好');
+    const job=mode==='最新回复配图'?f.host.planLatest():f.host.autoPictures(1);
+    await started.promise;
+    const other='<img>\n场景：forest\n角色：小雨｜wave\n新外貌：小雨｜green eyes\n</img>';
+    if(change==='聊天'){
+      f.ctx.chatId='B';f.ctx.chat=[{is_user:true,mes:'另一段对话'},{mes:other,swipe_id:0,swipes:[other]}];
+    }else{
+      f.message.swipe_id=1;f.message.mes=f.message.swipes[1]=other;
+    }
+    gate.resolve();await job;
+    assert.deepEqual(saved,[['chat',f.message.swipes[0]]]);
+    assert.match(f.message.swipes[0],mode==='仅手机'?/<phone>/:/<img>/);
+    assert.equal(f.ctx.chat[1].mes,other);
+    assert.deepEqual(effects,[]);
+  });
+}
 
 for(const voice of [false,true])test(`单独配图等待世界书时切聊，不派发旧正文（${voice?'合并配音缺图补请求':'最新回复配图'}）`,async()=>{
   const f=pictureFixture({voice}), scans=[], calls=[];

@@ -185,6 +185,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const previous = swipes?.[swipe], length = swipes?.length, existed = swipes && Object.hasOwn(swipes, swipe);
     message.mes = text;
     if (swipes) swipes[swipe] = text;
+    // The plan itself changed the text. Track this new revision across the save.
+    const current = revision(id), key = getActiveChatKey(ctx);
     try { await ctx.saveChat(); }
     catch (error) {
       // Each field may have been edited independently while the save was pending.
@@ -198,8 +200,10 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       }
       throw error;
     }
+    if (!current() || getActiveChatKey(context) !== key) return false;
     redrawMessage(id, message);
     scheduleRender();
+    return true;
   }
   /**
    * 'separate' mode: after a reply is written, ask the model (its own request) for the picture blocks and put them
@@ -218,8 +222,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       if (!plan || !current()) return false;
       const {text, count} = plan;
       if (!count) throw Error('这次没有挑出画面（试了两次），可以点这层楼右边的小手机工具按钮「给这层楼生图」再试；模型具体回了什么可以在小手机的「日志」App 里看');
-      await savePlan(ctx, id, message, text);
-      return true;
+      return await savePlan(ctx, id, message, text);
     } finally { if (planning.get(id) === current) planning.delete(id); }
   }
   /**
@@ -261,12 +264,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       if (sent) {
         text = `${text}\n${sent}`;
         if (!voiced && !pictured) {
-          await savePlan(ctx, id, message, text);
+          if (!await savePlan(ctx, id, message, text)) return stale;
           phone.deliver(id).catch(() => {});
         }
       }
       if (!voiced && !pictured) throw Error(wantVoice ? '这次没有配上音，可以在小手机的「设置 → 正文」里点「给最新回复配音」再试一次' : '这次没有挑出画面（试了两次），可以点这层楼右边的小手机工具按钮「给这层楼生图」再试；模型具体回了什么可以在小手机的「日志」App 里看');
-      await savePlan(ctx, id, message, text);
+      if (!await savePlan(ctx, id, message, text)) return stale;
       if (sent) phone.deliver(id).catch(() => {});
       // The lines are in now: 提前生成 can make them.
       if (voiced) lined(id);
