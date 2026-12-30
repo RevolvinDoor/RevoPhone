@@ -13,8 +13,7 @@
 import {getActiveChatKey} from './host-tt.js';
 import {storyReply} from './core/outgoing.js';
 import {englishPhotoTags} from './core/photo-tags.js';
-import {findRoute} from './core/routes.js';
-import {parsePictures, storyPictureInputs, planRequest, planLength, tagTextRequest, tagTextAnswer, insertPlanned, withoutPictures, sameExact, suggestRequest, writeRequest, promptLength, readSuggestion, budgetNumbers, fillUpRequest, sameName, sentenceCount} from './core/draw.js';
+import {parsePictures, storyPictureInputs, planRequest, planLength, tagTextRequest, tagTextAnswer, insertPlanned, withoutPictures, suggestRequest, writeRequest, promptLength, readSuggestion, budgetNumbers, fillUpRequest, sameName, sentenceCount} from './core/draw.js';
 import {tokenBudget, loadCounter, countField, tagCost, estimateTokens} from './core/tokens.js';
 import {openImageViewer} from './image-viewer.js';
 import {editTags} from './host-ask.js';
@@ -269,7 +268,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const added = [];
     for (const tag of parsePictures(message?.mes || '')) for (const r of tag.spec?.register || []) {
       const routes = settings().routes;
-      const route = routes.find(x => sameExact(x.name, r.name)) || findRoute(routes, r.name);
+      // Saving a profile needs an exact name or an explicit, unambiguous alias.
+      // Drawing and speech can match name fragments or drop parenthetical qualifiers.
+      const named = routes.filter(x => x.name === r.name);
+      const matches = named.length ? named : routes.filter(x => Array.isArray(x.aliases) && x.aliases.includes(r.name));
+      if (matches.length > 1) continue;
+      const route = matches[0];
       const appearance = englishPhotoTags(r.appearance);
       if (!appearance || route?.appearance?.trim() || added.includes(r.name)) continue;
       try {

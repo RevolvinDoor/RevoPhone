@@ -209,6 +209,36 @@ test('目标选择、两处改名和同名保护都保留角色绑定，切换�
   assert.equal(read().xeno.protagonist.appearance,'');
 });
 
+test('自动配图登记新外貌时不向同名片段、括号注释不同的角色写入',async()=>{
+  const state=freshState(), saved=[];
+  Object.assign(state.draw,{enabled:true,auto:false,mode:'inline'});
+  state.routes=[
+    {id:'short',name:'艾琳',appearance:''},
+    {id:'older',name:'陆晴（姐姐）',appearance:''},
+    {id:'younger',name:'陆晴（妹妹）',appearance:'',voice:'voice-b'},
+    {id:'alias',name:'林遥',aliases:['艾琳（同桌）'],appearance:''}
+  ];
+  const chat=[{mes:['<img>','场景：2girls','角色：艾琳｜standing','角色：艾琳·诺瓦｜sitting',
+    '新外貌：艾琳·诺瓦｜green eyes','</img>',
+    '<img>','场景：2girls','角色：陆晴（妹妹）｜wave','角色：艾琳（同桌）｜smile',
+    '新外貌：陆晴（妹妹）｜silver hair','新外貌：艾琳（同桌）｜blue eyes','</img>'].join('\n')}];
+  const host=createPictureHost({context:()=>({chat}),settings:()=>state,notice(){},
+    backend:{saveRoute:row=>saved.push(row)}});
+  await host.autoPictures(0);
+  assert.deepEqual(saved.map(r=>[r.id,r.name,r.appearance]),[
+    [undefined,'艾琳·诺瓦','green eyes'],['younger','陆晴（妹妹）','silver hair'],['alias','林遥','blue eyes']
+  ]);
+  assert.equal(saved[1].voice,'voice-b');
+});
+
+test('正文新外貌优先保留同名角色已有固定词，重名别名不猜归属',()=>{
+  const routes=[{name:'秋月',aliases:['小月','月儿']},{name:'小月',appearance:'red hair',aliases:['月儿']}];
+  const saved=[];
+  const host=createPictureHost({settings:()=>({routes}),notice(){},backend:{saveRoute:r=>saved.push(r)}});
+  host.registerAppearances({mes:'<img>\n场景：garden\n新外貌：小月｜brown eyes\n新外貌：月儿｜green eyes\n</img>'});
+  assert.deepEqual(saved,[]);
+});
+
 test('正文新外貌只登记空白英文标签，按别名归一且不改当前状态',()=>{
   const {b,api,guest,read,act} = roleFixture();
   const host = createPictureHost({settings:read,backend:b,notice(){}});
