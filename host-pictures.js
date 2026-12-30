@@ -179,6 +179,28 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     return last;
   }
   const activeDrawPreset = () => { const s = settings(); return s.draw.presets.find(p => p.id === s.draw.activePreset) || s.draw.presets[0]; };
+  async function savePlan(ctx, id, message, text) {
+    const original = message.mes, swipe = message.swipe_id ?? 0;
+    const swipes = Array.isArray(message.swipes) ? message.swipes : null;
+    const previous = swipes?.[swipe], length = swipes?.length, existed = swipes && Object.hasOwn(swipes, swipe);
+    message.mes = text;
+    if (swipes) swipes[swipe] = text;
+    try { await ctx.saveChat(); }
+    catch (error) {
+      // Each field may have been edited independently while the save was pending.
+      if ((message.swipe_id ?? 0) === swipe && message.mes === text) message.mes = original;
+      if (swipes && message.swipes === swipes && swipes[swipe] === text) {
+        if (existed) swipes[swipe] = previous;
+        else {
+          delete swipes[swipe];
+          if (swipe === length && swipes.length === length + 1) swipes.length = length;
+        }
+      }
+      throw error;
+    }
+    redrawMessage(id, message);
+    scheduleRender();
+  }
   /**
    * 'separate' mode: after a reply is written, ask the model (its own request) for the picture blocks and put them
    * into the reply after the paragraphs it chose. force: plan again, replacing the blocks already there.
@@ -196,11 +218,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       if (!plan || !current()) return false;
       const {text, count} = plan;
       if (!count) throw Error('这次没有挑出画面（试了两次），可以点这层楼右边的小手机工具按钮「给这层楼生图」再试；模型具体回了什么可以在小手机的「日志」App 里看');
-      message.mes = text;
-      if (Array.isArray(message.swipes)) message.swipes[message.swipe_id ?? 0] = text;
-      await ctx.saveChat();
-      redrawMessage(id, message);
-      scheduleRender();
+      await savePlan(ctx, id, message, text);
       return true;
     } finally { if (planning.get(id) === current) planning.delete(id); }
   }
@@ -243,18 +261,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       if (sent) {
         text = `${text}\n${sent}`;
         if (!voiced && !pictured) {
-          message.mes = text;
-          if (Array.isArray(message.swipes)) message.swipes[message.swipe_id ?? 0] = text;
-          await ctx.saveChat(); redrawMessage(id, message); scheduleRender();
+          await savePlan(ctx, id, message, text);
           phone.deliver(id).catch(() => {});
         }
       }
       if (!voiced && !pictured) throw Error(wantVoice ? '这次没有配上音，可以在小手机的「设置 → 正文」里点「给最新回复配音」再试一次' : '这次没有挑出画面（试了两次），可以点这层楼右边的小手机工具按钮「给这层楼生图」再试；模型具体回了什么可以在小手机的「日志」App 里看');
-      message.mes = text;
-      if (Array.isArray(message.swipes)) message.swipes[message.swipe_id ?? 0] = text;
-      await ctx.saveChat();
-      redrawMessage(id, message);
-      scheduleRender();
+      await savePlan(ctx, id, message, text);
       if (sent) phone.deliver(id).catch(() => {});
       // The lines are in now: 提前生成 can make them.
       if (voiced) lined(id);
@@ -721,8 +733,9 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       if (!voice) throw Error('配音没有开');
       const was = m.mes;
       if (voice.has(m.mes)) m.mes = voice.strip(m.mes);
+      const current = revision(id);
       // The lines go back as they were when nothing new could be put in.
-      try { const {voiced} = await planReply(id, {voiced: true, pictured: false}); return voiced; } catch (error) { if (context().chat[id] === m) m.mes = was; throw error; }
+      try { const {voiced} = await planReply(id, {voiced: true, pictured: false}); return voiced; } catch (error) { if (current()) m.mes = was; throw error; }
     }
     throw Error('聊天里还没有角色的回复');
   }

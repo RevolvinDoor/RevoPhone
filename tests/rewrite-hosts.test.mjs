@@ -8,15 +8,15 @@ import {DEFAULT_FORMAT} from '../core/protocol.js';
 function deferred() { let resolve; const promise=new Promise(done=>{resolve=done;}); return {promise,resolve}; }
 const imageReply='<img>\n位置：P1\n场景：park, daylight\n</img>';
 
-function pictureFixture({voice=false}={}) {
+function pictureFixture({voice=false,phone=null,notice=()=>{}}={}) {
   const s=freshState(), started=deferred(), answer=deferred(), writes=[];
   s.chat.presets.forEach(p=>{p.lore=false;}); s.draw.engine='gpt'; s.draw.enabled=!voice;
   s.draw.mode='separate'; s.draw.auto=false;
   const message={mes:'林走进公园。',swipe_id:0,swipes:['林走进公园。']};
   const ctx={chatId:'chat',chat:[{is_user:true,mes:'去散步'},message],name1:'玩家',saveChat:async()=>writes.push('save')};
   const backend={subscribe(){},async generateText(){started.resolve();return answer.promise;},drawReady:()=>true,drawQuote:()=>({free:true})};
-  const host=createPictureHost({context:()=>ctx,settings:()=>s,backend,scheduleRender(){},redrawMessage(){},notice(){},
-    voice:voice?{wanted:()=>true,has:()=>false,rules:()=>'',format:()=>DEFAULT_FORMAT}:null});
+  const host=createPictureHost({context:()=>ctx,settings:()=>s,backend,scheduleRender(){},redrawMessage(){},notice,phone,
+    voice:voice?{wanted:()=>true,has:text=>text.includes('<tts>'),strip:text=>text.replace(/<tts>.*?<\/tts>/g,''),rules:()=>'',format:()=>DEFAULT_FORMAT}:null});
   return {s,ctx,message,backend,host,started,answer,writes};
 }
 
@@ -68,6 +68,64 @@ test('没有版本变化时，原有后台配图仍正常写入正文和当前 s
   const f=pictureFixture(), job=f.host.planPictures(1); await f.started.promise;
   f.answer.resolve(imageReply); assert.equal(await job,true);
   assert.match(f.message.mes,/<img>/); assert.equal(f.message.swipes[0],f.message.mes); assert.equal(f.writes.length,1);
+});
+
+const voicedReply='你好 ⇒ “你好”<tts>林|平静|你好</tts>';
+for(const mode of ['单独配图','合并配音配图','仅手机'])test(`${mode}保存失败还原原文和对应 swipe，再处理不使用残留标记`,async()=>{
+  const sent=[],queued=[],notices=[];
+  const phone={wanted:()=>true,rule:async()=>'手机',deliver:async id=>sent.push(id)};
+  const f=pictureFixture({voice:mode!=='单独配图',phone,notice:m=>notices.push(m)});
+  f.s.draw.enabled=mode!=='仅手机';f.s.draw.auto=true;
+  f.message.mes='林说：“你好”';f.message.swipe_id=1;f.message.swipes=['旧版本','原始副本'];
+  const original=structuredClone(f.message),attempts=[];
+  f.ctx.saveChat=async()=>{attempts.push(f.message.mes);throw Error('模拟保存失败');};
+  f.backend.generateImage=async input=>{queued.push(input);throw Object.assign(Error('模拟队列'),{cancelled:true});};
+  f.answer.resolve((mode==='仅手机'?'无':voicedReply+'\n'+imageReply)+'\n【手机】\n林：下午好');
+  if(mode==='单独配图')await assert.rejects(f.host.planLatest(),/模拟保存失败/);
+  else {await f.host.autoPictures(1);assert.ok(notices.includes('模拟保存失败'));}
+  assert.equal(attempts.length,1);
+  if(mode!=='仅手机')assert.match(attempts[0],/<img>/);
+  if(mode!=='单独配图')assert.match(attempts[0],/<phone>/);
+  if(mode==='合并配音配图')assert.match(attempts[0],/<tts>/);
+  assert.deepEqual(f.message,original);
+  await f.host.autoPictures(1);
+  assert.deepEqual(queued,[]);assert.deepEqual(sent,[]);assert.deepEqual(f.message,original);
+});
+
+test('规划保存失败只撤销未变化的字段，保留并行编辑及切换后的当前版本',async()=>{
+  for(const edit of ['正文','副本','换版','重新配音','重新配音时编辑','空数组']){
+    const voice=edit.startsWith('重新配音');
+    const f=pictureFixture({voice}),started=deferred(),gate=deferred();
+    f.message.mes=f.message.swipes[0]='林说：“你好”'+(voice?'<tts>林|开心|你好</tts>':'');
+    if(edit==='空数组')f.message.swipes=[];
+    const expected=structuredClone(f.message);
+    f.ctx.saveChat=async()=>{started.resolve();await gate.promise;throw Error('模拟保存失败');};
+    f.answer.resolve(voice?voicedReply:imageReply);
+    const job=voice?f.host.voiceLatest():f.host.planLatest();
+    await started.promise;
+    if(voice)assert.match(f.message.mes,/<tts>林\|平静/);
+    for(const m of [f.message,expected]){
+      if(edit==='正文'||edit==='重新配音时编辑')m.mes='手动改写';
+      if(edit==='副本')m.swipes[0]='另存版本';
+      if(edit==='换版'){m.swipe_id=1;m.mes=m.swipes[1]='新版本';}
+    }
+    gate.resolve();await assert.rejects(job,/模拟保存失败/);
+    assert.deepEqual(f.message,expected,edit);
+  }
+});
+
+test('合并规划保存成功后才投递手机内容并排队绘图',async()=>{
+  const events=[];
+  const f=pictureFixture({voice:true,phone:{wanted:()=>true,rule:async()=>'手机',deliver:async()=>events.push('phone')}});
+  f.s.draw.enabled=f.s.draw.auto=true;
+  f.message.mes=f.message.swipes[0]='林说：“你好”';
+  f.ctx.saveChat=async()=>events.push('save');
+  f.backend.generateImage=async()=>{events.push('draw');throw Object.assign(Error('模拟队列'),{cancelled:true});};
+  f.answer.resolve(voicedReply+'\n'+imageReply+'\n【手机】\n林：下午好');
+  await f.host.autoPictures(1);
+  assert.deepEqual(events,['save','phone','draw']);
+  assert.match(f.message.mes,/<tts>[\s\S]*<img>[\s\S]*<phone>/);
+  assert.equal(f.message.swipes[0],f.message.mes);
 });
 
 for(const voice of [false,true])test(`单独配图等待世界书时切聊，不派发旧正文（${voice?'合并配音缺图补请求':'最新回复配图'}）`,async()=>{
