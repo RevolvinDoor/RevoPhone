@@ -1,4 +1,4 @@
-import {blobToDataUrl, generateItemPreview, generateEntityPortrait} from '../xeno-images.js';
+import {blobToDataUrl, generateItemPreview, generateEntityPortrait, itemImageEdit} from '../xeno-images.js';
 export {blobToDataUrl, generateItemPreview, generateEntityPortrait};
 // Shared image upload compression & AI product image generation helper for 购物商城 (mall) and 衣柜 (wardrobe).
 import {esc} from './common.js';
@@ -26,11 +26,7 @@ export function itemImageUpload(ctx, view, scope) {
     const item = xeno.items.find(i=>i.id===id && eligible(i));
     if (!item) return;
     uploads.delete(selected);
-    const edit = {scope, visit:api.statusVisit(), category:item.category, source:item.source, previous:item.imageData || ''};
-    if (!mall) {
-      edit.targetKey = xeno.wardrobeTarget;
-      edit.wearerId = getEntity(xeno,edit.targetKey)?.id;
-    }
+    const edit = itemImageEdit(api, xeno, item, scope);
     selected = {id, name:item.shortName, edit};
     uploads.add(selected);
     view.root.querySelector('#'+scope+'-item-file')?.click();

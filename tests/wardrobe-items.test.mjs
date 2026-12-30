@@ -123,7 +123,7 @@ function backendFixture() {
 function pendingWardrobeAction(action, setup, category='skin_suit', dialog, upload) {
   const settings = freshState();
   settings.xeno.protagonist.name = '旅人';
-  settings.xeno.items.push({id:'outer', name:'星霜', category, owned:!['upload-mall-img','view-mall-item'].includes(action)});
+  settings.xeno.items.push({id:'outer', name:'星霜', category, owned:!['upload-mall-img','draw-mall-img','view-mall-item'].includes(action)});
   const b = new TTSBackend({settings, library:{listPhotos:async()=>[]}});
   b.apps = new MemoryStore();
   b.chats.exportThreads = b.chats.list = b.moments.list = async()=>[];
@@ -131,11 +131,11 @@ function pendingWardrobeAction(action, setup, category='skin_suit', dialog, uplo
   b.activeChatKey = 'card:a|A';
   const api = b.api(), act = api.xenoAct, targetKey = '__protagonist__';
   act('addTarget', {name:'小晴'});
-  const id = setup(api, targetKey);
+  const id = setup(api, targetKey, b);
   const clicks = [], notices = [], decision = Promise.withResolvers();
   const doc = {activeElement:null, createElement:()=>root, addEventListener() {}};
   const root = {dataset:{}, ownerDocument:doc, contains:Boolean, querySelectorAll:()=>[],
-    querySelector:s=>upload && s==='#'+upload.input.dataset.change ? upload.input : null,
+    querySelector:s=>upload?.input && s==='#'+upload.input.dataset.change ? upload.input : null,
     addEventListener(type, fn) {
       if (type==='click') clicks.push(fn);
       if (type==='change' && upload) upload.change=fn;
@@ -160,6 +160,43 @@ function pendingWardrobeAction(action, setup, category='skin_suit', dialog, uplo
 }
 
 const compressed = 'data:image/jpeg;base64,QUJD';
+test('商品图生成回写拒绝同编号重建和新主图，正常重画保留其他编辑',async()=>{
+  const images = [], notices = [], newer = 'data:image/jpeg;base64,REVG';
+  for (const change of ['重建','新图','正常']) {
+    const draw = Promise.withResolvers(), calls = [];
+    const win = {
+      FileReader:class {readAsDataURL() {this.result=compressed; this.onload();}},
+      Image:class {set src(value) {this.onerror();}}
+    };
+    const p = pendingWardrobeAction(change==='新图' ? 'draw-item-img' : 'draw-mall-img', ({xenoAct},_,b)=>{
+      b.drawReady = ()=>true;
+      b.generateImage = input=>{calls.push(input); return draw.promise;};
+      b.library.getPhoto = async()=>({blob:new Blob(['test'])});
+      if (change==='正常') xenoAct('saveItem',{id:'outer',imageData:newer});
+      return 'outer';
+    },'skin_suit',null,{win});
+    const {b,act,id} = p;
+    assert.equal(calls.length,1);
+    if (change==='重建') {
+      const original = structuredClone(b.settings.xeno.items.find(i=>i.id===id));
+      act('deleteItem',{itemId:id});
+      act('saveItem',original);
+    } else if (change==='新图') act('saveItem',{id,imageData:newer});
+    else act('saveItem',{id,summary:'新说明'});
+    draw.resolve({photoId:'fake'});
+    await p.finish(true);
+    const item = b.cardState().xeno.items.find(i=>i.id===id);
+    images.push(item.imageData || '');
+    notices.push(p.notices[0]);
+    assert.equal(calls.length,1);
+    if (change==='正常') assert.equal(item.summary,'新说明');
+  }
+  assert.deepEqual(images,['',newer,compressed]);
+  assert.match(notices[0],/保留在相册/);
+  assert.match(notices[1],/保留在相册/);
+  assert.match(notices[2],/已生成/);
+});
+
 function pendingItemUpload(app='wardrobe') {
   let decode, opened = false;
   const upload = {

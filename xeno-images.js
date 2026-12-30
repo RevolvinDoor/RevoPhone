@@ -42,6 +42,16 @@ export async function blobToDataUrl(win, fileOrBlob) {
   });
 }
 
+// Uploads and generated previews must replace only the image present when the operation began.
+export function itemImageEdit(api, xeno, item, scope) {
+  const edit = {scope, visit:api.statusVisit(), category:item.category, source:item.source, previous:item.imageData || ''};
+  if (scope === 'wardrobe') {
+    edit.targetKey = xeno.wardrobeTarget;
+    edit.wearerId = getEntity(xeno,edit.targetKey)?.id;
+  }
+  return edit;
+}
+
 /** Generates a product preview image for a Mall/Wardrobe item using the phone's configured drawing engine (NovelAI/GPT/ComfyUI). */
 export async function generateItemPreview(ctx, item) {
   const {api} = ctx;
@@ -49,6 +59,33 @@ export async function generateItemPreview(ctx, item) {
     throw Error((api.drawMissing?.() || '请先在「绘图」App 配置绘图接口与密钥') + '，或直接点击「上传」使用本地图片');
   }
   const state = api.getState();
+  const id = item.id && !item.id.startsWith('draft_') ? item.id : '';
+  const original = id && state.xeno.items.find(row => row.id === id);
+  const edit = original && api.statusVisit && itemImageEdit(api, state.xeno, original, original.listed === false ? 'wardrobe' : 'mall');
+  // A replacement can have the exact same ID, fields and image.
+  let removed = false;
+  const unsubscribe = edit ? api.subscribe(event => {
+    if (event.type === 'settings' && event.state?.xeno && !event.state.xeno.items.some(row => row.id === id)) removed = true;
+  }) : null;
+  try {
+    const preview = await drawItemPreview(ctx, item, state);
+    if (!preview) return '';
+    const {result, imageData} = preview;
+    if (id) {
+      if (ctx.valid && !ctx.valid()) throw Error('操作已取消或聊天已切换，图片已保留在相册');
+      const current = api.getState().xeno.items.find(row => row.id === id);
+      if (!current) throw Error('商品已被删除，图片已保留在相册');
+      if (!edit || removed || (current.imageData || '') !== edit.previous || api.statusVisit() !== edit.visit)
+        throw Error('聊天、商品或主图已变化，图片已保留在相册');
+      await api.xenoAct('saveItem', {id, imageData, imageEdit:edit});
+    }
+    ctx.onImage?.(result);
+    return imageData;
+  } finally { unsubscribe?.(); }
+}
+
+async function drawItemPreview(ctx, item, state) {
+  const {api} = ctx;
   const style = state.draw?.styles?.find(s => s.id === state.draw.activeStyle) || state.draw?.styles?.[0] || {artist: '', positive: '', negative: ''};
   const poseTags = xenoMallPosePromptText(state.xeno).trim();
   const personTag = item.gender === '男' ? '1boy' : item.gender ? '1girl' : '';
@@ -107,13 +144,7 @@ export async function generateItemPreview(ctx, item) {
   const photo = await api.getPhoto(result.photoId);
   if (!photo?.blob) throw Error('读取生成的商品图片失败');
   const imageData = await blobToDataUrl(ctx.win, photo.blob);
-  if (item.id && !item.id.startsWith('draft_')) {
-    if (ctx.valid && !ctx.valid()) throw Error('操作已取消或聊天已切换，图片已保留在相册');
-    if (!api.getState().xeno.items.some(row => row.id === item.id)) throw Error('商品已被删除，图片已保留在相册');
-    await api.xenoAct('saveItem', {id: item.id, imageData});
-  }
-  ctx.onImage?.(result);
-  return imageData;
+  return {result, imageData};
 }
 
 /** Generates a full-body portrait for the protagonist or target character based on their current appearance, body, living mounts, and 4-slot outfit. */
