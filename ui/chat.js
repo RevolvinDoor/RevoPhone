@@ -12,6 +12,7 @@ import {roleTypeOf} from '../core/routes.js';
 import {callSummary} from '../core/call.js';
 import {pendant} from './pendants.js';
 import {memorySheet} from './chat-memory.js';
+import {groupMembers} from './group-members.js';
 import {pictureInputs, photoTags, photoCast} from '../core/draw.js';
 import {chatScene, sceneArt, sceneDark, syncMotion} from './chat-scenes.js';
 import {PREMIUM, yuan} from '../core/wallet.js';
@@ -114,7 +115,7 @@ export function chatApp(ctx) {
     return `<div class="qq-page">${html}</div><nav class="qq-tabs" aria-label="Soul">${tabs.map(([k, l, g]) => `<button type="button" data-action="tab" data-tab="${k}" aria-pressed="${tab === k}"><span class="qq-tab-ico">${icon(g)}${k === 'msgs' && unreadTotal ? `<b class="badge">${unreadTotal > 99 ? '99+' : unreadTotal}</b>` : k === 'moments' && freshMoments && tab !== 'moments' ? '<b class="qq-dot-new" aria-label="有新动态"></b>' : ''}</span><span>${l}</span></button>`).join('')}</nav>`;
   }
   const soul = api.getSoul ? soulPanel(ctx, {v, frame, render, open}) : null;
-  let soulChatKey = api.getSoul?.().chatKey || '';
+  let soulChatKey = api.getSoul?.().chatKey || '', memberSheet;
   const stopSoul = api.subscribe?.(event => {if (event.type === 'soul') render();});
   async function counts() {
     unreadTotal = await api.chatUnread().catch(() => 0);
@@ -435,6 +436,8 @@ export function chatApp(ctx) {
   async function renderThread(ticket) {
     const loaded = await api.getThread(threadId);
     if (v.disposed || ticket !== epoch) return;
+    if (memberSheet && (loaded?.type !== 'group' || loaded.storyChatKey !== thread.storyChatKey ||
+        loaded.members.length !== thread.members.length || loaded.members.some((name, i) => name !== thread.members[i]))) memberSheet.close();
     thread = loaded;
     if (!thread) { mode = 'list'; threadId = null; return render(); }
     if (thread.unread) api.markThreadRead(threadId).catch(() => {});
@@ -599,6 +602,7 @@ export function chatApp(ctx) {
       soulChatKey = currentSoulKey; mode = 'list'; threadId = null; thread = null; selecting = null; panel = null; quote = null;
       soul?.reset();
     }
+    if (mode !== 'thread' || threadId !== thread?.id) memberSheet?.close();
     const ticket = ++epoch;
     if (shownMode === 'list' && mode !== 'list') left = {tab, top: v.root.scrollTop};
     const back = shownMode !== 'list' && mode === 'list' && left?.tab === tab ? left.top : null;
@@ -1187,8 +1191,9 @@ export function chatApp(ctx) {
     open(t.id);
   }
   function threadMenu() {
-    const group = thread.type === 'group';
+    const menuId = thread.id, group = thread.type === 'group';
     const d = ctx.dialog(thread.name, `<div class="pick-list">
+      ${group ? `<button class="list-row" data-menu="members">${icon('group')}<span><strong>群成员名册</strong><small>${thread.members.length} 人 · 查看简介、状态和装备</small></span>${icon('next')}</button>` : ''}
       ${live ? `<button class="list-row" data-menu="reroll">${icon('refresh')}<span><strong>重新回复最后一轮</strong></span></button>` : ''}
       ${group ? `<button class="list-row" data-menu="rename">${icon('edit')}<span><strong>改群名</strong></span></button><button class="list-row" data-menu="group-avatar">${icon('image')}<span><strong>换群头像</strong><small>从相册选一张或上传，也可以换回成员拼的头像</small></span></button>` : ''}
       <button class="list-row" data-menu="windows">${icon('layers')}<span><strong>聊天窗口</strong><small>${group ? '这个群' : '和' + esc(shown(thread.members[0]))}开好几个聊天，切换、新开、删除</small></span></button>
@@ -1201,6 +1206,10 @@ export function chatApp(ctx) {
       if (!action) return;
       d.close();
       ctx.win.Promise.resolve().then(async () => {
+        if (action === 'members' && thread?.id === menuId) {
+          memberSheet = groupMembers(ctx, thread, () => !v.disposed && mode === 'thread' && threadId === menuId);
+          memberSheet?.onClose(() => { memberSheet = null; });
+        }
         if (action === 'reroll') await reroll();
         if (action === 'rename') {
           const r = ctx.dialog('改群名', `${field('群名', input('rename', thread.name, 'text', 'maxlength="40"'))}<div class="actions">${btn('rename-save', '保存', 'primary')}</div>`);
