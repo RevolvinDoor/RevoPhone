@@ -4,6 +4,16 @@ import {getEntity, xenoEquipItem} from './xeno.js';
 export const OUTFIT_LABELS = {outerwear:'外搭', underwear:'内衣', privacyCover:'遮挡', accessories:'饰品'};
 export const clothingItems = xeno => xeno.items.filter(item => item.owned && item.category === 'apparel' && STATUS_OUTFIT_FIELDS.includes(item.slot));
 
+// Rewriting the text also clears the linked item. Identical descriptions need not mean the same item.
+export function wardrobeSlotSignature(xeno, targetKey, slot) {
+  const wearer = getEntity(xeno, targetKey);
+  if (!wearer || xeno.wardrobeTarget !== targetKey || !STATUS_OUTFIT_FIELDS.includes(slot)) {
+    throw Error('穿戴目标已变化，请重新打开衣柜改写');
+  }
+  return JSON.stringify([wearer.id, wearer.name, wearer.databaseCurrentBody || wearer.currentBody,
+    wearer.livingMount.layers.map(layer => layer.itemId), slot, wearer.outfit[slot], wearer.outfit[slot + 'ItemId']]);
+}
+
 export function wardrobePreview(xeno, targetKey, pieces) {
   const wearer = getEntity(xeno,targetKey);
   if (!wearer) throw Error('穿戴目标已不存在');

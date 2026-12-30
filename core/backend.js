@@ -7,7 +7,7 @@ import {withProxyHeaders} from './proxy-url.js';
 import {forgetSoulPhotos} from './soul.js';
 import {catalogImportPlan} from './catalog-import.js';
 import {editCharacterStatus, manualChanges, restoreStatusField} from './character-status.js';
-import {clothingItems, wardrobePreview} from './wardrobe-sets.js';
+import {clothingItems, wardrobePreview, wardrobeSlotSignature} from './wardrobe-sets.js';
 import {getEntity, effectiveEntityView, normalizeWardrobeSet, normalizeWardrobeTags} from './xeno.js';
 import { normalizeNarration, NARRATOR } from './narration.js';
 import {RequestLog} from './request-log.js';
@@ -1401,7 +1401,16 @@ export class TTSBackend {
                 }
                 case 'applyCognitionMod': return xenoApplyCognitionMod(xeno, p);
                 case 'equipItem': return xenoEquipItem(xeno, p);
-                case 'updateMountOption': return xenoUpdateMountOption(xeno, p);
+                case 'updateMountOption': {
+                    if (p.slotEdit) {
+                        checkVisit(this, p.slotEdit.visit);
+                        const slots = Object.keys(p.patch || {});
+                        if (slots.length !== 1 || p.slotEdit.signature !== wardrobeSlotSignature(xeno, p.targetKey, slots[0])) {
+                            throw Error('穿戴状态已变化，请重新打开衣柜改写');
+                        }
+                    }
+                    return xenoUpdateMountOption(xeno, p);
+                }
                 case 'unequipSlot': return xenoUnequipSlot(xeno, p);
                 case 'useConsumable': return xenoUseConsumable(xeno, p);
                 case 'addTarget': {
@@ -3533,6 +3542,7 @@ export class TTSBackend {
             walletTopup: (amount, note) => this.walletTopup(amount, note),
             storyReport: () => this.storyReport(),
             statusChatKey: () => this.activeChatKey || '',
+            statusVisit: () => storyVisit(this),
             operationCount: () => this.operationCount(),
             reviewOperations: () => this.reviewOperations(),
             discardOperations: (review,key) => this.finishOperations(review,{remove:key}),

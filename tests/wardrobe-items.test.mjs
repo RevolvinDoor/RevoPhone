@@ -119,6 +119,58 @@ function backendFixture() {
   return b;
 }
 
+function openCoatEdit() {
+  const b = backendFixture(), clicks = [], notices = [];
+  const coats = ['one', 'two'].map(id => ({id, name: '外套', summary: '蓝色', owned: true, category: 'apparel', slot: 'outerwear'}));
+  b.settings.xeno = normalizeXeno({...b.settings.xeno, items: coats, wardrobeTarget: '林遥', targets: [{id: 'lin', name: '林遥'}]});
+  b.xenoAct('equipItem', {targetKey: '林遥', itemId: 'one'});
+  const doc = {activeElement: null, createElement: () => root, addEventListener() {}};
+  const root = {dataset: {}, ownerDocument: doc, contains: Boolean, querySelectorAll: () => [],
+    addEventListener(type, fn) {if (type === 'click') clicks.push(fn);}};
+  let save;
+  const view = wardrobeApp({doc, win: {AbortController}, api: b.api(), notify: msg => notices.push(msg),
+    dialog() {
+      return {live: true, close() {this.live = false;}, body: {
+        querySelector: () => ({value: '手写外套'}),
+        addEventListener(type, fn) {save = () => fn({target: {closest: s => s === '[data-sheet-save]'}});}
+      }};
+    }});
+  const target = {dataset: {action: 'edit-slot-text', slot: 'outerwear'}, matches: () => false, closest: s => s === '[data-action]' ? target : null};
+  for (const fn of clicks) fn({target, preventDefault() {}});
+  return {b, save, notices, view};
+}
+
+test('衣柜改写拒绝跨聊天、返回原聊天、切换目标和同名替换的旧弹窗', async () => {
+  for (const change of [
+    b => {b.activeChatKey = 'chat:b';},
+    b => {b.xenoChatEpoch = 2;},
+    b => b.xenoAct('selectWardrobeTarget', {key: '__protagonist__'}),
+    b => {b.settings.xeno.targets[0].id = 'new';},
+    b => {b.settings.xeno.targets[0].outfit.outerwear = '剧情更新';},
+    b => b.xenoAct('equipItem', {targetKey: '林遥', itemId: 'two'})
+  ]) {
+    const {b, save, notices, view} = openCoatEdit();
+    change(b);
+    const before = structuredClone(b.settings.xeno);
+    await save();
+    assert.match(notices[0], /聊天已切换|穿戴目标已变化|穿戴状态已变化/);
+    assert.deepEqual(b.settings.xeno, before);
+    view.dispose();
+  }
+});
+
+test('衣柜改写允许其他栏变化，正常手写只解除本栏单品绑定', async () => {
+  const {b, save, notices, view} = openCoatEdit();
+  b.xenoAct('updateMountOption', {targetKey: '林遥', patch: {accessories: '手表'}});
+  await save();
+  const {outfit} = b.settings.xeno.targets[0];
+  assert.deepEqual(notices, []);
+  assert.equal(outfit.outerwear, '手写外套');
+  assert.equal(outfit.outerwearItemId, '');
+  assert.equal(outfit.accessories, '手表');
+  view.dispose();
+});
+
 test('删除所有初始商品后序列化、重新载入及旧聊天快照均不会复活；清理穿戴、音色和待购买引用', () => {
   const b = backendFixture(), builtinIds = b.settings.xeno.items.map(item => item.id);
   const living = b.settings.xeno.items.find(item => item.category === 'skin_suit');

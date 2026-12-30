@@ -10,7 +10,7 @@ import {createView, esc, heading} from './common.js';
 import {icon} from './icons.js';
 import {getEntity, effectiveEntityView, formatVoiceRoleLabel, resolveWear, itemOccupant, wearLayers, itemVoiceRef} from '../core/xeno.js';
 import {extensionEnabled} from '../core/xeno-wear.js';
-import {clothingItems, OUTFIT_LABELS, wardrobePreview} from '../core/wardrobe-sets.js';
+import {clothingItems, OUTFIT_LABELS, wardrobePreview, wardrobeSlotSignature} from '../core/wardrobe-sets.js';
 import {openItemEditor} from './xeno-item-editor.js';
 import {blobToDataUrl, generateItemPreview, openVoicePoolPickerDialog, openItemVoiceListPicker, generateEntityPortrait, openEntityPortraitDialog} from './xeno-media.js';
 
@@ -422,6 +422,7 @@ export function wardrobeApp(ctx) {
     }
     if (act === 'edit-slot-text') {
       const slot = el.dataset.slot;
+      const slotEdit = {visit: api.statusVisit(), signature: wardrobeSlotSignature(xeno, targetKey, slot)};
       const d = ctx.dialog(`改写${SLOT_NAMES[slot] || '着装'}`, `
         <div class="xeno-sheet-form">
           <label class="xeno-field-inline">
@@ -435,10 +436,11 @@ export function wardrobeApp(ctx) {
         </div>
       `);
       d.body.addEventListener('click', async e => {
-        if (e.target.closest('[data-sheet-cancel]')) d.close(null);
+        if (!d.live || v.disposed) return;
+        if (e.target.closest('[data-sheet-cancel]')) return d.close(null);
         if (e.target.closest('[data-sheet-save]')) {
           const val = d.body.querySelector('[data-slot-val]')?.value?.trim() || '无';
-          try {await api.xenoAct('updateMountOption', {targetKey, patch: {[slot]: val}});} catch (error) {return ctx.notify(error.message,{error:true});}
+          try {await api.xenoAct('updateMountOption', {targetKey, slotEdit, patch: {[slot]: val}});} catch (error) {return ctx.notify(error.message,{error:true});}
           d.close(true);
         }
       });
