@@ -600,7 +600,7 @@ export function chatApp(ctx) {
     const currentSoulKey = api.getSoul?.().chatKey || '';
     if (currentSoulKey !== soulChatKey) {
       soulChatKey = currentSoulKey; mode = 'list'; threadId = null; thread = null; selecting = null; panel = null; quote = null;
-      soul?.reset();
+      soul?.reset(); moments.reset();
     }
     if (mode !== 'thread' || threadId !== thread?.id) memberSheet?.close();
     const ticket = ++epoch;

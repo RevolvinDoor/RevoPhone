@@ -337,7 +337,9 @@ export interface PeekSnapshot { id: string; kind: 'peek'; name: string; at: numb
 export interface PeekPicture { text: string; tags: string; photoId?: string; state?: 'waiting' | 'done' | 'failed'; note?: string; }
 export interface MomentComment { id: string; from: string; to?: string; text: string; at: number; }
 /** author and comment names are 'me' for the user. */
-export interface MomentPost { id: string; author: string; text: string; at: number; source: 'manual' | 'auto' | 'me'; photoId?: string; imageTags?: string; imageVersions?: string[]; imageState?: 'waiting' | 'done' | 'failed'; imageNote?: string; likes: string[]; comments: MomentComment[]; }
+type MomentReader = {key:string; name:string};
+type MomentAudience = {mode:'only'|'except'|'self'; members:MomentReader[]};
+export interface MomentPost { audience?: MomentAudience & {chatKey:string;sessionId:string}; id: string; author: string; text: string; at: number; source: 'manual' | 'auto' | 'me'; photoId?: string; imageTags?: string; imageVersions?: string[]; imageState?: 'waiting' | 'done' | 'failed'; imageNote?: string; likes: string[]; comments: MomentComment[]; }
 /** 表情包: a picture on the web by name (the name is what the model writes). */
 export interface Sticker { name: string; url: string; }
 export interface ChatSettings { /** 表情包 */ stickers?: Sticker[]; presets: ChatPreset[]; activePreset: string; contacts: Contact[]; voiceText: VoiceTextOptions; profile: ChatProfile; /** 特别关心 */ starred: string[];
@@ -850,7 +852,8 @@ export interface BackendFacade {
     listMoments(): Promise<MomentPost[]>;
     getMoment(id: string): Promise<MomentPost | null>;
     /** A post by the user. */
-    postMoment(post: { text: string; photoId?: string }): Promise<MomentPost>;
+    momentAudience(): {available:boolean;members:MomentReader[]};
+    postMoment(post: { text: string; photoId?: string; audience?:MomentAudience; visit?:string }): Promise<MomentPost>;
     likeMoment(id: string, on?: boolean): Promise<MomentPost>;
     /** One of the pictures drawn for a post (its photoId or imageVersions) becomes the one shown. */
     momentsPickImage(id: string, photoId: string): Promise<unknown>;
@@ -1012,9 +1015,9 @@ export interface BackendAPI extends BackendFacade {
     /** New 朋友圈 posts from the characters (one model request). */
     momentsRefresh(): Promise<MomentPost[]>;
     /** Friends react to the user's post. */
-    momentsReact(id: string): Promise<MomentPost>;
+    momentsReact(id: string): Promise<MomentPost | null>;
     /** Answers to the user's comment. */
-    momentsReply(id: string, commentId: string): Promise<MomentPost>;
+    momentsReply(id: string, commentId: string): Promise<MomentPost | null>;
     /** Draws a post's picture; allowPaid lets it spend Anlas. */
     /** Draws a post's picture (again); tags: changed tags, kept for next time. The pictures before stay as versions. */
     momentsDrawImage(id: string, allowPaid?: boolean, tags?: string): Promise<string | null>;

@@ -169,7 +169,7 @@ const GROUPS = {
 };
 
 export function createAssistantTools({backend, hosts = () => ({}), settings}) {
-  const api = backend.api(), entries = new Map();
+  const api = backend.api({publicMomentsOnly:true}), entries = new Map();
   for (const [group, [, rows]] of Object.entries(GROUPS)) for (const [name, description, signature, mode] of rows) {
     const parameters = signature ? signature.split(',') : [];
     entries.set(name, {name, group, description, parameters, read: mode === 'read'});
@@ -288,6 +288,8 @@ export function createAssistantTools({backend, hosts = () => ({}), settings}) {
         if (!own(XENO_ACTIONS, args[0])) throw Error('未知的异构操作，请先查询 phone.xenoActions');
         break;
     }
+    if (['momentsReact','momentsReply','momentsDrawImage'].includes(call.name) && !await api.getMoment(args[0]))
+      throw Error('找不到可用的公开动态');
     const paid = ['chatDrawPhoto', 'momentsDrawImage', 'peekDraw'];
     if (paid.includes(call.name)) return bounded(await hosts()[call.name](...args, {allowPaid}));
     const fn = hosts()[call.name] || api[call.name];

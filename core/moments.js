@@ -8,6 +8,7 @@
 //   【评论】名字：内容          a comment; 「名字 回复 名字：内容」 answers someone
 // The rules come from the chat preset: its rules marked for 朋友圈, plus its story length and posts per refresh.
 import {promptText, withXiaoci} from './prompt-rules.js';
+import {publicMoment, allowsReader} from './moment-audience.js';
 import {plainStory} from './chat.js';
 import {isPlaceholderRole} from './protocol.js';
 
@@ -41,13 +42,15 @@ export function postLines(post, user) {
  * 'reply': answers to the user's comment on a post. people: [{name, persona, card}]. recent: latest posts, for variety.
  */
 export function buildMomentsRequest({prompts = {}, preset, mode = 'posts', people, story = [], user = '我', userPersona = '', recent = [], post = null, comment = null, images = true, lore = '', memory = '', earlier = ''}) {
+  if (mode !== 'posts' && !publicMoment(post) &&
+      (!people.length || !people.every(p=>allowsReader(post?.audience,p)))) throw Error('无法确认动态可见范围');
   const values = {'用户': user};
   const rules = preset.entries.filter(e => e.enabled && e.text.trim() && (e.use || []).includes('moments')).filter(e => images || e.id !== 'm-picture').map(e => fill(e.text, values));
   const now = {'刷新': mode === 'posts', '回应': mode === 'react', '回复': mode === 'reply'};
   const system = promptText(prompts, 'moments', 'system', {...now, '预设规则': rules.join('\n\n'), '用户': user,
     '朋友圈里的人': people.map(p => `- ${p.name}：${(p.persona || p.card || '').trim() || '（没有资料，按剧情里的表现来）'}`).join('\n'),
     '世界书': lore.trim(), '用户设定': userPersona.trim(), '更早的剧情': earlier.trim(), '最近的剧情': story.map(s => `${s.name}：${s.text}`).join('\n'),
-    '记忆': memory.trim(), '最近的朋友圈': mode === 'posts' ? recent.map(p => postLines(p, user)).join('\n') : '',
+    '记忆': memory.trim(), '最近的朋友圈': mode === 'posts' ? recent.filter(publicMoment).map(p => postLines(p, user)).join('\n') : '',
     '出图': images, '名单': people.map(p => p.name).join('、')});
   const ask = promptText(prompts, 'moments', 'ask', {...now, '用户': user, '人数': preset.posts,
     '动态': mode === 'posts' ? '' : postLines(post, user), '评论': mode === 'reply' ? comment.text : '', '回复谁': mode === 'reply' && comment.to ? who(comment.to, user) : ''});

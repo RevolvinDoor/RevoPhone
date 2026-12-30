@@ -6,6 +6,7 @@
 // It wears the call island's look (style.css .sttts-call-island).
 
 import {joinStack, stackTop} from './island-stack.js';
+import {publicMoment} from './core/moment-audience.js';
 import {inSpace} from './core/chat.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -53,7 +54,7 @@ export function watchMoments({backend, notify}) {
   let before = null, key = null, running = Promise.resolve();
   const look = () => { running = running.then(async () => {
     const here = backend.here?.(), now = JSON.stringify(here || null);
-    const posts = (await backend.moments.list()).filter(p => inSpace(p, here));
+    const posts = (await backend.moments.list()).filter(p => publicMoment(p) && inSpace(p, here));
     const notes = now === key ? momentNotes(before, posts) : [];
     before = posts.map(p => ({id: p.id, author: p.author, likes: [...(p.likes || [])], comments: (p.comments || []).map(c => ({id: c.id}))}));
     key = now;

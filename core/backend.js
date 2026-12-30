@@ -12,6 +12,8 @@ import {getEntity, effectiveEntityView, normalizeWardrobeSet, normalizeWardrobeT
 import { normalizeNarration, NARRATOR } from './narration.js';
 import {RequestLog} from './request-log.js';
 import {PROMPT_BLOCKS, normalizePromptRules, withXiaoci, isXiaociRequest} from './prompt-rules.js';
+import {momentActions} from './backend-moments.js';
+import {inMomentChat} from './moment-audience.js';
 import { MomentStore } from './moments-store.js';
 import { AppStore } from './app-store.js';
 import { ASSISTANT_LIMITS, normalizeAssistant, validateAssistantPatch, assistantId, assistantMessage, assertAssistantThread, assistantSummary } from './assistant.js';
@@ -3345,7 +3347,7 @@ export class TTSBackend {
         for (const [name,a] of Object.entries(this.settings.chat.avatars)) if (a.photoId===id) uses.add('头像 · '+name);
         if (this.settings.chat.profile.backgroundPhoto===id) uses.add('朋友圈背景');
         const includes = row=>row.photoId===id || row.imageVersions?.includes(id);
-        for (const post of await this.moments.list()) if (includes(post)) uses.add('朋友圈 · '+[post.author,post.text?.slice(0,25)].filter(Boolean).join(' '));
+        for (const post of await this.moments.list()) if (includes(post)) uses.add(inMomentChat(this,post) ? '朋友圈 · '+[post.author,post.text?.slice(0,25)].filter(Boolean).join(' ') : '朋友圈（其他聊天）');
         for (const thread of await this.chats.photoThreads([id])) {
             uses.add('私聊或群聊 · '+(thread.name || thread.members.join('、'))+(thread.storyChatKey!==this.activeChatKey?'（其他聊天）':''));
         }
@@ -3413,7 +3415,7 @@ export class TTSBackend {
         const id = this.requestLog.add(name, safe, ['info','warn','error'].includes(level) ? level : 'error');
         this.requestLog.finish(id, {recorded: true});
     }
-    api() {
+    api({publicMomentsOnly = false} = {}) {
         const methods = {
             reportDiagnostic: (source, detail, level) => this.reportDiagnostic(source, detail, level),
             getRequestLogs: () => this.requestLog.list(), clearRequestLogs: () => this.requestLog.clear(),
@@ -3513,14 +3515,7 @@ export class TTSBackend {
             packInfo: () => this.packInfo(), soundMissing: () => this.soundMissing(), dismissMissing: (type, name) => this.dismissMissing(type, name), generateSound: input => this.generateSound(clone(input || {})), exportSounds: (ids, name) => this.exportSounds(ids ? [...ids] : null, name), importSounds: (file, options) => this.importSounds(file, clone(options || {})),
             saveText: patch => this.saveText(clone(patch)), setTextKey: (id, key) => this.setTextKey(id, key), clearTextKey: id => this.clearTextKey(id), textKeyHint: id => this.textKeyHint(id), textModels: draft => this.textModels(clone(draft || {})), currentVertexSettings: () => vertexSettings(),
             syncStatus: () => this.syncStatus(), saveSync: patch => this.saveSync(clone(patch)), syncNow: () => this.syncNow().then(() => this.syncStatus()), clearSyncFiles: () => this.clearSyncFiles(),
-            listMoments: async () => { const here = this.here(); return (await this.moments.list()).filter(p => inSpace(p, here)); }, getMoment: id => this.moments.get(id),
-            postMoment: ({ text, photoId } = {}) => this.momentsMutate(async () => (await this.moments.add([{ author: 'me', source: 'me', text, photoId, space: this.cardKey() }]))[0]),
-            likeMoment: (id, on = true) => this.momentsMutate(() => this.moments.like(id, 'me', on)),
-            // One of the pictures drawn for a post becomes the one shown.
-            momentsPickImage: (id, photoId) => this.momentsMutate(async () => { const post = await this.moments.get(id); if (!post || ![post.photoId, ...(post.imageVersions || [])].includes(photoId)) throw Error('这张配图已经不在了'); return this.moments.setImage(id, { photoId }); }),
-            commentMoment: (id, { text, to } = {}) => this.momentsMutate(() => this.moments.comment(id, { from: 'me', text, to })),
-            deleteMoment: id => this.momentsMutate(async () => { const done = await this.moments.remove(id); this.noteGone('moments', [id]); return done; }), deleteMomentComment: (id, commentId) => this.momentsMutate(async () => { const post = await this.moments.removeComment(id, commentId); this.noteGone('moments', [`${id}/${commentId}`]); return post; }),
-            clearMoments: () => this.momentsMutate(() => this.dropping('moments', () => this.moments.list(), () => this.clearHere(() => this.moments.list(), id => this.moments.remove(id), () => this.moments.clear()))),
+            ...momentActions(this,publicMomentsOnly),
             listForum: async () => { const here = this.here(); return (await this.apps.list('forum')).filter(p => inSpace(p, here)); }, getForumPost: id => this.apps.get(id),
             forumHot: async () => (await this.apps.get(this.hotId()))?.topics || [],
             postForum: async ({ title = '', text = '' } = {}) => (await this.addForumPosts([{ author: 'me', title, text }], { source: 'me' }))[0],

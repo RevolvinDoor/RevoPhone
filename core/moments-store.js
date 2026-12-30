@@ -2,6 +2,7 @@
 // Post: {id, author:'me'|name, text, at, source:'manual'|'auto'|'me'|'chat', photoId?, imageTags?, imageState?:'waiting'|'done'|'failed',
 //        imageNote?, imageVersions?:[photoId] (every picture drawn for it, to swipe through), likes:[name|'me'],
 //        comments:[{id, from:'me'|name, to?:'me'|name, text, at}]}
+import {cleanAudience, publicMoment} from './moment-audience.js';
 import {MOMENTS_LIMITS} from './moments.js';
 import {connectionLost, lostError} from './idb.js';
 
@@ -20,6 +21,10 @@ function cleanPost(p, id, at) {
   if (!author) throw fail('动态缺少发布人');
   if (!said && !p?.photoId) throw fail('动态内容为空');
   const out = {id, author, text: said, at, source: ['manual', 'auto', 'me', 'chat'].includes(p.source) ? p.source : 'manual', likes: [], comments: []};
+  if (!publicMoment(p)) {
+    if (author !== 'me' || !p.space || p.space.length > 300) throw fail('受限动态缺少发布人或聊天信息');
+    out.audience = cleanAudience(p.audience);
+  }
   if (p.photoId) out.photoId = clip(p.photoId, 512);
   if (p.imageTags) out.imageTags = clip(p.imageTags, 600);
   if (versionList(p.imageVersions).length) out.imageVersions = versionList(p.imageVersions);
@@ -77,13 +82,13 @@ export class MomentStore {
   #all(store, then) { const req = store.index('scope').getAll(this.#scope); req.onsuccess = () => then(req.result); }
   #public(row) { if (!row) return null; const {scope, ...rest} = row; return structuredClone(rest); }
   /** Changes one post inside a transaction; change(row) edits it in place. */
-  async #change(id, change) {
+  async #change(id, change, check) {
     return this.#tx('readwrite', (store, done, abort) => {
       const req = store.get([this.#scope, String(id)]);
       req.onsuccess = () => {
         const row = req.result;
         if (!row) { abort(fail('这条动态已经不在了', 'MISSING')); return; }
-        try { change(row); } catch (error) { abort(error); return; }
+        try { check?.(row); change(row); } catch (error) { abort(error); return; }
         if (row.comments.length > MOMENTS_LIMITS.comments) row.comments = row.comments.slice(-MOMENTS_LIMITS.comments);
         store.put(row);
         done(this.#public(row));
@@ -100,50 +105,67 @@ export class MomentStore {
     return this.#tx('readonly', (store, done) => { const req = store.get([this.#scope, String(id)]); req.onsuccess = () => done(this.#public(req.result)); });
   }
   /** Adds posts (each with its likes and comments); the oldest go once there are more than the limit. */
-  async add(posts) {
+  async add(posts, check) {
     const now = this.#now();
     const rows = posts.map((p, i) => ({scope: this.#scope, ...cleanPost(p, this.#id(), now + i),
       comments: (p.comments || []).slice(0, MOMENTS_LIMITS.comments).map((c, k) => cleanComment(c, this.#id(), now + i + k + 1))}));
-    return this.#tx('readwrite', (store, done) => this.#all(store, existing => {
+    return this.#tx('readwrite', (store, done, abort) => this.#all(store, existing => {
+      try { check?.(); } catch (error) { abort(error); return; }
       for (const row of rows) store.put(row);
       const all = [...existing, ...rows].sort((a, b) => b.at - a.at);
       for (const old of all.slice(MOMENTS_LIMITS.posts)) store.delete([this.#scope, old.id]);
       done(rows.map(row => this.#public(row)));
     }));
   }
-  async like(id, who, on = true) {
+  async like(id, who, on = true, check) {
     return this.#change(id, row => {
       const name = person(who);
       row.likes = row.likes.filter(n => n !== name);
       if (on) row.likes.push(name);
-    });
+    }, check);
   }
   /** Adds likes and comments from a reaction (duplicates of likes are ignored). */
-  async react(id, {likes = [], comments = []} = {}) {
+  async react(id, {likes = [], comments = []} = {}, check) {
     return this.#change(id, row => {
       const now = this.#now();
       for (const n of likes.map(person)) if (n && !row.likes.includes(n) && n !== row.author) row.likes.push(n);
       comments.forEach((c, k) => row.comments.push(cleanComment(c, this.#id(), now + k)));
-    });
+    }, check);
   }
-  async comment(id, value) {
+  async comment(id, value, check) {
     let added;
-    const post = await this.#change(id, row => { added = cleanComment(value, this.#id(), this.#now()); row.comments.push(added); });
+    const post = await this.#change(id, row => { added = cleanComment(value, this.#id(), this.#now()); row.comments.push(added); }, check);
     return {post, comment: added};
   }
-  async removeComment(id, commentId) { return this.#change(id, row => { row.comments = row.comments.filter(c => c.id !== commentId); }); }
+  async removeComment(id, commentId, check) { return this.#change(id, row => { row.comments = row.comments.filter(c => c.id !== commentId); }, check); }
   /** The picture of a post: {photoId, imageState, imageNote, imageTags, imageVersions}. */
-  async setImage(id, {photoId, imageState, imageNote, imageTags, imageVersions} = {}) {
+  async setImage(id, {photoId, imageState, imageNote, imageTags, imageVersions} = {}, check) {
     return this.#change(id, row => {
       if (photoId !== undefined) { if (photoId) row.photoId = clip(photoId, 512); else delete row.photoId; }
       if (imageTags !== undefined && String(imageTags).trim()) row.imageTags = clip(String(imageTags).trim(), 600);
       if (imageVersions !== undefined) { const list = versionList(imageVersions); if (list.length) row.imageVersions = list; else delete row.imageVersions; }
       if (imageState !== undefined) row.imageState = imageState;
       if (imageNote !== undefined) { if (imageNote) row.imageNote = clip(imageNote, 200); else delete row.imageNote; }
+    }, check);
+  }
+  async remove(id, check) {
+    return this.#tx('readwrite', (store, done, abort) => {
+      const key = [this.#scope, String(id)], req = store.get(key);
+      req.onsuccess = () => {
+        try { if (req.result) check?.(req.result); } catch (error) { abort(error); return; }
+        store.delete(key); done(true);
+      };
     });
   }
-  async remove(id) { return this.#tx('readwrite', (store, done) => { store.delete([this.#scope, String(id)]); done(true); }); }
-  async clear() { return this.#tx('readwrite', (store, done) => this.#all(store, rows => { for (const row of rows) store.delete([this.#scope, row.id]); done(rows.length); })); }
+  async clear(include = () => true) {
+    return this.#tx('readwrite', (store, done, abort) => this.#all(store, rows => {
+      try {
+        const selected = rows.filter(include);
+        for (const row of selected) store.delete([this.#scope, row.id]);
+        done(selected.length);
+      } catch (error) { abort(error); }
+    }));
+  }
   /** Posts made today by the characters on their own (for the daily limit). */
   async autoToday() {
     const start = new Date(this.#now()); start.setHours(0, 0, 0, 0);

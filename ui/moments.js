@@ -1,13 +1,20 @@
 // 动态 (朋友圈) in the chat app: the characters' posts, likes and comments, and the user's own posts and comments.
 // New posts, reactions and replies are generated in the tavern page (host-moments.js); this panel only shows them and
 // sends what the user does. It draws into the chat app's view, inside the frame the chat app gives it (tabs and all).
-import {esc, btn, empty, avatar, field, textArea, input, toggle, help} from './common.js';
+import {esc, btn, select, empty, avatar, field, textArea, input, toggle, help} from './common.js';
 import {icon} from './icons.js';
 import {openImageViewer} from '../image-viewer.js';
 import {downloadAction, shareAction} from '../download.js';
 import {aura} from './aura.js';
 import {editTags} from '../host-ask.js';
 import {pictureInputs, photoTags, photoCast} from '../core/draw.js';
+
+const scopes = {public:'公开',only:'仅指定人物',except:'排除指定人物',self:'仅自己'};
+function rangeLabel(post) {
+  const a = post.audience;
+  if (!a) return scopes.public;
+  return [scopes[a.mode],...a.members.map(m=>m.name)].join(' · ');
+}
 
 const SEEN_KEY = 'st-iphonie-moments-seen';
 /** When the user last looked at 动态 (per browser; only for the dots). */
@@ -32,7 +39,13 @@ function ago(at) {
  */
 export function momentsPanel(ctx, {v, frame, me, visible}) {
   const {api} = ctx, urls = new Map();
-  let epoch = 0, posts = [], author = '';
+  let epoch = 0, posts = [], author = '', activeSheet, photoViewer;
+  const visit = () => api.statusVisit?.();
+  function reset() {
+    epoch++; posts=[]; author='';
+    activeSheet?.close(); photoViewer?.close();
+    for (const el of v.root.querySelectorAll('[data-private-moment]')) el.remove();
+  }
   const nameOf = who => who === 'me' ? me().name : who;
   const urlFor = async id => {
     if (urls.has(id)) return urls.get(id);
@@ -57,16 +70,17 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
     const social = p.likes.length || p.comments.length
       ? `<div class="moment-social">${p.likes.length ? `<p class="moment-likes">${icon('heart', true)}${esc(p.likes.map(nameOf).join('、'))}</p>` : ''}${p.comments.map(c => `<button type="button" class="moment-comment" data-action="${c.from === 'me' ? 'm-my-comment' : 'm-comment'}" data-id="${esc(p.id)}" data-comment="${esc(c.id)}" data-to="${esc(c.from)}"><b>${esc(nameOf(c.from))}</b>${c.to ? ` 回复 <b>${esc(nameOf(c.to))}</b>` : ''}：${esc(c.text)}</button>`).join('')}</div>`
       : '';
-    return `<article class="moment" data-id="${esc(p.id)}"><button type="button" class="moment-av" data-action="m-author" data-name="${esc(p.author)}" aria-label="只看 ${esc(nameOf(p.author))} 的动态">${face(p.author, 42)}</button>
+    return `<article class="moment" ${p.audience ? 'data-private-moment' : ''} data-id="${esc(p.id)}"><button type="button" class="moment-av" data-action="m-author" data-name="${esc(p.author)}" aria-label="只看 ${esc(nameOf(p.author))} 的动态">${face(p.author, 42)}</button>
       <div class="moment-body"><strong class="moment-name">${esc(nameOf(p.author))}</strong>${p.text ? `<p class="moment-text">${esc(p.text)}</p>` : ''}${picture(p)}
+        ${p.author==='me' ? '<p class="moment-note">'+esc(rangeLabel(p))+'</p>' : ''}
         <div class="moment-meta"><time>${ago(p.at)}${p.source === 'chat' ? ' · 聊天时发的' : ''}</time><span class="moment-tools">${btn('m-like', icon('heart', liked), 'text-button', `data-id="${esc(p.id)}" aria-pressed="${liked}" aria-label="${liked ? '取消点赞' : '点赞'}"`)}${btn('m-comment', icon('bubble'), 'text-button', `data-id="${esc(p.id)}" aria-label="评论"`)}${btn('m-post-menu', icon('more'), 'text-button', `data-id="${esc(p.id)}" aria-label="更多"`)}</span></div>
         ${social}</div></article>`;
   }
 
   async function render() {
-    const ticket = ++epoch;
+    const ticket = ++epoch, origin = visit();
     const all = await api.listMoments();
-    if (ticket !== epoch || v.disposed) return;
+    if (ticket !== epoch || v.disposed || origin !== visit()) return;
     posts = author ? all.filter(p => p.author === author) : all;
     const busy = api.momentsBusy?.(), who = me();
     const tools = btn('m-refresh', icon('refresh'), 'round-button', `aria-label="刷新：让角色发新动态" ${busy ? 'disabled' : ''}`) + btn('m-new', icon('add'), 'round-button', 'aria-label="发动态"') + btn('m-options', icon('sliders'), 'round-button', 'aria-label="动态设置"');
@@ -81,62 +95,89 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
     if (visible()) { markSeen(ctx.win); ctx.momentsSeen?.(); }
     for (const img of v.root.querySelectorAll('img[data-photo]')) {
       const url = await urlFor(img.dataset.photo);
-      if (ticket !== epoch || v.disposed) return;
+      if (ticket !== epoch || v.disposed || origin !== visit()) return;
       if (url) img.src = url; else img.closest('.moment-photo')?.replaceWith(Object.assign(ctx.doc.createElement('p'), {className: 'moment-note', textContent: '配图已经从相册删掉了'}));
     }
   }
 
   function sheet(title, html, handlers) {
-    const d = ctx.dialog(title, html);
+    const origin = visit(), d = ctx.dialog(title, html);
+    activeSheet = d;
+    d.onClose(()=>{if (activeSheet===d) activeSheet=null;});
     d.body.addEventListener('click', e => {
       const b = e.target.closest('[data-action]');
       if (!b || !handlers[b.dataset.action]) return;
       e.preventDefault();
-      ctx.win.Promise.resolve().then(() => handlers[b.dataset.action](b)).catch(error => ctx.notify(error.message, {error: true}));
+      ctx.win.Promise.resolve().then(() => {
+        if (!d.live || origin!==visit() || v.disposed) return;
+        return handlers[b.dataset.action](b);
+      }).catch(error => ctx.notify(error.message, {error: true}));
     });
     return d;
   }
   /** Runs a model request in the background; the panel shows it as busy and redraws when it ends. */
   function background(job, done) {
+    const origin = visit();
     if (visible()) render();
-    job.then(result => { if (done) ctx.notify(done(result)); }).catch(error => ctx.notify(error.message, {error: true})).finally(() => { if (visible()) render(); });
+    job.then(result => { if (done && result && origin===visit()) ctx.notify(done(result)); })
+      .catch(error => { if (origin===visit()) ctx.notify(error.message, {error: true}); })
+      .finally(() => { if (origin===visit() && visible()) render(); });
   }
   const replyOn = () => api.getState().moments.replyToMe !== false;
 
   async function newPost() {
-    const photos = await api.listPhotos();
+    const origin = visit(), photos = await api.listPhotos();
+    if (origin!==visit() || v.disposed) return;
+    const {members,available} = api.momentAudience();
+    const options = Object.entries(scopes).map(([key,label])=>[key,label,key!=='public' && !available]);
     let chosen = '';
     const d = sheet('发动态', `${field('这一刻的想法', textArea('text', '', 'rows="4" maxlength="2000" placeholder="写点什么…"'))}
+      ${field('谁可以看',select('audience','public',options))}
+      ${available ? '<p class="hint" data-keep-hint>受限动态仅在本段正文聊天显示。开启角色回复后，指定或排除模式会将动态发给文字模型生成互动。仅自己不会触发互动。备份与同步设置不变，发表后不能改范围。</p>' : '<p class="hint">请先打开正文聊天以设置可见范围。</p>'}
+      <div data-members hidden>${members.map((m,i)=>`<label class="setting-row"><span>${esc(m.name)}</span><input type="checkbox" class="switch" data-reader="${i}"></label>`).join('') || '<p class="hint">暂无可唯一确认的联系人</p>'}</div>
       ${photos.length ? `<p class="help-copy">配一张相册里的照片（可选）</p><div class="photo-grid pick-photos">${photos.slice(0, 24).map(r => `<button data-action="pick" data-id="${esc(r.id)}" aria-pressed="false" aria-label="选择 ${esc(r.name)}"><img data-photo="${esc(r.id)}" alt="${esc(r.name)}"></button>`).join('')}</div>` : ''}
       <div class="actions">${btn('send-post', icon('send') + '发表', 'primary')}</div>`, {
       pick: b => { chosen = chosen === b.dataset.id ? '' : b.dataset.id; for (const x of d.body.querySelectorAll('[data-action=pick]')) x.setAttribute('aria-pressed', String(x.dataset.id === chosen)); },
-      'send-post': async () => {
+      'send-post': async button => {
         const text = d.body.querySelector('[data-field=text]').value.trim();
         if (!text && !chosen) throw Error('写点什么，或者选一张照片');
-        const made = await api.postMoment({text, ...(chosen ? {photoId: chosen} : {})});
+        const mode = d.body.querySelector('[data-field=audience]').value;
+        const selected = [...d.body.querySelectorAll('[data-reader]:checked')].map(el=>members[Number(el.dataset.reader)]);
+        if (['only','except'].includes(mode) && !selected.length) throw Error('请至少选择一位联系人');
+        const audience = mode==='public' ? undefined : {mode,members:mode==='self' ? [] : selected};
+        if (button.disabled) return;
+        button.disabled = true;
+        let made;
+        try { made = await api.postMoment({text, photoId:chosen, audience, visit:origin}); }
+        finally { button.disabled = false; }
+        if (origin!==visit() || !d.live) return;
         d.close();
-        if (replyOn() && api.momentsReact) background(api.momentsReact(made.id), () => '朋友们看到了你的动态');
+        if (mode!=='self' && replyOn() && api.momentsReact) background(api.momentsReact(made.id), () => '朋友们看到了你的动态');
         else render();
       }
+    });
+    d.body.querySelector('[data-field=audience]').addEventListener('change',e=>{
+      d.body.querySelector('[data-members]').hidden = !['only','except'].includes(e.target.value);
     });
     for (const img of d.body.querySelectorAll('img[data-photo]')) urlFor(img.dataset.photo).then(url => { if (url) img.src = url; });
   }
   function commentOn(id, to = '') {
-    const reply = to && to !== 'me';
+    const origin = visit(), reply = to && to !== 'me';
     const d = sheet(reply ? `回复 ${to}` : '评论', `${field('评论', textArea('text', '', `rows="3" maxlength="500" placeholder="${reply ? '回复 ' + esc(to) : '说点什么…'}"`))}<div class="actions">${btn('send-comment', icon('send') + '发送', 'primary')}</div>`, {
       'send-comment': async () => {
         const text = d.body.querySelector('[data-field=text]').value.trim();
         if (!text) throw Error('写点什么再发送');
-        const {comment} = await api.commentMoment(id, {text, ...(reply ? {to} : {})});
+        const {comment,post} = await api.commentMoment(id, {text, ...(reply ? {to} : {})});
+        if (origin!==visit() || !d.live) return;
         d.close();
-        if (replyOn() && api.momentsReply) background(api.momentsReply(id, comment.id));
+        if (post.audience?.mode!=='self' && replyOn() && api.momentsReply) background(api.momentsReply(id, comment.id));
         else render();
       }
     });
     d.body.querySelector('textarea')?.focus();
   }
   function options() {
-    const m = api.getState().moments;
+    const origin = visit(), m = api.getState().moments;
     const d = sheet('动态设置', `<div class="group">${toggle('auto', '角色自己发动态', m.auto, '打开后，每隔几条正文回复，角色们会自己发一次动态（会调用一次酒馆当前的模型，花费和一次聊天回复差不多）。')}
         ${field('每几条正文回复发一次', input('every', m.every, 'number', 'min="1" max="100" step="1"'))}
         ${field('每天最多自动发几次', input('dailyMax', m.dailyMax, 'number', 'min="1" max="30" step="1"'))}
@@ -145,7 +186,7 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
       <div class="actions">${btn('edit-prompt', icon('edit') + '编辑聊天预设', 'secondary')}${help('动态怎么写，在预设 App 的聊天预设里：勾了「朋友圈」的规则就用在这里。')}</div>
       <div class="actions">${btn('clear-moments', icon('trash') + '清空动态', 'danger')}</div>`, {
       'edit-prompt': () => { d.close(); ctx.open('presets'); ctx.showPresetKind?.('chat'); },
-      'clear-moments': async () => { if (!await ctx.confirm('清空所有动态？', '所有动态、点赞和评论都会删除，配图还留在相册里。')) return; d.close(); await api.clearMoments(); await render(); ctx.notify('动态已清空'); }
+      'clear-moments': async () => { if (!await ctx.confirm('清空动态？', '当前范围内的动态、点赞和评论都会删除，配图还留在相册里。') || origin!==visit()) return; d.close(); await api.clearMoments(); await render(); ctx.notify('动态已清空'); }
     });
     d.body.addEventListener('change', e => {
       const el = e.target.closest('[data-field]');
@@ -157,7 +198,7 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
 
   /** Handles a click inside the panel; false when it is not the panel's. */
   async function click(el) {
-    const id = el.dataset.id, target = posts.find(p => p.id === id);
+    const origin = visit(), id = el.dataset.id, target = posts.find(p => p.id === id);
     switch (el.dataset.action) {
       case 'm-refresh': background(api.momentsRefresh(), made => `${[...new Set(made.map(p => p.author))].join('、')} 发了新动态`); return true;
       case 'm-new': await newPost(); return true;
@@ -166,8 +207,8 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
       case 'm-author': author = el.dataset.name; await render(); return true;
       case 'm-like': if (target) { await api.likeMoment(id, !target.likes.includes('me')); await render(); } return true;
       case 'm-comment': commentOn(id, el.dataset.to || ''); return true;
-      case 'm-my-comment': if (await ctx.confirm('删除这条评论？')) { await api.deleteMomentComment(id, el.dataset.comment); await render(); } return true;
-      case 'm-post-menu': if (await ctx.confirm('删除这条动态？', '点赞和评论会一起删除，配图还留在相册里。')) { await api.deleteMoment(id); await render(); } return true;
+      case 'm-my-comment': if (await ctx.confirm('删除这条评论？') && origin===visit()) { await api.deleteMomentComment(id, el.dataset.comment); await render(); } return true;
+      case 'm-post-menu': if (await ctx.confirm('删除这条动态？', '点赞和评论会一起删除，配图还留在相册里。') && origin===visit()) { await api.deleteMoment(id); await render(); } return true;
       case 'view-photo': {
         const img = el.querySelector('img');
         if (img?.src && target) await viewPhoto(target, img);
@@ -186,12 +227,12 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
    * drawn one can be drawn again, with its tags changed the way the story's pictures are (看中文, 想怎么改).
    */
   async function viewPhoto(post, img) {
-    const versions = [];
+    const origin = visit(), versions = [];
     for (const photoId of [...new Set([...(post.imageVersions || []), post.photoId].filter(Boolean))]) {
       const photo = await api.getPhoto(photoId);
       if (photo) versions.push({photoId, photo, src: await urlFor(photoId)});
     }
-    if (v.disposed || !versions.length) return;
+    if (origin!==visit() || v.disposed || !versions.length) return;
     const name = `动态 · ${nameOf(post.author)}`, drawn = !!post.imageTags && post.author !== 'me';
     const current = async () => { const now = await api.getMoment(post.id); if (!now) throw Error('这条动态已经不在了'); return now; };
     const redraw = async tags => {
@@ -213,7 +254,7 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
     };
     let viewer;
     const safe = fn => async i => { viewer?.close(); try { return await fn(i); } catch (error) { ctx.notify(error.message, {error: true}); return false; } };
-    viewer = openImageViewer({doc: ctx.doc, from: img, caption: post.text || '',
+    photoViewer = viewer = openImageViewer({doc: ctx.doc, from: img, caption: post.text || '',
       gallery: {items: versions.map(x => ({src: x.src, alt: post.text || '', info: x.photo.info})), index: Math.max(0, versions.findIndex(x => x.photoId === post.photoId)),
         onIndex: i => api.momentsPickImage(post.id, versions[i].photoId).then(() => render(), error => ctx.notify(error.message))},
       actions: [downloadAction(ctx.doc, i => ({source: versions[i].photo.blob, name}), ctx.notify), shareAction(ctx.doc, i => ({source: versions[i].photo.blob, name}), ctx.notify),
@@ -225,9 +266,9 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
         ] : [])].filter(Boolean)});
   }
   return {
-    render, click,
+    render, click, reset,
     /** Shows one person's posts (their profile's 「TA 的动态」), or everyone's. */
     only(name = '') { author = name; },
-    dispose() { epoch++; for (const url of urls.values()) if (url) ctx.win.URL.revokeObjectURL(url); urls.clear(); }
+    dispose() { reset(); for (const url of urls.values()) if (url) ctx.win.URL.revokeObjectURL(url); urls.clear(); }
   };
 }

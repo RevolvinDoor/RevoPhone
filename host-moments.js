@@ -2,6 +2,9 @@
 // model (generateRaw), like phone chat replies; nothing is written into the story. Pictures go through the drawing
 // queue and only when they are free (NovelAI's free tier); others wait for the user to ask.
 import {buildMomentsRequest, parseMoments, storyLines, MOMENTS_LIMITS} from './core/moments.js';
+import {getActiveChatKey} from './host-tt.js';
+import {storyVisit, checkVisit} from './core/story-scope.js';
+import {publicMoment, inMomentChat, momentReaders, allowsReader} from './core/moment-audience.js';
 import {inSpace, activeChatPreset, cleanTagged} from './core/chat.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
 import {pictureInputs, photoCast, photoTags} from './core/draw.js';
@@ -9,7 +12,7 @@ import {pictureInputs, photoCast, photoTags} from './core/draw.js';
 export function createMomentsHost({context, settings, backend, notice, memory = null}) {
   // 记忆: what each of them talked about with the user in private (written-up layers only).
   const remembered = names => memory ? memory.aboutPeople(names).catch(() => '') : Promise.resolve('');
-  let busy = null, since = 0;
+  let busy = null, busyKey, since = 0;
 
   const userName = () => context()?.name1 || '我';
   const userPersona = () => String(context()?.powerUserSettings?.persona_description || '').slice(0, 1500);
@@ -27,13 +30,18 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
     texts: [crowd.map(p => p.name).join('、'), ...story.map(r => `${r.name}: ${r.text}`), ...texts]});
 
   /** One model request at a time; the phone shows it as busy. */
-  function run(kind, task) {
-    if (busy) return busy;
+  function run(kind, task, target = []) {
+    // Never return another post's (possibly private) result to a concurrent caller.
+    const visit = storyVisit(backend), key = JSON.stringify([visit,kind,...target]);
+    if (busy) return key === busyKey ? busy : Promise.reject(Error('朋友圈正在处理其他请求，请稍后再试'));
+    busyKey = key;
+    const check = () => checkVisit(backend,visit);
     busy = (async () => {
-      emit({kind});
       const ctx = context();
-      return task(ctx);
+      check();
+      return task(ctx,check);
     })().finally(() => { busy = null; emit({kind}); });
+    emit({kind});
     return busy;
   }
   async function ask(ctx, request) {
@@ -48,50 +56,75 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
 
   /** New posts from the characters. auto: made by the story counter, not by the user. */
   function refresh({auto = false} = {}) {
-    return run('refresh', async ctx => {
+    return run('refresh', async (ctx,check) => {
       const space = backend.cardKey(), {s, preset, crowd, user, names} = base();
-      const recent = (await backend.moments.list()).filter(p => inSpace(p, backend.here())).slice(0, 6);
+      const recent = (await backend.moments.list()).filter(p => publicMoment(p) && inSpace(p, backend.here())).slice(0, 6);
+      check();
       const story = storyLines(ctx.chat, preset, user);
       const earlierStory = memory?.recallStory
         ? await memory.recallStory(names.join(' '), {recentCount: preset.context})
         : (memory?.storyMemory() || '');
+      check();
       const request = buildMomentsRequest({prompts: settings().promptRules, preset, earlier: earlierStory, mode: 'posts', people: crowd, story, user, userPersona: userPersona(), recent, images: s.moments.images, memory: await remembered(crowd.map(p => p.name)), lore: await lore(preset, crowd, story, recent.map(p => `${p.author}: ${p.text}`))});
+      check();
       const found = parseMoments(await ask(ctx, request), {names, user, mode: 'posts'});
+      check();
       if (!found.posts.length) throw Error('这次没有收到新动态，可以再刷新一次');
-      const posts = await backend.momentsMutate(() => backend.moments.add(found.posts.map(p => ({...p, space, source: auto ? 'auto' : 'manual', imageState: p.imageTags && s.moments.images ? 'waiting' : undefined}))));
+      const posts = await backend.momentsMutate(() => backend.moments.add(found.posts.map(p => ({...p, space, source: auto ? 'auto' : 'manual', imageState: p.imageTags && s.moments.images ? 'waiting' : undefined})), check));
+      check();
       for (const post of posts) if (post.imageTags && s.moments.images) drawImage(post.id).catch(() => {});
       return posts;
     });
   }
-  /** Friends react to the user's new post. */
-  function react(postId) {
-    return run('react', async ctx => {
-      const {preset, crowd, user, names} = base();
+  // Only direct interactions have a known audience. Public refreshes must never quote restricted posts.
+  const react = postId => interact('react',postId);
+  const reply = (postId,commentId) => interact('reply',postId,commentId);
+  function interact(mode,postId,commentId) {
+    return run(mode, async (ctx,check) => {
       const post = await backend.moments.get(postId);
-      if (!post) throw Error('这条动态已经不在了');
+      check();
+      if (!post || !inSpace(post,backend.here()) || !inMomentChat(backend,post)) throw Error('当前聊天中找不到这条动态');
+      const restricted = !publicMoment(post);
+      const readers = () => momentReaders(backend).filter(r=>r.name!==userName() && allowsReader(post.audience,r)).slice(0,MOMENTS_LIMITS.people);
+      const crowd = restricted ? readers() : people();
+      if (!crowd.length) {
+        if (restricted) return null;
+        throw Error('还没有能发朋友圈的人：先在角色 App 里添加角色，或在聊天里添加联系人');
+      }
+      const comment = mode==='reply' && post.comments.find(c=>c.id===commentId);
+      if (mode==='reply' && !comment) throw Error('这条评论已经不在了');
+      const snapshot = JSON.stringify(crowd);
+      const verify = row => {
+        check();
+        if (restricted && (!inMomentChat(backend,post) || getActiveChatKey(context,backend.cardKey())!==backend.activeChatKey ||
+            JSON.stringify(readers())!==snapshot)) throw Error('聊天或可见人员已变化，已取消互动');
+        if (row && (JSON.stringify(row.audience)!==JSON.stringify(post.audience) || row.text!==post.text ||
+            (commentId && !row.comments.some(c=>c.id===commentId && c.text===comment.text)))) throw Error('动态或评论已变化');
+      };
+      const names = crowd.map(p=>p.name), user = userName(), preset = activeChatPreset(settings().chat);
+      if (restricted && comment?.to && comment.to!=='me' && !names.includes(comment.to)) return null;
+      verify();
       const story = storyLines(ctx.chat, preset, user);
-      const earlierStory = memory?.recallStory
-        ? await memory.recallStory(`${post.text} ${names.join(' ')}`, {recentCount: preset.context})
-        : (memory?.storyMemory() || '');
-      const request = buildMomentsRequest({prompts: settings().promptRules, preset, earlier: earlierStory, mode: 'react', people: crowd, story, user, userPersona: userPersona(), post, memory: await remembered(crowd.map(p => p.name)), lore: await lore(preset, crowd, story, [post.text])});
-      const found = parseMoments(await ask(ctx, request), {names, user, mode: 'react'});
-      return backend.momentsMutate(() => backend.moments.react(postId, found));
-    });
-  }
-  /** Answers to the user's comment. */
-  function reply(postId, commentId) {
-    return run('reply', async ctx => {
-      const {preset, crowd, user, names} = base();
-      const post = await backend.moments.get(postId), comment = post?.comments.find(c => c.id === commentId);
-      if (!post || !comment) throw Error('这条评论已经不在了');
-      const story = storyLines(ctx.chat, preset, user);
-      const earlierStory = memory?.recallStory
-        ? await memory.recallStory(`${post.text} ${comment.text}`, {recentCount: preset.context})
-        : (memory?.storyMemory() || '');
-      const request = buildMomentsRequest({prompts: settings().promptRules, preset, earlier: earlierStory, mode: 'reply', people: crowd, story, user, userPersona: userPersona(), post, comment, memory: await remembered(crowd.map(p => p.name)), lore: await lore(preset, crowd, story, [post.text, comment.text])});
-      const found = parseMoments(await ask(ctx, request), {names, user, mode: 'reply'});
-      return backend.momentsMutate(() => backend.moments.react(postId, {comments: found.comments}));
-    });
+      // Keep restricted text out of auxiliary searches and world-book scans.
+      const query = restricted ? names.join(' ') : post.text+' '+(comment ? comment.text : names.join(' '));
+      const earlier = memory?.recallStory ? await memory.recallStory(query,{recentCount:preset.context}) : (memory?.storyMemory() || '');
+      check();
+      const memories = await remembered(names);
+      check();
+      const info = await lore(preset,crowd,story,restricted ? [] : comment ? [post.text,comment.text] : [post.text]);
+      if (restricted) {
+        const latest = await backend.moments.get(postId);
+        if (!latest || JSON.stringify(latest)!==JSON.stringify(post)) throw Error('动态已变化，已取消互动');
+      }
+      verify();
+      const request = buildMomentsRequest({prompts:settings().promptRules,preset,earlier,mode,people:crowd,story,user,
+        userPersona:userPersona(),post,comment,memory:memories,lore:info});
+      const found = parseMoments(await ask(ctx,request),{names,user,mode});
+      verify();
+      const result = await backend.momentsMutate(()=>backend.moments.react(postId,comment ? {comments:found.comments} : found,verify));
+      check();
+      return result;
+    }, [postId,commentId]);
   }
 
   /**
@@ -99,9 +132,11 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
    * kept for the next time. The pictures drawn before stay as its versions.
    */
   async function drawImage(postId, {allowPaid = false, tags = ''} = {}) {
-    const set = patch => backend.momentsMutate(() => backend.moments.setImage(postId, patch));
+    const check = row => { if (!publicMoment(row)) throw Error('不能为受限动态生成配图'); };
+    const set = patch => backend.momentsMutate(() => backend.moments.setImage(postId, patch, check));
     if (String(tags).trim()) await set({imageTags: String(tags).trim()});
     const post = await backend.moments.get(postId);
+    check(post);
     if (!post?.imageTags) throw Error('这条动态没有配图描述');
     if (!backend.drawReady()) { await set({imageState: 'failed', imageNote: backend.drawMissing()}); return null; }
     try {
@@ -127,7 +162,9 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
     if (++since < m.every || busy) return;
     since = 0;
     try {
+      const visit = storyVisit(backend);
       if (await backend.moments.autoToday() >= m.dailyMax) return;
+      checkVisit(backend,visit);
       const posts = await refresh({auto: true});
       if (posts?.length) notice(`${posts.map(p => p.author).join('、')} 发了朋友圈`);
     } catch { /* A failed automatic post is not worth interrupting the story. */ }
