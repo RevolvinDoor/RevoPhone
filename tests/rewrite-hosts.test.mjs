@@ -70,6 +70,77 @@ test('没有版本变化时，原有后台配图仍正常写入正文和当前 s
   assert.match(f.message.mes,/<img>/); assert.equal(f.message.swipes[0],f.message.mes); assert.equal(f.writes.length,1);
 });
 
+for(const voice of [false,true])test(`单独配图等待世界书时切聊，不派发旧正文（${voice?'合并配音缺图补请求':'最新回复配图'}）`,async()=>{
+  const f=pictureFixture({voice}), scans=[], calls=[];
+  f.s.draw.enabled=true;
+  f.s.chat.presets.forEach(p=>{p.lore=true;});
+  f.ctx.getWorldInfoPrompt=async texts=>{
+    scans.push(texts);
+    if(voice && scans.length===1)return {};
+    f.started.resolve();return f.answer.promise;
+  };
+  f.backend.generateText=async(ctx,{prompt})=>{
+    calls.push([ctx.chatId,JSON.stringify(prompt).includes('林走进公园')]);
+    return voice && calls.length===1?'无':imageReply;
+  };
+  const job=voice?f.host.autoPictures(1):f.host.planLatest();
+  await f.started.promise;
+  f.ctx.chatId='other';f.ctx.chat=[{is_user:true,mes:'新的提问'},{mes:'其他聊天'}];
+  f.answer.resolve({worldInfoBefore:'公园资料'});await job;
+  assert.deepEqual(calls,voice?[['chat',true]]:[]);
+  assert.deepEqual(f.writes,[]);
+});
+
+test('单独配图切聊后旧请求失败时安静退出，仍在原聊天时正常报错',async()=>{
+  for(const stale of [true,false]){
+    const f=pictureFixture();
+    f.backend.generateText=async()=>{f.started.resolve();await f.answer.promise;throw Error('模拟失败');};
+    const job=f.host.planLatest();await f.started.promise;
+    if(stale)f.ctx.chatId='other';
+    f.answer.resolve();
+    if(stale)assert.equal(await job,false);
+    else await assert.rejects(job,/模拟失败/);
+    assert.deepEqual(f.writes,[]);
+  }
+});
+
+for(const change of ['chat','swipe','floor'])test(`单独配图首轮空结果返回时已切换 ${change}，不发第二次请求`,async()=>{
+  const f=pictureFixture(),calls=[],warnings=[];
+  f.backend.reportDiagnostic=(...args)=>warnings.push(args);
+  f.backend.generateText=async(ctx,{prompt})=>{
+    calls.push([ctx.chatId,ctx.chat[1].swipe_id,JSON.stringify(prompt).includes('林走进公园')]);
+    f.started.resolve();return f.answer.promise;
+  };
+  const job=f.host.drawMessage(1);await f.started.promise;
+  if(change==='chat')f.ctx.chatId='other';
+  if(change==='swipe')f.message.swipe_id=1;
+  if(change==='floor')f.ctx.chat[1]=structuredClone(f.message);
+  f.answer.resolve('无');await job;
+  assert.deepEqual(calls,[['chat',0,true]]);
+  assert.deepEqual(warnings,[]);assert.deepEqual(f.writes,[]);
+});
+
+test('单独配图仍限两次，合法重试与合并配音缺图后的补请求保留有效结果',async()=>{
+  for(const mode of ['empty','retry','voice']){
+    const voice=mode==='voice',f=pictureFixture({voice});let calls=0;
+    f.s.draw.enabled=true;
+    if(voice)f.message.mes=f.message.swipes[0]='林说：“你好”';
+    f.backend.generateText=async()=>{
+      if(++calls===1)return voice?'你好 ⇒ “你好”<tts>林|平静|你好</tts>':'无';
+      return mode==='empty'?'无':imageReply;
+    };
+    if(mode==='empty')await assert.rejects(f.host.planLatest(),/试了两次/);
+    else{
+      if(voice)await f.host.autoPictures(1);
+      else assert.equal(await f.host.planLatest(),true);
+      assert.match(f.message.mes,/<img>/);
+      if(voice)assert.match(f.message.mes,/<tts>林\|平静\|你好<\/tts>/);
+      assert.equal(f.message.swipes[0],f.message.mes);
+    }
+    assert.equal(calls,2);assert.equal(f.writes.length,mode==='empty'?0:1);
+  }
+});
+
 for(const change of ['swipe','edit','chat']) {
   test(`旧后台配图不会覆盖同一消息对象的新版本：${change}`,async()=>{
     const f=pictureFixture(), job=f.host.planPictures(1); await f.started.promise;

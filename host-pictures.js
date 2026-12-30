@@ -159,11 +159,21 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     }
     return out;
   }
-  /** The pictures of a reply asked for on their own: put in, asked once more when none came out. {text, count} */
-  async function planOnce(id, source) {
+  /** Ask once more if no picture came out. Return null if the original reply is no longer current. */
+  async function planOnce(id, source, current) {
     let last = {text: source, count: 0};
     for (let round = 0; round < 2 && !last.count; round++) {
-      const reply = await backend.generateText(context(), {prompt: await pictureRequest(id, source), trimNames: false, responseLength: planLength(settings(), activeDrawPreset().count)});
+      if (!current()) return null;
+      let reply;
+      try {
+        const prompt = await pictureRequest(id, source);
+        if (!current()) return null;
+        reply = await backend.generateText(context(), {prompt, trimNames: false, responseLength: planLength(settings(), activeDrawPreset().count)});
+      } catch (error) {
+        if (!current()) return null;
+        throw error;
+      }
+      if (!current()) return null;
       last = insertPlanned(source, reply);
       if (!last.count) backend.reportDiagnostic?.('正文出图', {message: round ? '又试了一次，还是没有挑出画面' : '没有挑出画面，再试一次', reply: String(reply ?? '').slice(0, 2000)}, 'warn');
     }
@@ -183,8 +193,9 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     notice('正在给这条回复挑画面……');
     try {
       const source = force ? withoutPictures(message.mes) : message.mes;
-      const {text, count} = await planOnce(id, source);
-      if (!current()) return false;
+      const plan = await planOnce(id, source, current);
+      if (!plan || !current()) return false;
+      const {text, count} = plan;
       if (!count) throw Error('这次没有挑出画面（试了两次），可以点这层楼右边的小手机工具按钮「给这层楼生图」再试；模型具体回了什么可以在小手机的「日志」App 里看');
       message.mes = text;
       if (Array.isArray(message.swipes)) message.swipes[message.swipe_id ?? 0] = text;
@@ -208,6 +219,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       const source = force && wantPictures ? withoutPictures(message.mes) : message.mes, format = voice?.format();
       const preset = s.draw.presets.find(p => p.id === s.draw.activePreset) || s.draw.presets[0];
       const pictures = wantPictures ? await pictureRequest(id, source, false) : null;
+      if (!current()) return stale;
       const asked = wantVoice && wantPictures ? combinedRequest({rules: voice.rules(), format, pictures})
         : wantVoice ? voicePlanRequest({rules: voice.rules(), format, message: source, before: before(id)}) : pictures;
       // 正文联动手机: what happens on the phone is asked for at the end of the same request (【手机】).
@@ -224,8 +236,9 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       // No pictures came out with the rest: they are asked for on their own (once more at most).
       if (wantPictures && !pictured) {
         backend.reportDiagnostic?.('正文出图', {message: '和配音一起请求时没有挑出画面，单独再请求一次', reply: String(reply ?? '').slice(0, 2000)}, 'warn');
-        ({text, count: pictured} = await planOnce(id, text));
-        if (!current()) return stale;
+        const plan = await planOnce(id, text, current);
+        if (!plan || !current()) return stale;
+        ({text, count: pictured} = plan);
       }
       // The phone part is kept at the end of the reply like the story's own <phone> (shown as a note), then delivered.
       if (sent) {
