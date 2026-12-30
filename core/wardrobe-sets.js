@@ -15,8 +15,8 @@ export function wardrobeSlotSignature(xeno, targetKey, slot) {
 }
 
 // Discard also clears bindings outside the visible wardrobe, including saved card outfits.
-export function wardrobeDiscardSignature(xeno, item) {
-  if (!item?.owned) throw Error('单品归属已变化，请重新确认删除');
+export function wardrobeDiscardSignature(xeno, item, {permanent = false} = {}) {
+  if (!item || (permanent ? item.listed === false : !item.owned)) throw Error('单品归属已变化，请重新确认删除');
   const refs = [];
   function record(scope, e) {
     const layers = e.livingMount.layers;

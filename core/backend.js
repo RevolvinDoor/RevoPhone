@@ -1503,8 +1503,10 @@ export class TTSBackend {
                 case 'deleteItem': {
                     const item = xeno.items.find(i => i.id === p.itemId);
                     const discard = action === 'discardWardrobeItem';
-                    if (discard && p.discardConfirm && (!sameVisit(this, p.discardConfirm.visit)
-                        || p.discardConfirm.signature !== wardrobeDiscardSignature(xeno, item))) {
+                    const confirmation = discard ? p.discardConfirm : p.deleteConfirm;
+                    if (confirmation && (!sameVisit(this, confirmation.visit)
+                        || confirmation.signature !== wardrobeDiscardSignature(xeno, item, {permanent:!discard})
+                        || (!discard && confirmation.imageData !== (item.imageData || this.xenoImages.get('item:' + item.id) || '')))) {
                         throw Error('正文聊天、单品或穿戴状态已变化，请重新确认删除');
                     }
                     if (!item) throw Error('找不到该单品');

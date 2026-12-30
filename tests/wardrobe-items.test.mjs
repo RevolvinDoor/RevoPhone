@@ -136,7 +136,8 @@ function pendingWardrobeAction(action, setup, category='skin_suit') {
   const doc = {activeElement:null, createElement:()=>root, addEventListener() {}};
   const root = {dataset:{}, ownerDocument:doc, contains:Boolean, querySelectorAll:()=>[],
     addEventListener(type, fn) {if (type==='click') clicks.push(fn);}};
-  const view = wardrobeApp({doc, win:{AbortController}, api, notify:msg=>notices.push(msg), confirm:()=>decision.promise});
+  const app = action === 'delete-mall-item' ? mallApp : wardrobeApp;
+  const view = app({doc, win:{AbortController}, api, notify:msg=>notices.push(msg), confirm:()=>decision.promise});
   const click = dataset => {
     const target = {dataset, matches:()=>false, closest:s=>s==='[data-action]' ? target : null};
     for (const fn of clicks) fn({target, preventDefault() {}});
@@ -310,6 +311,42 @@ test('删除所有初始商品后序列化、重新载入及旧聊天快照均�
   const merged = mergeXenoSession(reloaded, session, 'card:a');
   assert.deepEqual(merged.items, []); assert.deepEqual(merged.protagonist.livingMount.layers, []);
   assert.equal(merged.itemVoiceBindings[living.id], undefined);
+});
+
+test('商城永久下架拒绝购买、穿戴、绑定和切聊后的旧确认，保持原确认时正常删除', async()=>{
+  for (const [label,change] of [
+    ['购买',({b,id})=>b.buyXenoItem(id)],
+    ['穿戴',({act,id})=>act('equipItem',{targetKey:'小晴',itemId:id})],
+    ['音色',({act,id})=>act('saveItem',{id,voiceRole:'测试音色'})],
+    ['配图',({b,id})=>b.xenoImages.set('item:'+id,'data:image/png;base64,QQ==')],
+    ['切聊',({b})=>{b.activeChatKey='card:a|B';}],
+    ['切回',({b})=>{b.xenoChatEpoch=20;}],
+    ['正常下架',null]
+  ]) {
+    const pending = pendingWardrobeAction('delete-mall-item',({xenoAct},targetKey)=>{
+      if (label==='购买') xenoAct('saveItem',{id:'outer',owned:false,price:1});
+      if (!change) xenoAct('equipItem',{targetKey,itemId:'outer'});
+      return 'outer';
+    });
+    const {b,id,notices,finish} = pending, images=[];
+    b.persistXenoImage = async (...args)=>images.push(args);
+    b.settings.chat.wallet.balance=10;
+    b.settings.xeno.freeShop=false;
+    if (change) await change(pending);
+    const before = b.getState();
+    await finish(true);
+    if (change) {
+      assert.match(notices[0],/重新确认删除/,label);
+      assert.deepEqual(b.getState(),before,label);
+      assert.deepEqual(images,[],label);
+    } else {
+      assert.deepEqual(notices,[]);
+      assert.ok(!b.settings.xeno.items.some(i=>i.id===id));
+      assert.deepEqual(b.settings.xeno.protagonist.livingMount.layers,[]);
+      assert.deepEqual(images,[['item:'+id,'']]);
+      assert.deepEqual(b.settings.chat.wallet,before.chat.wallet);
+    }
+  }
 });
 
 test('衣柜和商城初始商品均有删除入口；取消不改数据，确认后删除', async () => {

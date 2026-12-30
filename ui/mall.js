@@ -5,6 +5,7 @@
 //    generate new <skin_suit_design> / <flesh_ring_design> / <apparel_design> items and put them on the shelves.
 // 3. 4 Shelves: 皮躯专柜, 肉躯专柜, 服饰与饰品, 异构道具与消耗品.
 
+import {wardrobeDiscardSignature} from '../core/wardrobe-sets.js';
 import {catalogImportPlan} from '../core/catalog-import.js';
 import {createView, esc, heading} from './common.js';
 import {icon} from './icons.js';
@@ -715,8 +716,11 @@ export function mallApp(ctx) {
     }
     if (act === 'delete-mall-item') {
       const item = xeno.items.find(i => i.id === el.dataset.id);
-      if (item && await ctx.confirm(`下架删除「${item.name}」？`, '将从商城与衣柜永久移除，同时解除对应穿戴；不退还购买费用。')) {
-        await api.xenoAct('deleteItem', {itemId: item.id});
+      const deleteConfirm = {visit:api.statusVisit(), signature:wardrobeDiscardSignature(xeno,item,{permanent:true}),
+        imageData:item.imageData || ''};
+      if (await ctx.confirm(`下架删除「${item.name}」？`, '将从商城与衣柜永久移除，同时解除对应穿戴；不退还购买费用。')) {
+        if (v.disposed) return;
+        await api.xenoAct('deleteItem', {itemId: item.id, deleteConfirm});
       }
     }
   });
