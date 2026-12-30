@@ -554,6 +554,15 @@ export interface BackendFacade {
     characterStorage(): {database: boolean; error: string};
     switchCharacterStorage(enabled: boolean): Promise<void>;
     statusChatKey(): string;
+    statusVisit(): string;
+    roleExtraction?(): Promise<{
+      visit: string;
+      sources: Array<{book: string; title: string; keys: string[]; content: string}>;
+      preview(indices: number[]): string;
+      extract(indices: number[], signal: AbortSignal): Promise<Array<{name: string; persona: string; appearance: string}>>;
+      problems(rows: Array<{name: string; persona: string; appearance: string}>): string[];
+      register(rows: Array<{name: string; persona: string; appearance: string}>): number;
+    }>;
     operationCount(): number;
     reviewOperations(): {visit: string; revision: number; rows: {key: string; title: string; brief: string; detail: string}[]};
     discardOperations(review: {visit: string; revision: number}, key?: string): number;

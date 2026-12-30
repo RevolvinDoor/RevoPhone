@@ -8,6 +8,7 @@ import {saveFile} from '../download.js';
 import {icon, halo} from './icons.js';
 import {effectiveEntityView} from '../core/xeno.js';
 import {openVoiceListPicker} from './voice-picker.js';
+import {roleExtractionSheet} from './role-extraction.js';
 
 function barcode(seed) {
   let h = 0, bars = '';
@@ -63,6 +64,7 @@ export function rolesApp(ctx) {
     }).join('');
     v.draw(heading('角色', help('给当前角色卡里说话的角色配一个声音。角色跟着角色卡走，换卡时会自动切换到那张卡的角色列表；也可以直接点聊天里的声波，遇到没配过的角色会带你来这里。') + btn('add-role', icon('add'), 'round-button', 'aria-label="新增角色"'), `${space?.name || 'Character'} · ${String(roles.length).padStart(2, '0')}`)
       + autoGroup()
+      + (api.roleExtraction ? `<div class="group"><button class="list-row" data-action="extract-roles">${icon('book')}<span><strong>批量提取角色</strong><small>选择当前人设或世界书条目，核对后再登记</small></span>${icon('next')}</button></div>` : '')
       + `<div class="role-grid">${cards}<button class="role-card add" data-action="add-role">${icon('add')}新增角色</button></div>`
       );
   }
@@ -329,6 +331,7 @@ export function rolesApp(ctx) {
     switch (el.dataset.action) {
       case 'read-voice-models': await readVoiceModels(el, api, current.engine, api.getState().connections[current.engine], ctx.notify); break;
       case 'add-role': create(); break;
+      case 'extract-roles': await roleExtractionSheet(ctx, render); break;
       case 'edit-role': edit(el.dataset.id); break;
       case 'open-status': ctx.open('character-status', el.dataset.person); break;
       case 'route-engine':

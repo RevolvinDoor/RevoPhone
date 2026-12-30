@@ -17,6 +17,7 @@ import { createPictureHost } from './host-pictures.js';
 import { createChatHost } from './host-chat.js';
 import { createMomentsHost } from './host-moments.js';
 import { loreBooks } from './host-lore.js';
+import { openRoleExtraction } from './host-role-extraction.js';
 import { createAppsHost } from './host-apps.js';
 import { readAssistantFiles } from './assistant-files.js';
 import { createAssistantHost } from './host-assistant.js';
@@ -622,6 +623,7 @@ function connect(source){
   tavernAvatars:()=>{check();return tavernAvatars();},
   chatu8Vibes:()=>{check();return chatu8Count();},
   loreBooks:async()=>{check();return loreBooks(context);},
+  roleExtraction:()=>openRoleExtraction({backend:owner, context, check, spaceKey:()=>openSpace().key}),
   importChatu8:async()=>{check();return owner.importVibes([new File([JSON.stringify(await chatu8Vibes())],'智绘姬.json',{type:'application/json'})],{names:true});},
   panelFloating:()=>{check();return !!panel?.classList.contains('floating');},
   panelDrag:(phase,sx,sy)=>{check();return panelDrag(phase,sx,sy);},

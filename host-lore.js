@@ -59,7 +59,7 @@ export const entryId = (book, uid) => `${book}#${uid}`;
  * The books the tavern has turned on now (global, the character's own and extra books, the chat's, the persona's), each
  * with its entries that are not switched off: what the phone could read, for picking what it leaves out.
  */
-export async function loreBooks(context, load = () => import('/scripts/world-info.js')) {
+export async function loreBooks(context, load = () => import('/scripts/world-info.js'), {includeContent = false} = {}) {
   const ctx = context(), from = new Map();
   const add = (name, where) => { if (typeof name === 'string' && name.trim()) from.set(name, [...new Set([...(from.get(name) || []), where])]); };
   let wi = null;
@@ -78,7 +78,9 @@ export async function loreBooks(context, load = () => import('/scripts/world-inf
     const entries = Object.values(data?.entries || {}).filter(e => e && !e.disable)
       .sort((a, b) => (a.displayIndex ?? a.uid) - (b.displayIndex ?? b.uid))
       .map(e => { const keys = (Array.isArray(e.key) ? e.key : []).map(String).filter(Boolean).slice(0, 8);
-        return {id: entryId(name, e.uid), title: String(e.comment || '').trim() || keys.join('、') || '（没有标题）', keys, constant: !!e.constant, preview: String(e.content || '').replace(/\s+/g, ' ').trim().slice(0, 80)}; });
+        const content = String(e.content || '');
+        return {id: entryId(name, e.uid), title: String(e.comment || '').trim() || keys.join('、') || '（没有标题）', keys, constant: !!e.constant,
+          preview: content.replace(/\s+/g, ' ').trim().slice(0, 80), ...(includeContent && {content})}; });
     books.push({name, from: where, entries});
   }
   return books;
