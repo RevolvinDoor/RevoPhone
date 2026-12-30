@@ -33,7 +33,7 @@ test('同轮多个台词可共用状态快照且不再读取全局配置',async(
   assert.deepEqual(snapshot,f.state);
 });
 
-function pictureFixture(t) {
+function pictureFixture(t,options={}) {
   const state=freshState(), marker='render-test';let reads=0;
   const chat=[{is_user:true,mes:'用户'},
     {mes:'<img>\n位置：P1\n场景：park\n</img>\n<img>\n位置：P2\n场景：room\n</img>'},
@@ -46,7 +46,7 @@ function pictureFixture(t) {
   t.after(()=>{if(previous)Object.defineProperty(globalThis,'document',previous);else delete globalThis.document;});
   const ctx={chat,chatId:'fixture'};
   const host=createPictureHost({context:()=>ctx,settings:()=>{reads++;return structuredClone(state);},
-    backend:{subscribe(){}},marker,scheduleRender(){},notice(){}});
+    backend:{subscribe(){}},marker,scheduleRender(){},notice(){},...options});
   return {host,ctx,state,placeholders,reads:()=>reads,current:id=>ctx.chat[id]};
 }
 
@@ -117,6 +117,73 @@ test('快速切走再切回时旧单击已取消，其他楼层的切换不影�
 
 function deferred(){let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve};}
 const turn=()=>new Promise(setImmediate);
+
+function rewriteFixture(t,legacy=false) {
+  let run,answer;
+  const events=[], notices=[];
+  const {host,ctx,state,placeholders}=pictureFixture(t,{
+    viewImage:({actions})=>{run=actions.find(a=>a.label==='改提示词再画').run;},
+    editPrompt:async()=>answer,notice:text=>notices.push(text),
+    backend:{subscribe(){},drawReady:()=>true,drawQuote:()=>({free:true}),
+      async generateImage({prompt}){events.push(prompt);throw Object.assign(Error('模拟队列'),{cancelled:true});}}
+  });
+  state.draw.engine='gpt';
+  ctx.saveChat=async()=>events.push('save');
+  const message=ctx.chat[1],box=placeholders[0][0];
+  if(legacy)message.mes='<img prompt="park" />';
+  message.swipe_id=1;message.swipes=['其他版本',message.mes];
+  const tags=parsePictures(message.mes),hash=tags[0].hash;
+  const pics=Object.fromEntries(tags.map(({hash},i)=>[hash,{versions:[{url:i+'a'},{url:i+'b'}],index:1}]));
+  message.extra={sttts_pics:pics};
+  box.dataset.stttsHash=hash;box.closest=()=>({getAttribute:()=>'1'});
+  const button={dataset:{stttsPicAction:'zoom'},closest:()=>box};
+  host.click({target:{closest:()=>button},preventDefault(){}});
+  return {message,ctx,pics,hash,events,notices,edit:async value=>{answer=value;const result=await run();await turn();return result;}};
+}
+
+test('改提示词再画取消、清理后为空或首块损坏时不修改正文，不误用后一张图',async t=>{
+  const {message,pics,hash,edit,events,notices}=rewriteFixture(t);
+  const before=structuredClone(message),record=pics[hash];
+  for(const value of [null,'   ','<img','<img></img>','场景：<broken>','场景：']){
+    assert.equal(await edit(value),false);
+    assert.deepEqual(message,before);
+    assert.equal(pics[hash],record);
+  }
+  assert.equal(notices.length,4);assert.deepEqual(events,[]);
+});
+
+for(const legacy of [false,true])test(`改提示词再画合法编辑保存后才排队，保留选中版本和转义：${legacy?'旧标签':'结构化'}`,async t=>{
+  const {message,pics,hash,edit,events}=rewriteFixture(t,legacy),record=pics[hash];
+  const expected=legacy?`<img prompt="sunset, 'red'" />`:message.mes.replace('位置：P1\n场景：park','场景：sunset');
+  await edit(legacy?'sunset, <"red">':'场景：sunset');
+  assert.equal(message.mes,expected);
+  assert.deepEqual(message.swipes,['其他版本',expected]);
+  assert.equal(pics[hash],undefined);assert.equal(pics[parsePictures(expected)[0].hash],record);
+  assert.equal(events.length,2);assert.equal(events[0],'save');assert.match(events[1],/sunset/);
+});
+
+test('改提示词再画保存失败还原原文、当前 swipe 和原版本引用，不重画',async t=>{
+  const {ctx,message,pics,hash,edit,events,notices}=rewriteFixture(t);
+  const before=structuredClone(message),record=pics[hash];
+  ctx.saveChat=async()=>{throw Error('offline');};
+  assert.equal(await edit('场景：sunset'),false);
+  assert.deepEqual(message,before);assert.equal(pics[hash],record);
+  assert.match(notices[0],/保存失败/);assert.deepEqual(events,[]);
+});
+
+test('改提示词再画弹窗期间切换同文 swipe，或等待保存时切换聊天，均不生成',async t=>{
+  const {ctx,message,edit,events}=rewriteFixture(t);
+  const input=deferred(),first=edit(input.promise);
+  message.swipes[0]=message.mes;message.swipe_id=0;
+  const before=structuredClone(message);
+  input.resolve('场景：sunset');assert.equal(await first,false);
+  assert.deepEqual(message,before);assert.deepEqual(events,[]);
+  message.swipe_id=1;
+  const save=deferred();ctx.saveChat=()=>save.promise;
+  const second=edit('场景：sunset');await turn();assert.match(message.mes,/sunset/);
+  ctx.chatId='other';save.resolve();
+  assert.equal(await second,false);assert.deepEqual(events,[]);
+});
 
 function removeFixture(t) {
   const {host,ctx,placeholders}=pictureFixture(t), box=placeholders[0][0], hash=box.dataset.stttsHash;

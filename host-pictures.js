@@ -33,7 +33,8 @@ const versionsOf = record => !record ? [] : Array.isArray(record.versions) ? rec
  * voice: 回复后单独配音 ({wanted(), has(text), rules(), format()}): whether it is on, whether a reply already has its
  * lines voiced, the voice preset's prompt for the speakers and its 台词格式. Without it replies are never voiced here.
  */
-export function createPictureHost({context, redrawMessage = (id, message) => context().updateMessageBlock?.(id, message), settings, backend, marker, scheduleRender, openDraw, notice, voice = null, phone = null, speakers = () => [], voiced: lined = () => {}}) {
+export function createPictureHost({context, redrawMessage = (id, message) => context().updateMessageBlock?.(id, message), settings, backend, marker, scheduleRender, openDraw, notice, voice = null, phone = null, speakers = () => [], voiced: lined = () => {},
+  viewImage = openImageViewer, editPrompt = editTags}) {
   const jobs = new Map(); // queue key -> {state: 'generating'|'error', message}
   const folds = new Map();
   const deleting = new Set();
@@ -437,12 +438,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         saveSoon();
         scheduleRender();
       };
-      openImageViewer({doc: document, from: source?.querySelector?.('img') || source,
+      viewImage({doc: document, from: source?.querySelector?.('img') || source,
         gallery: {items: list.map(v => ({src: v.url, alt: tag.prompt, info: pictureInfo(v, tag)})), index: pic.index, onIndex: pick},
         actions: [
           downloadAction(document, i => ({source: list[i].url, name: [(list[i].characters || []).join('、') || context()?.name2 || 'ST-iPhonie', list[i].seed].filter(v => v !== undefined && v !== '').join('_')}), notice),
           {label: '重画', run: () => act('redo', id, message, tag)},
-          {label: '改提示词再画', run: () => rewrite(id, tag).then(ok => ok ? undefined : false, error => { notice(error.message); return false; })},
+          {label: '改提示词再画', run: () => rewrite(id, tag, current).then(ok => ok ? undefined : false, error => { notice(error.message); return false; })},
           {label: '在绘图中打开', run: () => act('open', id, message, tag)},
           {label: '收起', run: () => setFold(key, true)},
           {label: '删除这版', danger: true, run: i => removeVersion(list[i].url)}
@@ -473,29 +474,51 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
    * 改提示词再画: the tag's prompt (a whole block, or the tags) is changed in the message itself, so it stays changed,
    * and drawn again. The versions drawn before stay with it, to compare.
    */
-  async function rewrite(id, tag) {
+  async function rewrite(id, tag, current) {
     const message = context().chat[id];
-    if (!message || !parsePictures(message.mes).some(t => t.hash === tag.hash)) throw Error('这条消息已经变了，找不到这张图');
+    if (!current()) throw Error('这条消息已经变了，找不到这张图');
     const before = tag.spec ? tag.body : tag.prompt;
-    const after = await editTags({doc: document, text: before, ask: tagText,
+    const after = await editPrompt({doc: document, text: before, ask: tagText,
       about: tag.spec ? '整个出图块都能改：场景、角色、站位。改的会写回正文里，以后重画也用它；之前画的几版还在，可以左右滑着比。' : '画这张图用的英文 tag。改的会写回正文里；之前画的几版还在，可以左右滑着比。'});
     const value = after?.trim();
     if (!value) return false;
-    const now = context().chat[id];
-    if (now !== message || !parsePictures(message.mes).some(t => t.hash === tag.hash)) throw Error('这条消息已经变了，找不到这张图');
+    if (!current()) throw Error('这条消息已经变了，找不到这张图');
     let fresh = tag;
     if (value !== before.trim()) {
-      const segment = message.mes.slice(tag.start, tag.end), at = segment.indexOf(before);
+      const raw = message.mes, segment = raw.slice(tag.start, tag.end), at = segment.indexOf(before);
       if (!before || at < 0) throw Error('没在正文里找到这张图的提示词');
       // In prompt="…" a double quote would end it; tags never need angle brackets.
       const safe = tag.spec ? value.replace(/<\/?img\b/gi, '') : value.replace(/[<>]/g, '').replace(/"/g, /=\s*'/.test(segment.slice(0, at).slice(-12)) ? '"' : "'");
-      message.mes = message.mes.slice(0, tag.start) + segment.slice(0, at) + safe + segment.slice(at + before.length) + message.mes.slice(tag.end);
-      if (Array.isArray(message.swipes) && Number.isInteger(message.swipe_id) && message.swipes[message.swipe_id] != null) message.swipes[message.swipe_id] = message.mes;
-      fresh = parsePictures(message.mes).find(t => t.index === tag.index);
-      if (!fresh) throw Error('改完认不出这张图了，检查一下格式');
-      const record = stored(message, tag.hash);
-      if (record && fresh.hash !== tag.hash) { message.extra.sttts_pics[fresh.hash] = record; delete message.extra.sttts_pics[tag.hash]; }
-      await context().saveChat();
+      const block = segment.slice(0, at) + safe + segment.slice(at + before.length);
+      const candidate = raw.slice(0, tag.start) + block + raw.slice(tag.end);
+      // A malformed block can disappear, giving its index to the next picture.
+      fresh = parsePictures(candidate)[tag.index];
+      if (!fresh || fresh.start !== tag.start || fresh.end !== tag.start + block.length || !safe.replace(/[>\s]/g, '')) {
+        throw Error('改完认不出这张图了，检查一下格式');
+      }
+      const {swipes, swipe_id: swipe} = message;
+      const previous = Array.isArray(swipes) && Number.isInteger(swipe) ? swipes[swipe] : null;
+      const pics = message.extra?.sttts_pics, record = pics?.[tag.hash], oldTarget = pics?.[fresh.hash];
+      const move = record && fresh.hash !== tag.hash;
+      message.mes = candidate;
+      if (previous != null) swipes[swipe] = candidate;
+      if (move) { pics[fresh.hash] = record; delete pics[tag.hash]; }
+      const unchanged = revision(id), key = getActiveChatKey(context);
+      const pending = () => unchanged() && getActiveChatKey(context) === key;
+      try { await context().saveChat(); }
+      catch (error) {
+        if (pending()) {
+          message.mes = raw;
+          if (previous != null && message.swipes === swipes && swipes[swipe] === candidate) swipes[swipe] = previous;
+          if (move && message.extra?.sttts_pics === pics && pics[fresh.hash] === record && !pics[tag.hash]) {
+            pics[tag.hash] = record;
+            if (oldTarget) pics[fresh.hash] = oldTarget;
+            else delete pics[fresh.hash];
+          }
+        }
+        throw Error('聊天保存失败，未重画：' + error.message);
+      }
+      if (!pending()) return false;
       redrawMessage(id, message);
       scheduleRender();
     }
