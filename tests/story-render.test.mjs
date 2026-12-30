@@ -44,9 +44,10 @@ function pictureFixture(t) {
   const previous=Object.getOwnPropertyDescriptor(globalThis,'document');
   Object.defineProperty(globalThis,'document',{configurable:true,value:{querySelectorAll:()=>elements}});
   t.after(()=>{if(previous)Object.defineProperty(globalThis,'document',previous);else delete globalThis.document;});
-  const host=createPictureHost({context:()=>({chat,chatId:'fixture'}),settings:()=>{reads++;return structuredClone(state);},
+  const ctx={chat,chatId:'fixture'};
+  const host=createPictureHost({context:()=>ctx,settings:()=>{reads++;return structuredClone(state);},
     backend:{subscribe(){}},marker,scheduleRender(){},notice(){}});
-  return {host,placeholders,reads:()=>reads,current:id=>chat[id]};
+  return {host,ctx,state,placeholders,reads:()=>reads,current:id=>ctx.chat[id]};
 }
 
 test('同轮多个正文图片共用一次配置快照',t=>{
@@ -61,6 +62,57 @@ test('定向刷新一层图片时不重读或更新其他楼层',t=>{
   assert.equal(f.reads(),1);
   assert.ok(f.placeholders[0].every(p=>p.innerHTML===''));
   assert.match(f.placeholders[1][0].innerHTML,/正文出图没有开启/);
+});
+
+function tapFixture(t) {
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  const {host,ctx,state,placeholders,current}=pictureFixture(t);
+  state.draw.fold=false;
+  const box=placeholders[0][0], hash=box.dataset.stttsHash;
+  box.closest=()=>({getAttribute:()=>'1'});
+  box.querySelector=()=>null;
+  const button={dataset:{stttsPicAction:'tap'},closest:()=>box,
+    getBoundingClientRect:()=>({left:0,top:0,right:60,bottom:60,width:60})};
+  const click=target=>host.click({target,clientX:20,clientY:20,preventDefault(){}});
+  const chats={A:ctx.chat,B:structuredClone(ctx.chat)};
+  function show(chatId,swipe=0) {
+    ctx.chatId=chatId;ctx.chat=chats[chatId];
+    ctx.chat[1].swipe_id=swipe;
+    ctx.chat[1].extra={sttts_pics:{[hash]:{url:'/'+chatId+swipe+'.png'}}};
+  }
+  show('A');
+  return {show,cancel:host.cancelTap,tap:()=>click({closest:()=>button}),outside:()=>click({closest:()=>null}),
+    folded(){host.decorate(current);return box.innerHTML.includes('sttts-pic-fold');}};
+}
+
+test('同层同标签图片按聊天和 swipe 独立记忆折叠状态，慢双击不打开旧图',t=>{
+  const f=tapFixture(t);
+  f.tap();t.mock.timers.tick(450);
+  assert.equal(f.folded(),true);
+  f.show('B');
+  assert.equal(f.folded(),false);
+  assert.equal(f.outside(),false);
+  f.show('A',1);assert.equal(f.folded(),false);
+  f.show('A');assert.equal(f.folded(),true);
+});
+
+test('单击待定时切换聊天或 swipe 不会延迟折叠或拼成双击',t=>{
+  const f=tapFixture(t);
+  f.tap();f.show('B');t.mock.timers.tick(450);
+  assert.equal(f.folded(),false);
+  f.show('A');assert.equal(f.folded(),false);
+  f.tap();f.show('A',1);f.tap();t.mock.timers.tick(450);
+  assert.equal(f.folded(),true);
+  f.show('A');assert.equal(f.folded(),false);
+  assert.equal(f.outside(),false);
+});
+
+test('快速切走再切回时旧单击已取消，其他楼层的切换不影响当前单击',t=>{
+  const f=tapFixture(t);
+  f.tap();f.show('B');f.cancel();f.show('A');t.mock.timers.tick(450);
+  assert.equal(f.folded(),false);
+  f.tap();f.cancel(2);t.mock.timers.tick(450);
+  assert.equal(f.folded(),true);
 });
 
 function deferred(){let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve};}

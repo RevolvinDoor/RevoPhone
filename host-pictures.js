@@ -10,6 +10,7 @@
 // Redrawing adds a version (the old ones stay for comparison); deleting removes the shown version and its file.
 // When the last version is deleted the record becomes {removed: true, versions: []}, so it is not drawn again
 // automatically. Older records ({url, seed, …}) read as a single version.
+import {getActiveChatKey} from './host-tt.js';
 import {storyReply} from './core/outgoing.js';
 import {englishPhotoTags} from './core/photo-tags.js';
 import {findRoute} from './core/routes.js';
@@ -34,8 +35,10 @@ const versionsOf = record => !record ? [] : Array.isArray(record.versions) ? rec
  */
 export function createPictureHost({context, redrawMessage = (id, message) => context().updateMessageBlock?.(id, message), settings, backend, marker, scheduleRender, openDraw, notice, voice = null, phone = null, speakers = () => [], voiced: lined = () => {}}) {
   const jobs = new Map(); // queue key -> {state: 'generating'|'error', message}
-  const folds = new Map(); // `${id}:${hash}` -> true/false, this session's fold choice per picture
-  // The latest single tap on a picture: {key, id, message, tag, was, at, rect, timer, done}. It folds or unfolds the
+  const folds = new Map();
+  const foldKey = (id, message, tag, chat = getActiveChatKey(context)) => JSON.stringify([chat, id, message.swipe_id ?? 0, tag.hash]);
+  function setFold(key, folded) { folds.set(key, folded); scheduleRender(); }
+  // The latest single tap on a picture: {key, id, message, tag, current, was, at, rect, timer, done}. It folds or unfolds the
   // picture after DOUBLE_TAP unless a second tap comes first. A slower second tap lands where the picture was before
   // it changed size, so one inside the old spot within SLOW_TAP still counts: the fold is put back and the viewer opens.
   let first = null;
@@ -308,9 +311,9 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   }
 
   function frame(inner) { return `<span class="sttts-pic-frame">${inner}</span>`; }
-  function fill(el, id, message, tag, snapshot) {
+  function fill(el, id, message, tag, snapshot, chatKey) {
     const record = stored(message, tag.hash), pic = shown(message, tag.hash), key = jobKey(id, tag), job = jobs.get(key);
-    const s = snapshot, folded = folds.get(id + ':' + tag.hash) ?? s.draw.fold;
+    const s = snapshot, folded = folds.get(foldKey(id, message, tag, chatKey)) ?? s.draw.fold;
     const state = job?.state || (pic ? 'done' : record?.removed ? 'removed' : 'idle');
     const waiting = state === 'generating' ? queueText(key) : '';
     const signature = [state, pic?.url, pic?.count, folded, waiting, job?.message].join('|');
@@ -340,7 +343,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   /** Fills every picture placeholder in the rendered chat. The tavern's sanitizer renames classes in messages
    *  (sttts-pic becomes custom-sttts-pic), so placeholders are found by their data attributes. */
   function decorate(currentMessage, {getState = settings, only = null} = {}) {
-    let snapshot;
+    let snapshot, chatKey;
     for (const element of document.querySelectorAll('#chat .mes[mesid]')) {
       const id = Number(element.getAttribute('mesid'));
       if (only && !only.has(id)) continue;
@@ -352,13 +355,19 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       for (const el of placeholders) {
         if (el.dataset.stttsToken !== marker) continue;
         const tag = tags.find(t => t.hash === el.dataset.stttsHash);
-        if (tag) fill(el, id, message, tag, snapshot ??= getState());
+        if (tag) fill(el, id, message, tag, snapshot ??= getState(), chatKey ??= getActiveChatKey(context));
       }
     }
   }
 
+  function cancelTap(id) {
+    if (!first || (id != null && first.id !== Number(id))) return;
+    clearTimeout(first.timer);
+    first = null;
+  }
   /** Handles clicks inside picture blocks. Returns true when the click was ours. */
   function click(event) {
+    if (first && ((first.done && Date.now() - first.at > SLOW_TAP) || !first.current())) cancelTap();
     if (lateSecondTap(event)) return true;
     const button = event.target.closest('[data-sttts-pic-action]');
     const box = button?.closest('[data-sttts-pic]');
@@ -373,26 +382,31 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   }
   /** One tap folds or unfolds; a second tap within DOUBLE_TAP opens the viewer instead. */
   function tap(id, message, tag, source) {
-    const key = id + ':' + tag.hash;
+    const key = foldKey(id, message, tag);
     if (first && !first.done && first.key === key) {
-      clearTimeout(first.timer);
-      first = null;
+      cancelTap();
       act('zoom', id, message, tag, source.closest('[data-sttts-pic]')?.querySelector('img') ? source : null);
       return;
     }
     if (first && !first.done) { clearTimeout(first.timer); toggle(first); }
-    const t = first = {key, id, message, tag, was: folds.get(key) ?? settings().draw.fold, at: Date.now(), rect: source.getBoundingClientRect?.(), done: false};
+    const unchanged = revision(id);
+    const current = () => unchanged() && key === foldKey(id, message, tag);
+    const t = first = {key, id, message, tag, current, was: folds.get(key) ?? settings().draw.fold, at: Date.now(), rect: source.getBoundingClientRect?.(), done: false};
     t.timer = setTimeout(() => toggle(t), DOUBLE_TAP);
   }
-  function toggle(t) { t.done = true; act(t.was ? 'unfold' : 'fold', t.id, t.message, t.tag); }
+  function toggle(t) {
+    if (t !== first) return;
+    if (!t.current()) return cancelTap();
+    t.done = true;
+    setFold(t.key, !t.was);
+  }
   /** A second tap that came after the picture already folded or unfolded, on the spot where it was tapped first. */
   function lateSecondTap(event) {
     const t = first, r = t?.rect, x = event.clientX, y = event.clientY;
     if (!t?.done || Date.now() - t.at > SLOW_TAP || !r?.width || !(x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) return false;
     first = null;
     event.preventDefault();
-    folds.set(t.key, t.was);
-    scheduleRender();
+    setFold(t.key, t.was);
     act('zoom', t.id, t.message, t.tag);
     return true;
   }
@@ -400,14 +414,15 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const pic = shown(message, tag.hash);
     if (action === 'draw' || action === 'redo') generate(id, tag, {interactive: true});
     if (action === 'cancel') backend.drawQueue?.cancel?.(jobKey(id, tag));
+    if (action === 'fold' || action === 'unfold') setFold(foldKey(id, message, tag), action === 'fold');
     if (action === 'open') openDraw({...storyPictureInputs(settings(), context().chat, id, tag), tag: tag.prompt, seed: pic?.seed});
-    if (action === 'fold' || action === 'unfold') { folds.set(id + ':' + tag.hash, action === 'fold'); scheduleRender(); }
     if ((action === 'prev' || action === 'next') && pic) {
       keep(message, tag.hash, versionsOf(stored(message, tag.hash)), pic.index + (action === 'next' ? 1 : -1));
       saveSoon();
       scheduleRender();
     }
     if (action === 'zoom' && pic) {
+      const key = foldKey(id, message, tag);
       const list = versionsOf(stored(message, tag.hash));
       // Paging in the viewer also changes which version the chat shows.
       const pick = i => { if (i !== shown(message, tag.hash)?.index) { keep(message, tag.hash, list, i); saveSoon(); scheduleRender(); } };
@@ -418,7 +433,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
           {label: '重画', run: () => act('redo', id, message, tag)},
           {label: '改提示词再画', run: () => rewrite(id, tag).then(ok => ok ? undefined : false, error => { notice(error.message); return false; })},
           {label: '在绘图中打开', run: () => act('open', id, message, tag)},
-          {label: '收起', run: () => act('fold', id, message, tag)},
+          {label: '收起', run: () => setFold(key, true)},
           {label: '删除这版', danger: true, run: i => { pick(i); return remove(id, tag).then(done => done ? undefined : false); }}
         ]});
     }
@@ -632,5 +647,5 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const permission = await allowed(true); if (!permission) return;
     for (const tag of tags) { if (context().chat[id] !== message) break; await generate(id, tag, {permission}); }
   }
-  return {tagText, drawMessage, decorate, click, autoPictures, planPictures, planLatest, voiceLatest, registerAppearances, recentMessages, insertImage, suggestPrompt, writePrompt, subscriptionLabel, pictureStats, clearPictures};
+  return {tagText, drawMessage, decorate, click, cancelTap, autoPictures, planPictures, planLatest, voiceLatest, registerAppearances, recentMessages, insertImage, suggestPrompt, writePrompt, subscriptionLabel, pictureStats, clearPictures};
 }
