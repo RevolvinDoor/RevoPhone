@@ -92,7 +92,8 @@ export function characterStatusApp(ctx) {
         const target = entities(fresh).find(person => person.id === entity.id);
         if (api.statusChatKey() !== chatKey || !target) throw Error('角色或聊天已切换，请重新打开编辑');
         await api.xenoAct('editCharacterStatus', {targetKey: target.id === '__protagonist__' ? target.id : target.name,
-          chatKey, field, expectedOutfit, value: d.body.querySelector('[data-status-value]').value});
+          chatKey, field, expectedOutfit, expectedAppearance: field === 'appearance' ? value : undefined,
+          value: d.body.querySelector('[data-status-value]').value});
         d.close(); ctx.notify('状态记录已保存');
       } catch (error) {ctx.notify(error.message, {error: true});}
     });

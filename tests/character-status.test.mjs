@@ -422,3 +422,44 @@ test('穿戴已有单品确认期间核对装备、同栏、形态和聊天，�
   assert.deepEqual([person().outfit.outerwearItemId,person().outfit.accessoriesItemId],['chosen','hat']);
   view.dispose();
 });
+
+test('外貌编辑保留旧草稿且不覆盖剧情同步，重新打开后可独立保存外貌', async () => {
+  const {b,api,guest,act,read} = roleFixture();
+  const clicks = [], notices = [], doc = {createElement:()=>root,addEventListener(){}};
+  const root = {dataset:{},ownerDocument:doc,contains:Boolean,querySelectorAll:()=>[],querySelector:()=>null,
+    addEventListener(type,fn){if (type==='click') clicks.push(fn);}};
+  let save, input, closed;
+  const view = characterStatusApp({api,doc,win:{AbortController},notify:msg=>notices.push(msg),
+    dialog(title,html) {
+      closed=false;
+      input={value:html.match(/<textarea[^>]*>(.*?)<\/textarea>/s)[1]};
+      return {close(){closed=true;},body:{querySelector:()=>input,
+        addEventListener(type,fn){save=()=>fn({target:{closest:s=>s==='[data-save]'}});}}};
+    }});
+  view.edit(read().xeno.targets[0].id);
+  function open() {
+    const el={dataset:{edit:'appearance'},matches:()=>false,closest:s=>s==='[data-edit]'?el:null};
+    for (const fn of clicks) fn({target:el,preventDefault(){}});
+  }
+  open();
+  assert.equal(input.value,'');
+  input.value='手写短发';
+  api.saveXeno(xeno=>applyXenoUpdateFromText(xeno,'<xeno_update>陆晴|医生|女|金发|纤细|健康</xeno_update>',{routes:read().routes}));
+  assert.equal(read().xeno.targets[0].appearance,'金发');
+  const revision=b.revision;
+  await save();
+  assert.equal(read().xeno.targets[0].appearance,'金发');
+  assert.equal(b.revision,revision);
+  assert.deepEqual([closed,input.value],[false,'手写短发']);
+  assert.match(notices.pop(),/外貌已变化/);
+  open();
+  assert.equal(input.value,'金发');
+  input.value='手写短发';
+  act('editCharacterStatus',{targetKey:guest.name,field:'bodyBuild',value:'高挑'});
+  await save();
+  const {xeno,routes}=read(), person=xeno.targets[0];
+  assert.deepEqual([closed,person.appearance,person.bodyBuild],[true,'手写短发','高挑']);
+  const route=routes.find(r=>r.id===guest.id);
+  assert.deepEqual([route.appearance,route.persona],[guest.appearance,guest.persona]);
+  view.dispose();
+});
