@@ -36,6 +36,7 @@ const versionsOf = record => !record ? [] : Array.isArray(record.versions) ? rec
 export function createPictureHost({context, redrawMessage = (id, message) => context().updateMessageBlock?.(id, message), settings, backend, marker, scheduleRender, openDraw, notice, voice = null, phone = null, speakers = () => [], voiced: lined = () => {}}) {
   const jobs = new Map(); // queue key -> {state: 'generating'|'error', message}
   const folds = new Map();
+  const deleting = new Set();
   const foldKey = (id, message, tag, chat = getActiveChatKey(context)) => JSON.stringify([chat, id, message.swipe_id ?? 0, tag.hash]);
   function setFold(key, folded) { folds.set(key, folded); scheduleRender(); }
   // The latest single tap on a picture: {key, id, message, tag, current, was, at, rect, timer, done}. It folds or unfolds the
@@ -421,11 +422,21 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       saveSoon();
       scheduleRender();
     }
-    if (action === 'zoom' && pic) {
-      const key = foldKey(id, message, tag);
-      const list = versionsOf(stored(message, tag.hash));
+    if (pic && (action === 'zoom' || action === 'delete')) {
+      const key = foldKey(id, message, tag), unchanged = revision(id);
+      const current = () => unchanged() && key === foldKey(id, message, tag);
+      const removeVersion = url => remove(message, tag, url, current).catch(error => { notice(error.message); return false; });
+      if (action === 'delete') return removeVersion(pic.url);
+      const list = versionsOf(stored(message, tag.hash)).map(v => ({...v}));
       // Paging in the viewer also changes which version the chat shows.
-      const pick = i => { if (i !== shown(message, tag.hash)?.index) { keep(message, tag.hash, list, i); saveSoon(); scheduleRender(); } };
+      const pick = i => {
+        if (!current()) return;
+        const live = versionsOf(stored(message, tag.hash)), index = live.findIndex(v => v.url === list[i].url);
+        if (index < 0 || index === shown(message, tag.hash)?.index) return;
+        keep(message, tag.hash, live, index);
+        saveSoon();
+        scheduleRender();
+      };
       openImageViewer({doc: document, from: source?.querySelector?.('img') || source,
         gallery: {items: list.map(v => ({src: v.url, alt: tag.prompt, info: pictureInfo(v, tag)})), index: pic.index, onIndex: pick},
         actions: [
@@ -434,10 +445,9 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
           {label: '改提示词再画', run: () => rewrite(id, tag).then(ok => ok ? undefined : false, error => { notice(error.message); return false; })},
           {label: '在绘图中打开', run: () => act('open', id, message, tag)},
           {label: '收起', run: () => setFold(key, true)},
-          {label: '删除这版', danger: true, run: i => { pick(i); return remove(id, tag).then(done => done ? undefined : false); }}
+          {label: '删除这版', danger: true, run: i => removeVersion(list[i].url)}
         ]});
     }
-    if (action === 'delete') remove(id, tag).catch(error => notice(error.message));
   }
   /** The 参数 panel of the viewer for one version. */
   function pictureInfo(v, tag) {
@@ -492,14 +502,32 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     generate(id, fresh, {interactive: true});
     return true;
   }
-  async function remove(id, tag) {
-    const message = context().chat[id], pic = shown(message, tag.hash);
-    const others = pic ? pic.count - 1 : 0;
-    if (!pic || !globalThis.confirm(`删除这张图？图片文件也会从酒馆删除。${others ? `这个标签还有 ${others} 个别的版本。` : '之后可以点“重新生成”再画。'}`)) return false;
-    await removeFile(pic.url);
-    const list = versionsOf(stored(message, tag.hash)).filter((_, i) => i !== pic.index);
-    keep(message, tag.hash, list, pic.index - 1);
-    await context().saveChat();
+  async function remove(message, tag, url, current) {
+    const versions = versionsOf(stored(message, tag.hash));
+    if (!current() || !url || !versions.some(v => v.url === url)) {
+      notice('聊天或图片已变化，请重新打开图片');
+      return;
+    }
+    const others = versions.length - 1;
+    if (deleting.has(url) || !globalThis.confirm(`删除这张图？图片文件也会从酒馆删除。${others ? `这个标签还有 ${others} 个别的版本。` : '之后可以点“重新生成”再画。'}`)) return false;
+    deleting.add(url);
+    try { await removeFile(url); } finally { deleting.delete(url); }
+    if (!current()) {
+      notice('图片文件已删除，聊天或正文已变化，请回到原消息核对并重试');
+      return;
+    }
+    // Versions can be added, removed or reselected while the file request is pending.
+    const before = stored(message, tag.hash), live = versionsOf(before), target = live.findIndex(v => v.url === url);
+    if (target < 0) return;
+    const selected = shown(message, tag.hash).index;
+    keep(message, tag.hash, live.filter((_, i) => i !== target), selected < target ? selected : selected - 1);
+    const pending = stored(message, tag.hash);
+    try { await context().saveChat(); }
+    catch (error) {
+      // A retry can reconcile a missing file (404). Never undo a newer edit.
+      if (current() && stored(message, tag.hash) === pending) message.extra.sttts_pics[tag.hash] = before;
+      throw Error('图片文件已删除，聊天保存失败，请核对后重试：' + error.message);
+    }
     scheduleRender();
     return true;
   }

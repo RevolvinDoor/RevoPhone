@@ -118,6 +118,87 @@ test('快速切走再切回时旧单击已取消，其他楼层的切换不影�
 function deferred(){let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve};}
 const turn=()=>new Promise(setImmediate);
 
+function removeFixture(t) {
+  const {host,ctx,placeholders}=pictureFixture(t), box=placeholders[0][0], hash=box.dataset.stttsHash;
+  const message=ctx.chat[1], versions=['a','b','c'].map(url=>({url}));
+  message.extra={sttts_pics:{[hash]:{versions,index:1}}};
+  box.closest=()=>({getAttribute:()=>'1'});
+  const button={dataset:{stttsPicAction:'delete'},closest:()=>box};
+  const click=()=>host.click({target:{closest:()=>button},preventDefault(){}});
+  const requests=[], saves=[];
+  ctx.getRequestHeaders=()=>({});
+  ctx.saveChat=async()=>saves.push(ctx.chatId);
+  const previous=Object.getOwnPropertyDescriptor(globalThis,'confirm');
+  Object.defineProperty(globalThis,'confirm',{configurable:true,writable:true,value:()=>true});
+  t.after(()=>{if(previous)Object.defineProperty(globalThis,'confirm',previous);else delete globalThis.confirm;});
+  t.mock.method(globalThis,'fetch',(endpoint,{body})=>{
+    const gate=deferred();
+    requests.push({endpoint,path:JSON.parse(body).path,finish:async(status=200)=>{
+      gate.resolve({ok:status===200,status});await turn();
+    }});
+    return gate.promise;
+  });
+  return {ctx,message,click,requests,saves,record:()=>message.extra.sttts_pics[hash]};
+}
+
+test('删除这版按文件定位，并发删除前一版不误移后一版，保留新选中图',async t=>{
+  const {click,requests,record,saves}=removeFixture(t);
+  const [,b,c]=record().versions;
+  click();click();
+  record().index=0;click();
+  assert.deepEqual(requests.map(r=>[r.endpoint,r.path]),[['/api/images/delete','b'],['/api/images/delete','a']]);
+  record().index=2;
+  await requests[1].finish();
+  assert.deepEqual(record(),{versions:[b,c],index:1});
+  await requests[0].finish();
+  assert.deepEqual(record(),{versions:[c],index:0});
+  assert.deepEqual(saves,['fixture','fixture']);
+});
+
+for(const change of ['chat','swipe'])test(`删除这版等待时切换 ${change} 不改记录或保存其他聊天`,async t=>{
+  const {ctx,message,click,requests,saves}=removeFixture(t);
+  click();
+  if(change==='chat'){ctx.chatId='other';ctx.chat=structuredClone(ctx.chat);}
+  else message.swipe_id=1;
+  const before=structuredClone(message);
+  await requests[0].finish();
+  assert.deepEqual(message,before);
+  assert.deepEqual(ctx.chat[1],before);
+  assert.deepEqual(saves,[]);
+});
+
+test('删除这版保存失败可重试，不回滚并发写入的新版本',async t=>{
+  const {ctx,click,requests,record}=removeFixture(t);
+  const before=structuredClone(record());
+  ctx.saveChat=async()=>{throw Error('offline');};
+  click();await requests[0].finish();
+  assert.deepEqual(record(),before);
+  const latest={versions:[{url:'new'}],index:0};
+  ctx.saveChat=async()=>{
+    const pics=ctx.chat[1].extra.sttts_pics;
+    pics[Object.keys(pics)[0]]=latest;
+    throw Error('offline');
+  };
+  click();await requests[1].finish(404);
+  assert.deepEqual(requests.map(r=>r.path),['b','b']);
+  assert.equal(record(),latest);
+});
+
+test('删除这版取消或失败不丢记录，重试回退到前一版，最后一版保留手动重画标记',async t=>{
+  const {click,requests,record,saves}=removeFixture(t);
+  const before=structuredClone(record()), [a,,c]=before.versions;
+  globalThis.confirm=()=>false;click();assert.equal(requests.length,0);
+  globalThis.confirm=()=>true;click();await requests[0].finish(500);
+  assert.deepEqual(record(),before);assert.deepEqual(saves,[]);
+  click();await requests[1].finish(404);
+  assert.deepEqual(record(),{versions:[a,c],index:0});
+  click();await requests[2].finish();
+  assert.deepEqual(record(),{versions:[c],index:0});
+  click();await requests[3].finish();
+  assert.equal(record().removed,true);assert.deepEqual(record().versions,[]);
+  assert.deepEqual(requests.map(r=>r.path),['b','b','a','c']);
+});
+
 test('连续输出合并为一次后续刷新，旧结果失效且异步刷新不重叠',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const gate=deferred(),calls=[];let busy=0,peak=0;
