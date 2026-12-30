@@ -1474,6 +1474,15 @@ export class TTSBackend {
                 }
                 case 'saveItem': {
                     const idx = xeno.items.findIndex(i => i.id === p?.id);
+                    if (p.imageEdit) {
+                        const edit = p.imageEdit, item = xeno.items[idx];
+                        if (!sameVisit(this, edit.visit) || !item?.owned || item.category !== edit.category ||
+                            item.source !== edit.source || xeno.wardrobeTarget !== edit.targetKey ||
+                            getEntity(xeno,edit.targetKey)?.id !== edit.wearerId ||
+                            (item.imageData || this.xenoImages.get('item:' + item.id) || '') !== edit.previous)
+                            throw Error('聊天、衣柜单品或图片已变化，请重新选择图片');
+                        delete p.imageEdit;
+                    }
                     if (p.voiceEdit) {
                         if (!sameVisit(this, p.voiceEdit.visit) || idx < 0 ||
                             p.voiceEdit.signature !== wardrobeVoiceSignature(xeno, xeno.items[idx]))
