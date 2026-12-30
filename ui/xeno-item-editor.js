@@ -1,4 +1,5 @@
 import {esc} from './common.js';
+import {wardrobeVoiceSignature} from '../core/wardrobe-sets.js';
 import {GENDERS, itemVoiceRef, formatVoiceRoleLabel, parseItemTextBlock, normalizeCharacterDrawPrompt, normalizeOrganDrawPrompt, splitItemDrawPrompts} from '../core/xeno.js';
 import {openItemVoiceListPicker, openVoicePoolPickerDialog} from './xeno-media.js';
 
@@ -43,7 +44,11 @@ export function openItemEditor(ctx, {item = null, category = 'skin_suit', destin
       gender: gender || initialParsed.gender || (stocking ? '' : '女')}
     : baseItem;
   const living = ['skin_suit', 'flesh_ring'].includes(value.category);
-  let currentVoice = creating ? '' : itemVoiceRef(api.getState().xeno, value), voiceChanged = false, fanworkChanged = false;
+  const xeno = !creating && api.getState().xeno;
+  const scope = item?.owned ? 'editor' : 'mall';
+  let voiceEdit = !creating && living && {scope, visit:api.statusVisit(), signature:wardrobeVoiceSignature(xeno,item,scope)};
+  let currentVoice = creating ? '' : itemVoiceRef(xeno, value);
+  let expired = false, draftVoiceChanged = false, fanworkChanged = false;
   let reviewedText = initialText.trim();
   const d = ctx.dialog(validateReview ? '文本进货 · 审查当前装备' : stocking ? '手动录入商品' : creating ? '登记自制装备' : `编辑 · ${value.name}`, `<div class="xeno-sheet-form">
     ${validateReview ? '<p class="xeno-hint">请核对分类、名称和绘图标签。皮躯、肉躯和服饰可以收入衣柜；异构道具可确认效果后上架商城。</p>' : stocking ? '<p class="xeno-hint">完全手动填写，直接上架为未购买商品，不调用文字模型或自动绘图，不扣钱包。无需编写 XML；上架后可在商品卡上传图片，也可另行选择生图。</p>'
@@ -86,6 +91,15 @@ export function openItemEditor(ctx, {item = null, category = 'skin_suit', destin
     ${!creating ? `<label class="xeno-field-inline"><span>在商店展示</span><input type="checkbox" data-item-listed ${value.listed !== false ? 'checked' : ''}></label>` : ''}
     <div class="actions"><button type="button" class="secondary" data-editor-close>取消</button>${validateReview ? '<button type="button" class="secondary" data-editor-save="wardrobe"' + (value.category === 'consumable' ? ' hidden disabled' : '') + '>收入衣柜</button>' : ''}<button type="button" class="primary" data-editor-save>${stocking ? '直接上架' : creating ? '收入衣柜' : '保存设定'}</button></div>
   </div>`);
+  if (voiceEdit) {
+    // Remember removal even when an identical item is recreated under the same ID.
+    const target = xeno.wardrobeTarget;
+    d.onClose(api.subscribe(event => {
+      const state = event.type === 'settings' && event.state?.xeno;
+      if (state && (state.wardrobeTarget !== target ||
+          !state.items.some(i => i.id === value.id && (scope === 'editor' ? i.owned : i.listed !== false)))) expired = true;
+    }));
+  }
   const readField = key => d.body.querySelector(`[data-item="${key}"]`)?.value?.trim() || '';
   const writeField = (key, nextVal, overwrite = true) => {
     if (nextVal === undefined || nextVal === null || nextVal === '') return false;
@@ -158,10 +172,21 @@ export function openItemEditor(ctx, {item = null, category = 'skin_suit', destin
     const voice = event.target.closest('[data-editor-voice]');
     if (voice) {
       const picker = voice.dataset.editorVoice === 'list' ? openItemVoiceListPicker : openVoicePoolPickerDialog;
+      const edit = voiceEdit;
       picker(ctx, {currentValue: currentVoice, async onSelect(ref, label) {
-        currentVoice = ref; voiceChanged = true;
-        if (!creating) await api.xenoAct('saveItem', {id: value.id, voiceRole: ref});
-        d.body.querySelector('[data-item-voice-label]').textContent = label || '未绑定，使用本体音色';
+        if (!d.live) return;
+        try {
+          if (creating) draftVoiceChanged = true;
+          else {
+            if (expired || edit !== voiceEdit) throw Error('装备已变化，请重新打开编辑');
+            const saved = await api.xenoAct('saveItem', {id:value.id, voiceRole:ref, voiceEdit:edit});
+            if (!d.live || expired || edit !== voiceEdit) return;
+            const updated = saved.items.find(i => i.id === value.id);
+            voiceEdit = {...edit, signature:wardrobeVoiceSignature(saved,updated,scope)};
+          }
+          currentVoice = ref;
+          d.body.querySelector('[data-item-voice-label]').textContent = label || '未绑定，使用本体音色';
+        } catch (error) {ctx.notify(error.message, {error:true});}
       }});
       return;
     }
@@ -205,7 +230,7 @@ export function openItemEditor(ctx, {item = null, category = 'skin_suit', destin
         drawPrompt: normalizeCharacterDrawPrompt(splitPrompts.drawPrompt),
         organDrawPrompt: splitPrompts.organDrawPrompt ? normalizeOrganDrawPrompt(splitPrompts.organDrawPrompt) : '',
         ...(kind === 'consumable' ? {effectKind: read('effectKind')} : {}),
-        ...(voiceChanged ? {voiceRole: currentVoice} : {})};
+        ...(draftVoiceChanged ? {voiceRole: currentVoice} : {})};
       let saved;
       if (toMall) {
         const priceText = read('price'), price = Number(priceText);
@@ -213,6 +238,7 @@ export function openItemEditor(ctx, {item = null, category = 'skin_suit', destin
         saved = api.xenoAct('stockItem', {...patch, category: kind, price});
       } else if (creating) saved = api.xenoAct('registerItem', {...patch, category: kind});
       else {
+        if (expired || (voiceEdit && api.statusVisit() !== voiceEdit.visit)) throw Error('聊天或装备已变化，请重新打开编辑');
         const price = Number(read('price'));
         if (!Number.isFinite(price) || price < 0 || price > 999999) throw Error('售价应为 0–999999');
         saved = api.xenoAct('saveItem', {...patch, price, listed: d.body.querySelector('[data-item-listed]').checked});
