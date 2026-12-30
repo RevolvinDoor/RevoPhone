@@ -4,9 +4,11 @@
 // are the same as without it), and the line plays through a phone's narrow band, or close and with the echo of a
 // voice heard inside one's head. Calls in the phone's 电话 App always sound like a phone.
 
+// Recognize complete cues, never substrings of an acting direction. Older Chinese
+// presets also use a space after the cue. Spaces inside English prose are not delimiters.
 const WORDS = [
-  ['inner', /心声|内心独白|内心|心里话|独白|inner ?voice|inner ?thoughts?/gi],
-  ['phone', /电话里|电话|通话|听筒|对讲机|over the phone|on the phone|phone call|telephone|phone/gi],
+  ['inner', /^(?:(?:心声|内心独白|内心|心里话|独白)(?=\s|$)|inner ?(?:voice|thoughts?)$)/i],
+  ['phone', /^(?:(?:电话里|电话|通话|听筒|对讲机)(?=\s|$)|(?:over the phone|on the phone|phone call|telephone|phone)$)/i],
 ];
 const EDGES = /^[\s·・|,，、:：/\\\-—_()（）]+|[\s·・|,，、:：/\\\-—_()（）]+$/g;
 export const VOICE_EFFECTS = Object.freeze({phone: '电话', inner: '心声'});
@@ -14,8 +16,18 @@ export const VOICE_EFFECTS = Object.freeze({phone: '电话', inner: '心声'});
 /** {effect: 'phone' | 'inner' | '', emotion: what is left for the engine (calm when only the word was there)}. */
 export function voiceEffect(emotion) {
   const raw = String(emotion ?? '');
-  let effect = '', rest = raw;
-  for (const [name, re] of WORDS) { re.lastIndex = 0; if (re.test(rest)) { effect ||= name; rest = rest.replace(re, ' '); } }
+  let effect = '';
+  let rest = raw.split(/(\[[^\[\]]*\]|【[^【】]*】|[·・|,，、:：/\\\-—_()（）])/).map(part => {
+    const wrapped = (part.startsWith('[') && part.endsWith(']')) || (part.startsWith('【') && part.endsWith('】'));
+    const cue = (wrapped ? part.slice(1, -1) : part).trim();
+    for (const [name, re] of WORDS) {
+      const match = re.exec(cue);
+      if (!match || (wrapped && match[0] !== cue)) continue;
+      if (!effect || name === 'inner') effect = name;
+      return cue.slice(match[0].length);
+    }
+    return part;
+  }).join('');
   if (!effect) return {effect: '', emotion: raw};
   rest = rest.replace(/\s+/g, ' ').replace(EDGES, '').replace(/[·・]\s*[·・]+/g, '·').trim();
   return {effect, emotion: rest || 'calm'};
