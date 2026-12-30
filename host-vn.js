@@ -131,6 +131,15 @@ export function visibleStoryPages(box,{id,speaker='',lines=[],marker}={}) {
     }
     text = '';
   };
+  const shown = node => visible(node) && (node.tagName!=='DETAILS' || node.open);
+  // Zoom buttons contribute only images. Check wrappers too, without reading button labels.
+  function walkPictures(button, utterance) {
+    for (const child of button.childNodes) {
+      if (child.nodeType!==1) continue;
+      if (child.tagName==='IMG') walk(child,utterance);
+      else if (shown(child)) walkPictures(child,utterance);
+    }
+  }
   function walk(node, utterance = false) {
     if (node.nodeType===3) {
       if (node.parentElement.ownerDocument.defaultView.getComputedStyle(node.parentElement).fontSize==='0px') {
@@ -139,13 +148,13 @@ export function visibleStoryPages(box,{id,speaker='',lines=[],marker}={}) {
       return;
     }
     if (node.nodeType!==1) return;
-    if (!visible(node) || (node.tagName==='DETAILS' && !node.open)) {
+    if (!shown(node)) {
       if (utterance && compact(node.textContent)) concealed = true;
       return;
     }
     if (node.matches(IGNORE)) {
       if (node.matches('button.sttts-pic-zoom') && node.closest('[data-sttts-pic]')?.dataset.stttsToken === marker) {
-        for (const image of node.querySelectorAll('img')) walk(image,utterance);
+        walkPictures(node,utterance);
       }
       return;
     }

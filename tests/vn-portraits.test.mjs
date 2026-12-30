@@ -161,7 +161,7 @@ test('删除进行中不能把刚删的图片绑定成立绘', async () => {
   assert.equal(findVnPortrait(api.getState().xeno.vnSprites,'card',scope.name),undefined);
 });
 
-test('视觉小说只分镜已渲染文字和图，部分隐藏的台词无法交给配音', () => {
+function storyDom() {
   const doc = {baseURI:'https://example.test/',defaultView:{getComputedStyle:el=>({
     display:'block',visibility:'visible',opacity:'1',overflowX:'visible',overflowY:'visible',transform:'none',fontSize:'16px',...el.styles
   })}};
@@ -174,6 +174,11 @@ test('视觉小说只分镜已渲染文字和图，部分隐藏的台词无法�
     for (const child of children) child.parentElement = node;
     return node;
   };
+  return {element,text};
+}
+
+test('视觉小说只分镜已渲染文字和图，部分隐藏的台词无法交给配音', () => {
+  const {element,text} = storyDom();
   const hidden = element('SPAN',[text('秘密')],{},{display:'none'});
   const translation = element('SPAN',[text('外面'),hidden],{'data-sttts-translation':''});
   const wave = element('SPAN',[translation],{'data-sttts-token':'own','data-sttts-line':'0'});
@@ -187,6 +192,24 @@ test('视觉小说只分镜已渲染文字和图，部分隐藏的台词无法�
   assert.equal(steps[1].audio,null);
   assert.deepEqual(steps.map(({kind})=>kind),['narrate','say','bg','narrate']);
   assert.doesNotMatch(JSON.stringify(steps),/秘密|hidden\.png/);
+});
+
+test('视觉小说不穿透正文图片按钮内的折叠区或隐藏容器，展开后按原顺序显示', () => {
+  const {element,text} = storyDom();
+  const image = src=>element('IMG',[],{src});
+  const folded = element('DETAILS',[text('展开图片'),image('/folded.png')]);
+  const hidden = element('SPAN',[image('/hidden.png')],{},{opacity:'0'});
+  const zoom = element('BUTTON',[folded,hidden]);
+  const box = element('SPAN',[zoom],{'data-sttts-token':'own','data-sttts-pic':'0'});
+  zoom.matches = selector=>selector==='button.sttts-pic-zoom' || selector.split(',').includes('button');
+  zoom.closest = selector=>selector==='[data-sttts-pic]' ? box : null;
+  zoom.querySelectorAll = selector=>selector==='img' ? [folded.childNodes[1],hidden.childNodes[0]] : [];
+  const pages = ()=>visibleStoryPages(box,{marker:'own',id:1});
+  assert.deepEqual(pages(),[]);
+  folded.open = true;
+  assert.deepEqual(pages(),[{id:1,image:'https://example.test/folded.png'}]);
+  hidden.styles.opacity = '1';
+  assert.deepEqual(pages().map(row=>row.image),['https://example.test/folded.png','https://example.test/hidden.png']);
 });
 
 test('立绘向绘图工作台提供构图和角色词，旧种子只在同引擎和模型复用', () => {
