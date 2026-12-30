@@ -5,6 +5,7 @@ import {freshState} from '../core/state.js';
 import {normalizeRoute} from '../core/routes.js';
 import {parsePictures} from '../core/draw.js';
 import {createPictureHost} from '../host-pictures.js';
+import {createVisualNovel} from '../host-vn.js';
 import {createRenderQueue,runRenderJobs} from '../core/render-queue.js';
 
 const line={role:'林',emotion:'平静',text:'你好',translation:'你好'};
@@ -118,4 +119,57 @@ test('一项状态查询失败时等待其他在途查询结束再释放这一�
   const checked=assert.rejects(running,/read failed/).then(()=>{settled=true;});
   await turn();assert.equal(started,4);assert.equal(settled,false);
   gate.resolve();await checked;assert.equal(started,4);
+});
+
+test('视觉小说只合并自己的语音装饰刷新，保留舞台状态、独立楼层刷新和普通播放',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {player,state}=voiceFixture(), chat=[{mes:'旁白。'}], phases=[], passes=[];
+  state.narration.vnVoices={card:'lin'};
+  const text={nodeType:3,nodeValue:chat[0].mes};
+  const box={nodeType:1,tagName:'DIV',dataset:{},childNodes:[text],matches:()=>false,
+    closest:()=>({getAttribute:()=> '0'}),querySelector:()=>null,getAttribute:()=>null};
+  text.parentElement=box;
+  const doc=box.ownerDocument={querySelectorAll:()=>[box],querySelector:()=>box,getElementById:()=>null,
+    defaultView:{getComputedStyle:()=>({opacity:'1',transform:'none'}),cancelAnimationFrame(){},clearTimeout(){}}};
+  let stage, listener;
+  const host=createVisualNovel({doc,context:()=>({chat}),messageLines:()=>[],marker:'test',
+    backend:{player,cardState:()=>state,cardKey:()=> 'card',subscribe(fn){listener=fn;return ()=>{listener=null;};}},
+    loadStage:async()=>({openVnStage(options){
+      stage=options;
+      return {status:phase=>phases.push(phase),close(){options.voice.stop();options.onClose(null);}};
+    }})});
+  const queue=createRenderQueue(only=>passes.push(only));
+  t.after(()=>queue.dispose());
+  const render=()=>queue.schedule();
+  // As in TTSBackend, status runs before the stage receives its playback event.
+  player.change=value=>{
+    if(!host.deferPlaybackRender(render))render();
+    listener?.({type:'playback',...value});
+  };
+  player.unlockAndRun=()=>{};
+  const tick=async()=>{t.mock.timers.tick(50);await turn();};
+  await host.open('first');
+  const narration=stage.source.next().steps[0];
+  for(const step of [narration,{id:0,audio:line,text:line.translation}]){
+    stage.voice.play(step);await tick();
+    player.emit('playing','模拟播放');await tick();
+    player.complete();await tick();
+  }
+  assert.deepEqual(phases,['generating','playing','idle','generating','playing','idle']);
+  assert.deepEqual(passes,[]);
+  queue.schedule([0]);await tick();
+  assert.deepEqual(passes,[new Set([0])]);
+  stage.voice.play(narration);await tick();
+  host.close();await tick();
+  assert.equal(player.phase,'idle');
+  assert.deepEqual(passes,[new Set([0]),null]);
+  await host.open('first');
+  stage.voice.play(stage.source.next().steps[0]);
+  player.start([line]);await tick();
+  assert.equal(passes.length,3);
+  host.close();await tick();
+  assert.equal(player.phase,'generating');
+  const before=passes.length;
+  player.complete();await tick();
+  assert.deepEqual(passes.slice(before),[null]);
 });

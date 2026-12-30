@@ -224,7 +224,7 @@ export function replayOutfit(floors,chat,id,name) {
   return {outfit:entity?.outfit};
 }
 
-export function createVisualNovel({doc = document, context, backend, messageLines, onVoiceStart, marker, notice}) {
+export function createVisualNovel({doc = document, context, backend, messageLines, onVoiceStart, marker, notice, loadStage = () => import('./vn-stage.js')}) {
   let active = null, stageCode, opening = 0;
   const chatKey = ctx => ctx?.getCurrentChatId?.() ?? ctx?.chatId ?? ctx?.chat;
   const generating = ctx => ctx?.streamingProcessor?.isFinished===false || ctx?.isGenerating===true || ctx?.is_generating===true;
@@ -270,7 +270,7 @@ export function createVisualNovel({doc = document, context, backend, messageLine
     if (start<0) throw Error('该楼层没有可播放正文');
     let state = backend.cardState();
     if (state.general.voiceEnabled!==false && state.narration.vnPlayback?.voice) unlockAudio();
-    const {openVnStage} = await (stageCode ||= import('./vn-stage.js').catch(error=>{stageCode=null;throw error;}));
+    const {openVnStage} = await (stageCode ||= loadStage().catch(error=>{stageCode=null;throw error;}));
     if (request!==opening || key!==chatKey(context()) || card!==backend.cardKey()) return false;
     active?.stage.close(false);
 
@@ -313,10 +313,22 @@ export function createVisualNovel({doc = document, context, backend, messageLine
       return null;
     }
 
+    // start/stop emit synchronously while changing the shared player's epoch.
+    let controllingVoice = false, renderOnClose;
+    const ownsVoice = () => voiceEpoch!==null && player.epoch===voiceEpoch;
+    function controlVoice(action) {
+      controllingVoice = true;
+      try { action(); } finally { controllingVoice = false; }
+    }
+    function deferPlaybackRender(render) {
+      if (!controllingVoice && !ownsVoice()) return false;
+      renderOnClose = render;
+      return true;
+    }
     function stopAudio() {
-      const owned = voiceEpoch!==null && player.epoch===voiceEpoch;
+      const owned = ownsVoice();
       voiceEpoch = null;
-      if (owned) player.stop();
+      if (owned) controlVoice(()=>player.stop());
       stage?.status('idle');
     }
     function playback(event) {
@@ -335,7 +347,7 @@ export function createVisualNovel({doc = document, context, backend, messageLine
         if (!line) {if (manual) notice('本页没有可播放语音');return;}
         onVoiceStart?.();
         const config = line.narration ? {...state,narration:{...state.narration,voice:'role'}} : state;
-        player.start([line],()=>consistent(step.id),config);
+        controlVoice(()=>player.start([line],()=>consistent(step.id),config));
         voiceEpoch = player.epoch;
         playback({type:'playback',...player.snapshot()});
       } catch(error) {if (manual) notice(error.message);}
@@ -421,11 +433,12 @@ export function createVisualNovel({doc = document, context, backend, messageLine
         win.cancelAnimationFrame(refresh);
         win.clearTimeout(endTimer);
         unsubscribe?.();
+        renderOnClose?.();
         for (const url of photos.values()) if (typeof url==='string' && url) URL.revokeObjectURL(url);
         if (id!=null) boxFor(id)?.scrollIntoView({block:'center'});
       }
     });
-    active={stage,rendered:queueUpdate,ended(){
+    active={stage,deferPlaybackRender,rendered:queueUpdate,ended(){
       queueUpdate();
       win.clearTimeout(endTimer);
       endTimer = win.setTimeout(()=>{if (valid()) stage.more(); if (!generating(context())) stage.failed();},800);
@@ -445,6 +458,7 @@ export function createVisualNovel({doc = document, context, backend, messageLine
   }
 
   return {open,close:()=>{opening++;active?.stage.close(false);},back:()=>active?.stage.backAction(),
+    deferPlaybackRender:render=>active?.deferPlaybackRender(render),
     rendered:()=>active?.rendered(),ended:()=>active?.ended(),choices:()=>floors().map(({id,message})=>({id,name:message.name || ''})),
     narrators:()=>narrators(backend.cardState(),backend.cardKey()),selectNarrator};
 }
