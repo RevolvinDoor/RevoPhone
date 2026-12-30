@@ -118,6 +118,77 @@ test('快速切走再切回时旧单击已取消，其他楼层的切换不影�
 function deferred(){let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve};}
 const turn=()=>new Promise(setImmediate);
 
+function drawFixture(t) {
+  const subscriptions=[],prompts=[],queued=[],uploads=[],saves=[];
+  const backend={drawReady:()=>true,drawQuote:()=>({free:false}),base64:async()=>'mock',
+    naiSubscription(){const gate=deferred();subscriptions.push(gate);return gate.promise;},
+    async generateImage(input){queued.push(input);return {blob:new Blob(['fake']),seed:queued.length,params:{}};}};
+  let redo;
+  const {host,ctx,state,placeholders}=pictureFixture(t,{backend,
+    viewImage:({actions})=>{redo=actions.find(a=>a.label==='重画').run;}});
+  Object.assign(state.draw,{engine:'nai',enabled:true,auto:false});
+  ctx.getRequestHeaders=()=>({});ctx.saveChat=async()=>saves.push(ctx.chatId);
+  const previous=Object.getOwnPropertyDescriptor(globalThis,'confirm');
+  Object.defineProperty(globalThis,'confirm',{configurable:true,value:text=>{prompts.push(text);return !backend.decline;}});
+  t.after(()=>{if(previous)Object.defineProperty(globalThis,'confirm',previous);else delete globalThis.confirm;});
+  t.mock.method(globalThis,'fetch',async endpoint=>{
+    uploads.push(endpoint);return {ok:true,json:async()=>({path:'/image-'+uploads.length+'.png'})};
+  });
+  function click(index=0,action='draw') {
+    const box=placeholders[0][index];box.closest=()=>({getAttribute:()=>'1'});
+    const button={dataset:{stttsPicAction:action},closest:()=>box};
+    host.click({target:{closest:()=>button},preventDefault(){}});
+  }
+  return {subscriptions,prompts,queued,uploads,saves,backend,ctx,click,redo:()=>redo(),
+    record:()=>ctx.chat[1].extra?.sttts_pics?.[placeholders[0][0].dataset.stttsHash]};
+}
+
+test('正文插图连点只检查和确认一次，完成后重画可追加一版',async t=>{
+  const f=drawFixture(t);
+  f.click();f.click();f.click();
+  assert.equal(f.subscriptions.length,1);
+  f.subscriptions[0].resolve();await turn();
+  assert.equal(f.prompts.length,1);assert.match(f.prompts[0],/Anlas/);
+  assert.equal(f.queued.length,1);assert.equal(f.queued[0].allowPaid,true);
+  assert.deepEqual(f.uploads,['/api/images/upload']);assert.deepEqual(f.saves,['fixture']);
+  assert.equal(f.record().versions.length,1);
+  f.click(0,'zoom');f.redo();f.redo();
+  assert.equal(f.subscriptions.length,2);
+  f.subscriptions[1].resolve();await turn();
+  assert.equal(f.prompts.length,2);assert.equal(f.queued.length,2);
+  assert.deepEqual(f.record().versions.map(v=>v.url),['/image-1.png','/image-2.png']);
+  assert.equal(f.record().index,1);
+});
+
+test('正文插图不同标签独立检查，取消确认或绘图失败后可重试，免费请求不授权付费',async t=>{
+  const f=drawFixture(t);
+  f.click();f.click(1);
+  assert.equal(f.subscriptions.length,2);
+  f.backend.decline=true;f.subscriptions[0].resolve();await turn();
+  assert.equal(f.queued.length,0);
+  f.backend.drawQuote=()=>({free:true});
+  f.subscriptions[1].resolve();await turn();
+  assert.equal(f.queued.length,1);assert.match(f.queued[0].prompt,/room/);
+  const draw=f.backend.generateImage;
+  f.backend.generateImage=async()=>{throw Error('模拟失败');};
+  f.click();f.subscriptions[2].resolve();await turn();
+  assert.equal(f.record(),undefined);
+  f.backend.generateImage=draw;
+  f.click();f.subscriptions[3].resolve();await turn();
+  assert.equal(f.queued.length,2);assert.match(f.queued[1].prompt,/park/);
+  assert.equal(f.prompts.length,1);assert.ok(f.queued.every(job=>!job.allowPaid));
+});
+
+test('正文插图等订阅时切换 swipe 不在新版本确认，回到原版可重试',async t=>{
+  const f=drawFixture(t),message=f.ctx.chat[1];
+  message.swipe_id=0;f.click();message.swipe_id=1;f.click();
+  f.subscriptions[0].resolve();await turn();
+  assert.deepEqual(f.prompts,[]);assert.deepEqual(f.queued,[]);
+  f.subscriptions[1].resolve();await turn();
+  message.swipe_id=0;f.click();f.subscriptions[2].resolve();await turn();
+  assert.equal(f.queued.length,2);assert.notEqual(f.queued[0].key,f.queued[1].key);
+});
+
 function rewriteFixture(t,legacy=false) {
   let run,answer;
   const events=[], notices=[];

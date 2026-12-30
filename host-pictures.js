@@ -35,6 +35,7 @@ const versionsOf = record => !record ? [] : Array.isArray(record.versions) ? rec
 export function createPictureHost({context, redrawMessage = (id, message) => context().updateMessageBlock?.(id, message), settings, backend, marker, scheduleRender, openDraw, notice, voice = null, phone = null, speakers = () => [], voiced: lined = () => {},
   viewImage = openImageViewer, editPrompt = editTags}) {
   const jobs = new Map(); // queue key -> {state: 'generating'|'error', message}
+  const pendingDraws = new Set(); // Reserve the picture before subscription lookup, through upload and save.
   const folds = new Map();
   const deleting = new Set();
   const foldKey = (id, message, tag, chat = getActiveChatKey(context)) => JSON.stringify([chat, id, message.swipe_id ?? 0, tag.hash]);
@@ -90,11 +91,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   }
 
   /** Asks before spending Anlas (or paying for a GPT picture). Returns 'free', 'paid' or false (declined, or no key). */
-  async function allowed(interactive) {
+  async function allowed(interactive, current) {
     if (!backend.drawReady()) { if (interactive) notice(backend.drawMissing() + '，请在小手机的引擎卡包里填写'); return false; }
     const engine = settings().draw.engine;
     // Through a relay counted as Opus, a subscription it does not pass on is expected, not worth a notice.
     if (engine === 'nai') try { await backend.naiSubscription(); } catch (error) { const relay = settings().draw.relay; if (!relay.url&&interactive)notice(error.message);else backend.reportDiagnostic?.('绘图订阅查询',{message:error.message,drawStillAvailable:true},'warn'); }
+    if (current && !current()) return false;
     const quote = backend.drawQuote();
     if (quote.free === true) return 'free';
     if (!interactive) return false;
@@ -106,12 +108,13 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   async function generate(id, tag, {interactive = false, permission = null} = {}) {
     const ctx = context(), message = ctx.chat[id], key = jobKey(id, tag);
     const current = revision(id);
-    if (!message || jobs.get(key)?.state === 'generating') return;
-    permission ??= await allowed(interactive);
-    if (!permission || !current()) return;
-    jobs.set(key, {state: 'generating'});
-    scheduleRender();
+    if (!message || pendingDraws.has(key)) return;
+    pendingDraws.add(key);
     try {
+      permission ??= await allowed(interactive, current);
+      if (!permission || !current()) return;
+      jobs.set(key, {state: 'generating'});
+      scheduleRender();
       const inputs = storyPictureInputs(settings(), context().chat, id, tag);
       const result = await backend.generateImage({...inputs, allowPaid: permission === 'paid', name: 'chat', key, label: '正文图片 · ' + tag.prompt.slice(0, 24)});
       if (!current()) { jobs.delete(key); return; }
@@ -128,6 +131,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       jobs.delete(key);
     } catch (error) {
       if (error.cancelled) jobs.delete(key); else { jobs.set(key, {state: 'error', message: error.message}); if (settings().general.hideStoryWaves) notice(error.message); }
+    } finally {
+      pendingDraws.delete(key);
     }
     scheduleRender();
   }
