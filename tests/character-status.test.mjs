@@ -369,3 +369,56 @@ test('剧情变化与装备核对只标明提及，排除其他角色、否认�
   assert.match(html,/提及 · 正文 #1 · 披肩落在椅上。/);
   view.dispose();
 });
+
+test('穿戴已有单品确认期间核对装备、同栏、形态和聊天，其他栏变化不阻止穿戴', async () => {
+  const {b,api,act,read,guest} = roleFixture();
+  b.settings.xeno.items.push(...['chosen','other','third'].map(id => ({
+    id, name:id==='chosen'?'旅行外套':'同款外套', category:'apparel', slot:'outerwear', summary:'蓝色', owned:true
+  })), {id:'hat', name:'帽子', category:'apparel', slot:'accessories', owned:true});
+  const equip = itemId => act('equipItem',{targetKey:guest.name,itemId});
+  equip('other');
+  const person = () => read().xeno.targets[0];
+  const clicks = [], notices = [], doc = {createElement:()=>root,addEventListener(){}};
+  const root = {dataset:{},ownerDocument:doc,contains:Boolean,querySelectorAll:()=>[],querySelector:()=>null,
+    addEventListener(type,fn){if(type==='click') clicks.push(fn);}};
+  let link, accept;
+  const view = characterStatusApp({api:{...api,readWornClothes:async()=>[{name:'外套',category:'apparel',slot:'outerwear'}]},
+    doc,win:{AbortController},notify:msg=>notices.push(msg),
+    dialog(title,html){
+      assert.match(html,/value="chosen"/);
+      return {close(){},body:{querySelector:()=>({value:'chosen'}),addEventListener(type,fn){
+        link=()=>fn({target:{closest:()=>({dataset:{link:'0'}})}});
+      }}};
+    },
+    confirm(title,text){assert.match(text,/陆晴.*旅行外套/);return new Promise(resolve=>{accept=resolve;});}
+  });
+  view.edit(person().id);
+  async function confirmDuring(change) {
+    link=accept=null;
+    const el={dataset:{action:'read-clothes'},matches:()=>false,closest:s=>s==='[data-action]'?el:null};
+    for (const fn of clicks) fn({target:el,preventDefault(){}});
+    await Promise.resolve();
+    const pending=link();
+    assert.ok(accept);
+    change();
+    const revision=b.revision;
+    accept(true);
+    await pending;
+    return b.revision-revision;
+  }
+  for (const change of [
+    ()=>equip('third'),
+    ()=>{b.settings.xeno.items.find(item=>item.id==='chosen').summary='绿色';},
+    ()=>{b.settings.xeno.targets[0].currentBody='另一形态';},
+    ()=>{b.xenoChatEpoch+=2;},
+    ()=>view.edit('__protagonist__')
+  ]) {
+    assert.equal(await confirmDuring(change),0);
+    assert.equal(person().outfit.outerwearItemId,'third');
+    assert.match(notices.pop(),/重新/);
+  }
+  view.edit(person().id);
+  assert.equal(await confirmDuring(()=>equip('hat')),1);
+  assert.deepEqual([person().outfit.outerwearItemId,person().outfit.accessoriesItemId],['chosen','hat']);
+  view.dispose();
+});

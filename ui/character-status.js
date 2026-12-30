@@ -2,7 +2,7 @@ import {openItemEditor} from './xeno-item-editor.js';
 import {createView, esc, heading, help} from './common.js';
 import {icon} from './icons.js';
 import {roleTypeOf} from '../core/routes.js';
-import {effectiveEntityView,itemOccupant} from '../core/xeno.js';
+import {effectiveEntityView,getEntity,itemOccupant} from '../core/xeno.js';
 import {STATUS_FIELDS, STATUS_OUTFIT_FIELDS, LOWER_BODY_FIELDS, lowerBodyStates, statusValue} from '../core/character-status.js';
 
 function evidenceHint(evidence) {
@@ -133,13 +133,14 @@ export function characterStatusApp(ctx) {
     }
     if (el.dataset.action === 'read-clothes') {
       if (reading) return;
-      const id = selected, chat = api.statusChatKey();
+      const id = selected, chat = api.statusChatKey(), visit = api.statusVisit?.();
       const validateReview = (name, shortName) => {
         const xeno = api.getState().xeno;
         if (disposed || selected !== id || chat !== api.statusChatKey() || !entities(xeno).some(entity => entity.id === id)) throw Error('聊天或角色已切换，请重新读取');
         const names = [name, shortName].filter(Boolean).map(value => value.trim().toLowerCase());
         if (names.length && xeno.items.some(item => (item.owned || item.listed) && [item.name, item.shortName].some(alias => alias && names.includes(alias.trim().toLowerCase()))))
           throw Error('衣柜或商城里已有同名物品，请核对名称');
+        return xeno;
       };
       reading = true; v.refresh();
       try {
@@ -168,7 +169,7 @@ export function characterStatusApp(ctx) {
             const button = event.target.closest('[data-draft],[data-link]');
             if (!button) return;
             try {
-              validateReview();
+              const fresh = validateReview();
               if (button.dataset.draft!==undefined) {
                 list.close(true); review(drafts[Number(button.dataset.draft)]); return;
               }
@@ -177,9 +178,25 @@ export function characterStatusApp(ctx) {
               const old = state.items.find(item=>item.id===itemId);
               if (!old) throw Error('请先选择衣柜中的单品');
               const person = current(state);
+              const targetKey = id==='__protagonist__' ? id : person.name;
+              // Only the chosen piece, wearer, form and replaced slot belong to this confirmation.
+              const signature = xeno => {
+                const wearer = getEntity(xeno,targetKey);
+                const piece = xeno.items.find(item=>item.id===itemId);
+                if (wearer?.id!==id || !piece?.owned || itemOccupant(xeno,itemId) || api.statusVisit?.()!==visit)
+                  throw Error('聊天、角色或单品已变化，请重新读取');
+                const slot = piece.category==='apparel' ? (STATUS_OUTFIT_FIELDS.includes(piece.slot) ? piece.slot : 'outerwear') : null;
+                return JSON.stringify([piece,wearer.name,wearer.databaseCurrentBody || wearer.currentBody,
+                  wearer.livingMount.layers,slot && statusValue(wearer,slot),slot && wearer.statusLocks?.[slot]]);
+              };
+              const expected = signature(state);
+              const checkEquip = xeno => {
+                if (signature(xeno)!==expected) throw Error('装备、形态或衣物已变化，请重新读取');
+              };
+              checkEquip(fresh);
               if (!await ctx.confirm('穿戴已有单品？',`让${person.name || '主角'}穿戴「${old.name}」，按衣柜规则替换对应衣物或叠加穿戴，不新增物品。`)) return;
-              validateReview();
-              await api.xenoAct('equipItem',{targetKey:id==='__protagonist__' ? id : person.name,itemId,chatKey:chat});
+              checkEquip(validateReview());
+              await api.xenoAct('equipItem',{targetKey,itemId,chatKey:chat});
               list.close(true);drafts.splice(i,1);if (drafts.length) choose();
             } catch (error) {ctx.notify(error.message,{error:true});}
           });
