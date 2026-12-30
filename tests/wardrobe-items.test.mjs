@@ -123,7 +123,7 @@ function backendFixture() {
 function pendingWardrobeAction(action, setup, category='skin_suit', dialog, upload) {
   const settings = freshState();
   settings.xeno.protagonist.name = '旅人';
-  settings.xeno.items.push({id:'outer', name:'星霜', category, owned:true});
+  settings.xeno.items.push({id:'outer', name:'星霜', category, owned:action!=='upload-mall-img'});
   const b = new TTSBackend({settings, library:{listPhotos:async()=>[]}});
   b.apps = new MemoryStore();
   b.chats.exportThreads = b.chats.list = b.moments.list = async()=>[];
@@ -135,13 +135,13 @@ function pendingWardrobeAction(action, setup, category='skin_suit', dialog, uplo
   const clicks = [], notices = [], decision = Promise.withResolvers();
   const doc = {activeElement:null, createElement:()=>root, addEventListener() {}};
   const root = {dataset:{}, ownerDocument:doc, contains:Boolean, querySelectorAll:()=>[],
-    querySelector:s=>s==='#wardrobe-item-file' ? upload?.input : null,
+    querySelector:s=>upload && s==='#'+upload.input.dataset.change ? upload.input : null,
     addEventListener(type, fn) {
       if (type==='click') clicks.push(fn);
       if (type==='change' && upload) upload.change=fn;
     }};
   if (upload) b.persistXenoImage=async()=>{};
-  const app = action === 'delete-mall-item' ? mallApp : wardrobeApp;
+  const app = action === 'delete-mall-item' || action === 'upload-mall-img' ? mallApp : wardrobeApp;
   if (action==='pick-item-list-voice') b.providers.voices = async()=>({voices:[{id:'v1',name:'测试音色'}]});
   const view = app({doc, win:{AbortController,...upload?.win}, api, dialog, notify:msg=>notices.push(msg), confirm:()=>decision.promise});
   const click = dataset => {
@@ -160,10 +160,10 @@ function pendingWardrobeAction(action, setup, category='skin_suit', dialog, uplo
 }
 
 const compressed = 'data:image/jpeg;base64,QUJD';
-function pendingWardrobeUpload() {
+function pendingItemUpload(app='wardrobe') {
   let decode, opened = false;
   const upload = {
-    input:{click() {opened=true;}, dataset:{change:'wardrobe-item-file'}, files:[new Blob(['test'])],
+    input:{click() {opened=true;}, dataset:{change:app+'-item-file'}, files:[new Blob(['test'])],
       closest(s) {return s==='[data-change]' ? this : null;}},
     win:{
       FileReader:class {readAsDataURL() {this.result='data:image/png;base64,QUJD'; this.onload();}},
@@ -171,7 +171,7 @@ function pendingWardrobeUpload() {
       document:{createElement:()=>({getContext:()=>({fillRect(){},drawImage(){}}),toDataURL:()=>compressed})}
     }
   };
-  const pending = pendingWardrobeAction('upload-item-img', ()=>'outer','skin_suit',null,upload);
+  const pending = pendingWardrobeAction(app==='mall' ? 'upload-mall-img' : 'upload-item-img', ()=>'outer','skin_suit',null,upload);
   assert.ok(opened);
   upload.change({target:upload.input});
   assert.equal(typeof decode,'function');
@@ -179,7 +179,7 @@ function pendingWardrobeUpload() {
 }
 
 test('衣柜上传图片在压缩期间删除单品后不得复活或写入图片',async()=>{
-  const {b,act,id,notices,complete} = pendingWardrobeUpload();
+  const {b,act,id,notices,complete} = pendingItemUpload();
   act('deleteItem',{itemId:id});
   await complete();
   assert.deepEqual(b.settings.xeno.items.filter(i=>i.id===id).map(i=>i.name),[]);
@@ -187,28 +187,33 @@ test('衣柜上传图片在压缩期间删除单品后不得复活或写入图�
   assert.match(notices[0],/重新选择/);
 });
 
-test('衣柜上传图片拒绝同编号重建、换聊天、换人或图片已更新的过期结果',async()=>{
-  for (const [label,change] of [
-    ['同编号重建',({b,act,id})=>{
-      const original = structuredClone(b.settings.xeno.items.find(i=>i.id===id));
-      act('deleteItem',{itemId:id});
-      act('saveItem',original);
-    }],
-    ['切聊',({b})=>{b.activeChatKey='card:a|B';}],
-    ['换人',({act})=>act('selectWardrobeTarget',{key:'小晴'})],
-    ['新图',({act,id})=>act('saveItem',{id,imageData:'data:image/jpeg;base64,REVG'})]
-  ]) {
-    const pending = pendingWardrobeUpload(), {b,notices,complete} = pending;
-    change(pending);
-    const before = structuredClone(b.cardState().xeno);
-    await complete();
-    assert.match(notices[0],/重新选择/,label);
-    assert.deepEqual(b.cardState().xeno,before,label);
-  }
-});
+for (const [app,label] of [['wardrobe','衣柜上传图片'], ['mall','商城上传主图']]) {
+  test(label+'拒绝同编号重建、换聊天或图片已更新的过期结果',async()=>{
+    const changes = [
+      ['同编号重建',({b,act,id})=>{
+        const original = structuredClone(b.settings.xeno.items.find(i=>i.id===id));
+        act('deleteItem',{itemId:id});
+        act('saveItem',original);
+      }],
+      ['切聊',({b})=>{b.activeChatKey='card:a|B';}],
+      ['新图',({act,id})=>act('saveItem',{id,imageData:'data:image/jpeg;base64,REVG'})]
+    ];
+    if (app==='wardrobe') changes.push(['换人',({act})=>act('selectWardrobeTarget',{key:'小晴'})]);
+    else changes.push(['删除',({act,id})=>act('deleteItem',{itemId:id})],
+      ['下架',({act,id})=>act('saveItem',{id,listed:false})]);
+    for (const [scenario,change] of changes) {
+      const pending = pendingItemUpload(app), {b,notices,complete} = pending;
+      change(pending);
+      const before = structuredClone(b.cardState().xeno);
+      await complete();
+      assert.match(notices[0],/重新选择/,scenario);
+      assert.deepEqual(b.cardState().xeno,before,scenario);
+    }
+  });
+}
 
 test('衣柜上传图片保留压缩期间的描述修改和手动穿戴',async()=>{
-  const {b,act,id,targetKey,notices,complete} = pendingWardrobeUpload();
+  const {b,act,id,targetKey,notices,complete} = pendingItemUpload();
   act('saveItem',{id,summary:'修改后的描述'});
   act('equipItem',{itemId:id,targetKey});
   await complete();
@@ -217,6 +222,15 @@ test('衣柜上传图片保留压缩期间的描述修改和手动穿戴',async(
   assert.equal(item.summary,'修改后的描述');
   assert.equal(x.protagonist.livingMount.layers[0].itemId,id);
   assert.match(notices[0],/已上传/);
+});
+
+test('商城上传主图允许未购买商品并保留价格和描述更新',async()=>{
+  const {b,act,id,notices,complete} = pendingItemUpload('mall');
+  act('saveItem',{id,price:88,summary:'更新后的说明'});
+  await complete();
+  const item = b.cardState().xeno.items.find(i=>i.id===id);
+  assert.deepEqual([item.imageData,item.owned,item.price,item.summary],[compressed,false,88,'更新后的说明']);
+  assert.match(notices[0],/已更新/);
 });
 
 function pendingItemVoice(initial='', list=false) {

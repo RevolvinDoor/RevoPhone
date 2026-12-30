@@ -8,6 +8,50 @@ import {encodePoolVoiceRef, parsePoolVoiceRef, formatVoiceRoleLabel, buildEntity
 import {encodeBoundVoiceRef} from '../core/xeno-voice.js';
 import {openVoiceListPicker, voicePickerDialog} from './voice-picker.js';
 
+// Capture the item before opening the file picker. A deletion invalidates the pending
+// conversion even if a new listing later has the same ID and identical fields.
+export function itemImageUpload(ctx, view, scope) {
+  const {api} = ctx, mall = scope === 'mall', uploads = new Set();
+  const eligible = item => mall ? item.listed !== false : item.owned;
+  let selected;
+  function observe(event) {
+    const state = event?.type === 'settings' && event.state?.xeno;
+    if (!state) return;
+    for (const upload of uploads) {
+      if ((!mall && state.wardrobeTarget !== upload.edit.targetKey) ||
+          !state.items.some(i=>i.id===upload.id && eligible(i))) uploads.delete(upload);
+    }
+  }
+  function choose(xeno, id) {
+    const item = xeno.items.find(i=>i.id===id && eligible(i));
+    if (!item) return;
+    uploads.delete(selected);
+    const edit = {scope, visit:api.statusVisit(), category:item.category, source:item.source, previous:item.imageData || ''};
+    if (!mall) {
+      edit.targetKey = xeno.wardrobeTarget;
+      edit.wearerId = getEntity(xeno,edit.targetKey)?.id;
+    }
+    selected = {id, name:item.shortName, edit};
+    uploads.add(selected);
+    view.root.querySelector('#'+scope+'-item-file')?.click();
+  }
+  async function change(el) {
+    const file = el.files?.[0], upload = selected;
+    selected = null;
+    el.value = '';
+    if (!upload) return;
+    try {
+      if (!file) return;
+      const imageData = await blobToDataUrl(ctx.win, file);
+      if (view.disposed) return;
+      if (!uploads.has(upload)) throw Error('单品或目标已变化，请重新选择图片');
+      await api.xenoAct('saveItem', {id:upload.id, imageData, imageEdit:upload.edit});
+      ctx.notify(mall ? `已更新「${upload.name}」主图并同步至衣柜` : `已上传「${upload.name}」图片并同步至商城与衣柜`);
+    } finally { uploads.delete(upload); }
+  }
+  return {observe, choose, change};
+}
+
 const ENGINE_LABELS = {
   fish: 'Fish Audio',
   mini: 'MiniMax',

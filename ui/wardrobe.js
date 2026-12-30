@@ -12,7 +12,7 @@ import {getEntity, effectiveEntityView, formatVoiceRoleLabel, resolveWear, itemO
 import {extensionEnabled} from '../core/xeno-wear.js';
 import {clothingItems, OUTFIT_LABELS, wardrobePreview, wardrobeSlotSignature, wardrobeVoiceSignature, wardrobeDiscardSignature} from '../core/wardrobe-sets.js';
 import {openItemEditor} from './xeno-item-editor.js';
-import {blobToDataUrl, generateItemPreview, openVoicePoolPickerDialog, openItemVoiceListPicker, generateEntityPortrait, openEntityPortraitDialog} from './xeno-media.js';
+import {itemImageUpload, generateItemPreview, openVoicePoolPickerDialog, openItemVoiceListPicker, generateEntityPortrait, openEntityPortraitDialog} from './xeno-media.js';
 
 const SLOT_NAMES = {
   skin_suit: '活体皮躯',
@@ -28,20 +28,12 @@ export function wardrobeApp(ctx) {
   let activeTab = 'skin_suit'; // 'skin_suit' | 'flesh_ring' | 'apparel'
   let apparelFilter = 'all'; // 'all' | 'outerwear' | 'underwear' | 'privacyCover' | 'accessories'
   let search = '', tag = '';
-  let uploadTarget;
-  const uploads = new Set();
+  const upload = itemImageUpload(ctx, v, 'wardrobe');
   const drawingIds = new Set();
 
   const xenoState = () => api.getState().xeno;
   const unsubscribe = api.subscribe(e => {
-    // A removed item may be recreated with the same ID and identical fields before decoding ends.
-    if (e?.type === 'settings' && e.state?.xeno) {
-      const state = e.state.xeno;
-      for (const upload of uploads) {
-        if (state.wardrobeTarget !== upload.edit.targetKey || !state.items.some(i=>i.id===upload.id && i.owned))
-          uploads.delete(upload);
-      }
-    }
+    upload.observe(e);
     if (e?.type === 'xeno' || e?.type === 'settings') v.refresh();
   });
   const origDispose = v.dispose.bind(v);
@@ -478,18 +470,7 @@ export function wardrobeApp(ctx) {
       }
       return;
     }
-    if (act === 'upload-item-img') {
-      const item = xeno.items.find(i=>i.id===el.dataset.id && i.owned);
-      if (!item) return;
-      uploads.delete(uploadTarget);
-      uploadTarget = {id:item.id, name:item.shortName, edit:{
-        visit:api.statusVisit(), targetKey, wearerId:entity.id, category:item.category,
-        source:item.source, previous:item.imageData || ''
-      }};
-      uploads.add(uploadTarget);
-      v.root.querySelector('#wardrobe-item-file')?.click();
-      return;
-    }
+    if (act === 'upload-item-img') return upload.choose(xeno, el.dataset.id);
     if (act === 'draw-item-img') {
       const item = xeno.items.find(i => i.id === el.dataset.id);
       if (!item || drawingIds.has(item.id)) return;
@@ -532,21 +513,7 @@ export function wardrobeApp(ctx) {
       await api.xenoAct('selectWardrobeTarget', {key: el.value});
       return;
     }
-    if (el.dataset.change === 'wardrobe-item-file') {
-      const file = el.files?.[0];
-      const upload = uploadTarget;
-      uploadTarget = null;
-      el.value = '';
-      if (!upload) return;
-      try {
-        if (!file) return;
-        const imageData = await blobToDataUrl(ctx.win, file);
-        if (v.disposed) return;
-        if (!uploads.has(upload)) throw Error('衣柜单品或目标已变化，请重新选择图片');
-        await api.xenoAct('saveItem', {id:upload.id, imageData, imageEdit:upload.edit});
-        ctx.notify(`已上传「${upload.name}」图片并同步至商城与衣柜`);
-      } finally { uploads.delete(upload); }
-    }
+    if (el.dataset.change === 'wardrobe-item-file') return upload.change(el);
   });
 
   v.refresh();

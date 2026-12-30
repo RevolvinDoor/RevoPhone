@@ -10,7 +10,7 @@ import {catalogImportPlan} from '../core/catalog-import.js';
 import {createView, esc, heading} from './common.js';
 import {icon} from './icons.js';
 import {getEntity, formatVoiceRoleLabel, activeXenoPreset, xenoPromptEntryText, activeMallPoseEntryId, MALL_POSE_ENTRIES, XENO_PROMPT_DEFAULTS, itemVoiceRef} from '../core/xeno.js';
-import {blobToDataUrl, generateItemPreview, openVoicePoolPickerDialog, openItemVoiceListPicker} from './xeno-media.js';
+import {blobToDataUrl, itemImageUpload, generateItemPreview, openVoicePoolPickerDialog, openItemVoiceListPicker} from './xeno-media.js';
 import {saveFile} from '../download.js';
 import {openItemEditor} from './xeno-item-editor.js';
 import {buildMallRestockRequest, formatMallRestockRequest} from '../core/xeno-restock.js';
@@ -49,12 +49,13 @@ export function mallApp(ctx) {
   let restockImage = '';
   let restockAutoDraw = false;
   let restocking = false;
-  let uploadTargetItemId = '';
+  const upload = itemImageUpload(ctx, v, 'mall');
   const drawingIds = new Set();
 
   const xenoState = () => api.getState().xeno;
   const walletState = () => api.wallet?.() || {balance: 0};
   const unsubscribe = api.subscribe(e => {
+    upload.observe(e);
     if (e?.type === 'xeno' || e?.type === 'wallet' || e?.type === 'settings') v.refresh();
   });
   const origDispose = v.dispose.bind(v);
@@ -556,11 +557,7 @@ export function mallApp(ctx) {
       return;
     }
     if (act === 'clear-restock-img') { restockImage = ''; v.refresh(); return; }
-    if (act === 'upload-mall-img') {
-      uploadTargetItemId = el.dataset.id;
-      v.root.querySelector('#mall-item-file')?.click();
-      return;
-    }
+    if (act === 'upload-mall-img') return upload.choose(xeno, el.dataset.id);
     if (act === 'draw-mall-img') {
       const item = xeno.items.find(i => i.id === el.dataset.id);
       if (!item || drawingIds.has(item.id)) return;
@@ -773,16 +770,7 @@ export function mallApp(ctx) {
       }
       return;
     }
-    if (act === 'mall-item-file') {
-      const file = el.files?.[0];
-      const item = xenoState().items.find(i => i.id === uploadTargetItemId);
-      el.value = '';
-      if (file && item) {
-        const imageData = await blobToDataUrl(ctx.win, file);
-        await api.xenoAct('saveItem', {id: item.id, imageData});
-        ctx.notify(`已更新「${item.shortName}」主图并同步至衣柜`);
-      }
-    }
+    if (act === 'mall-item-file') return upload.change(el);
   });
 
   v.refresh();
