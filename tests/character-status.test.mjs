@@ -423,8 +423,8 @@ test('穿戴已有单品确认期间核对装备、同栏、形态和聊天，�
   view.dispose();
 });
 
-test('外貌编辑保留旧草稿且不覆盖剧情同步，重新打开后可独立保存外貌', async () => {
-  const {b,api,guest,act,read} = roleFixture();
+function statusEditor(field, hero=false) {
+  const fixture=roleFixture(), {api,read}=fixture;
   const clicks = [], notices = [], doc = {createElement:()=>root,addEventListener(){}};
   const root = {dataset:{},ownerDocument:doc,contains:Boolean,querySelectorAll:()=>[],querySelector:()=>null,
     addEventListener(type,fn){if (type==='click') clicks.push(fn);}};
@@ -436,30 +436,79 @@ test('外貌编辑保留旧草稿且不覆盖剧情同步，重新打开后可�
       return {close(){closed=true;},body:{querySelector:()=>input,
         addEventListener(type,fn){save=()=>fn({target:{closest:s=>s==='[data-save]'}});}}};
     }});
-  view.edit(read().xeno.targets[0].id);
+  if (!hero) view.edit(read().xeno.targets[0].id);
   function open() {
-    const el={dataset:{edit:'appearance'},matches:()=>false,closest:s=>s==='[data-edit]'?el:null};
+    const el={dataset:{edit:field},matches:()=>false,closest:s=>s==='[data-edit]'?el:null};
     for (const fn of clicks) fn({target:el,preventDefault(){}});
   }
+  return {...fixture,view,open,notices,save:()=>save(),get input(){return input;},get closed(){return closed;}};
+}
+
+test('外貌编辑保留旧草稿且不覆盖剧情同步，重新打开后可独立保存外貌', async () => {
+  const editor=statusEditor('appearance');
+  const {b,api,guest,act,read,view,open,save,notices}=editor;
   open();
-  assert.equal(input.value,'');
-  input.value='手写短发';
+  assert.equal(editor.input.value,'');
+  editor.input.value='手写短发';
   api.saveXeno(xeno=>applyXenoUpdateFromText(xeno,'<xeno_update>陆晴|医生|女|金发|纤细|健康</xeno_update>',{routes:read().routes}));
   assert.equal(read().xeno.targets[0].appearance,'金发');
   const revision=b.revision;
   await save();
   assert.equal(read().xeno.targets[0].appearance,'金发');
   assert.equal(b.revision,revision);
-  assert.deepEqual([closed,input.value],[false,'手写短发']);
+  assert.deepEqual([editor.closed,editor.input.value],[false,'手写短发']);
   assert.match(notices.pop(),/外貌已变化/);
   open();
-  assert.equal(input.value,'金发');
-  input.value='手写短发';
+  assert.equal(editor.input.value,'金发');
+  editor.input.value='手写短发';
   act('editCharacterStatus',{targetKey:guest.name,field:'bodyBuild',value:'高挑'});
   await save();
   const {xeno,routes}=read(), person=xeno.targets[0];
-  assert.deepEqual([closed,person.appearance,person.bodyBuild],[true,'手写短发','高挑']);
+  assert.deepEqual([editor.closed,person.appearance,person.bodyBuild],[true,'手写短发','高挑']);
   const route=routes.find(r=>r.id===guest.id);
   assert.deepEqual([route.appearance,route.persona],[guest.appearance,guest.persona]);
+  view.dispose();
+});
+
+test('体型编辑遇到剧情更新时保留草稿，独立外貌变化不妨碍重新编辑', async()=>{
+  const editor=statusEditor('bodyBuild');
+  const {api,guest,read,act,open,save,notices,view}=editor;
+  open();
+  editor.input.value='高挑';
+  api.saveXeno(xeno=>applyXenoUpdateFromText(xeno,'<xeno_update>陆晴|医生|女|金发|纤细|健康</xeno_update>',{routes:read().routes}));
+  assert.equal(read().xeno.targets[0].bodyBuild,'纤细');
+  await save();
+  assert.equal(read().xeno.targets[0].bodyBuild,'纤细');
+  assert.deepEqual([editor.closed,editor.input.value],[false,'高挑']);
+  assert.match(notices.pop(),/体型已变化/);
+  open();
+  assert.equal(editor.input.value,'纤细');
+  editor.input.value='高挑';
+  act('editCharacterStatus',{targetKey:guest.name,field:'appearance',value:'短发'});
+  await save();
+  const person=read().xeno.targets[0];
+  assert.deepEqual([editor.closed,person.bodyBuild,person.appearance],[true,'高挑','短发']);
+  view.dispose();
+});
+
+test('体型文本相同时旧编辑不能跨聊天或写入附身后的共享身体', async()=>{
+  const editor=statusEditor('bodyBuild',true);
+  const {b,guest,read,act,open,save,view}=editor;
+  open();
+  editor.input.value='高挑';
+  b.activeChatKey='card:a|B';
+  await save();
+  assert.equal(read().xeno.protagonist.bodyBuild,'');
+  b.activeChatKey='card:a|A';
+  b.xenoChatEpoch+=2;
+  await save();
+  assert.equal(read().xeno.protagonist.bodyBuild,'');
+  open();
+  editor.input.value='高挑';
+  act('startPossession',{targetName:guest.name});
+  assert.equal(read().xeno.protagonist.bodyBuild,'');
+  await save();
+  const {protagonist,targets}=read().xeno;
+  assert.deepEqual([protagonist.bodyBuild,targets[0].bodyBuild],['','']);
   view.dispose();
 });

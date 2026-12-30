@@ -2,7 +2,7 @@ import {openItemEditor} from './xeno-item-editor.js';
 import {createView, esc, heading, help} from './common.js';
 import {icon} from './icons.js';
 import {roleTypeOf} from '../core/routes.js';
-import {effectiveEntityView,getEntity,itemOccupant} from '../core/xeno.js';
+import {effectiveEntityView,getEntity,itemOccupant,resolveWear} from '../core/xeno.js';
 import {STATUS_FIELDS, STATUS_OUTFIT_FIELDS, LOWER_BODY_FIELDS, lowerBodyStates, statusValue} from '../core/character-status.js';
 
 function evidenceHint(evidence) {
@@ -81,6 +81,14 @@ export function characterStatusApp(ctx) {
     const expectedOutfit = STATUS_OUTFIT_FIELDS.includes(field) ? statusValue(entity, field) : undefined;
     const value = expectedOutfit ? expectedOutfit.value : view[field];
     const chatKey = api.statusChatKey();
+    // An unchanged build can now belong to a different body or be shared with another role.
+    const buildSource = (state, person, effective) => {
+      const host = state.possession.active && state.targets.find(t => t.name === state.possession.targetName);
+      const shared = host && (person === host || person === state.protagonist);
+      return JSON.stringify([api.statusVisit?.(), person.databaseCurrentBody, effective.currentBody,
+        resolveWear(state,person).body?.itemId, shared ? host.id : null]);
+    };
+    const originalBody = field === 'bodyBuild' && buildSource(xeno,entity,view);
     const d = ctx.dialog(`编辑${STATUS_FIELDS[field]}`, `<label class="status-editor">${esc(STATUS_FIELDS[field])}${field === 'lowerBodyState' ? `<select data-status-value aria-label="下体当前状态"><option value="">尚未记录</option>${lowerBodyStates(view.lowerBodyGender).map(state => `<option value="${esc(state)}" ${state === value ? 'selected' : ''}>${esc(state)}${state === '缩回' ? '（仅扶她）' : state === '无' ? '（仅女性）' : ''}</option>`).join('')}</select>` : `<textarea data-status-value rows="5" maxlength="${STATUS_OUTFIT_FIELDS.includes(field) ? 500 : 1000}">${esc(value || '')}</textarea>`}</label>
       ${STATUS_OUTFIT_FIELDS.includes(field) ? '<p class="status-note">编辑为文字记录会解除该栏的衣柜商品绑定；实际更换装备请到衣柜操作。</p>' : ''}
       <div class="actions"><button type="button" class="secondary" data-cancel>取消</button><button type="button" class="primary" data-save>保存</button></div>`);
@@ -91,8 +99,10 @@ export function characterStatusApp(ctx) {
         const fresh = api.getState().xeno;
         const target = entities(fresh).find(person => person.id === entity.id);
         if (api.statusChatKey() !== chatKey || !target) throw Error('角色或聊天已切换，请重新打开编辑');
+        if (field === 'bodyBuild' && originalBody !== buildSource(fresh,target,effectiveEntityView(fresh,target)))
+          throw Error('聊天或当前身体已变化，未保存。请先复制草稿，再重新打开编辑。');
         await api.xenoAct('editCharacterStatus', {targetKey: target.id === '__protagonist__' ? target.id : target.name,
-          chatKey, field, expectedOutfit, expectedAppearance: field === 'appearance' ? value : undefined,
+          chatKey, field, expectedOutfit, expectedLook: ['appearance','bodyBuild'].includes(field) ? value : undefined,
           value: d.body.querySelector('[data-status-value]').value});
         d.close(); ctx.notify('状态记录已保存');
       } catch (error) {ctx.notify(error.message, {error: true});}
