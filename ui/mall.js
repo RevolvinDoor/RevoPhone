@@ -183,9 +183,19 @@ export function mallApp(ctx) {
         : (parsed && typeof parsed === 'object' && parsed.name ? [parsed] : null);
       if (!list || !list.length) throw Error('未在 JSON 中找到有效的商品列表（items）');
       const replaceRestock = !!d.body.querySelector('[data-batch-replace]')?.checked;
-      const {summary} = catalogImportPlan(xenoState(),list,replaceRestock);
-      if (!await ctx.confirm('确认导入商品？', summary + ' 保留本地购买记录、配图和绑定。')) return;
-      await api.xenoAct('importItems', {items: list, replaceRestock});
+      const visit = api.statusVisit();
+      let plan = catalogImportPlan(xenoState(),list,replaceRestock), changed = false;
+      while (true) {
+        const removed = plan.removals.map(i=>`${i.name}（${i.id}）`).join('、');
+        const details = plan.summary + ' 保留本地购买记录、配图和绑定。' + (removed ? '\n将移除 ' + removed : '');
+        if (!await ctx.confirm(changed ? '商品已变化，请重新确认导入' : '确认导入商品？', details) || v.disposed) return;
+        if (visit !== api.statusVisit()) throw Error('正文聊天已切换，请重新导入');
+        const latest = catalogImportPlan(xenoState(),list,replaceRestock);
+        if (plan.signature === latest.signature) break;
+        plan = latest;
+        changed = true;
+      }
+      await api.xenoAct('importItems', {items:list, replaceRestock, importConfirm:{visit,signature:plan.signature}});
       d.close(true);
       ctx.notify(`已批量导入 ${list.length} 件商品（不含图片，已保留本地配图）`);
     };
@@ -199,7 +209,7 @@ export function mallApp(ctx) {
         const text = await file.text();
         const area = d.body.querySelector('[data-batch-json]');
         if (area) area.value = text;
-        runImportText(text);
+        await runImportText(text);
       } catch (err) {
         ctx.notify(err?.message || '导入失败', {error: true});
       }
@@ -240,7 +250,7 @@ export function mallApp(ctx) {
       if (e.target.closest('[data-batch-import-text]')) {
         try {
           const text = d.body.querySelector('[data-batch-json]')?.value || '';
-          runImportText(text);
+          await runImportText(text);
         } catch (err) {
           ctx.notify(err?.message || '导入失败', {error: true});
         }

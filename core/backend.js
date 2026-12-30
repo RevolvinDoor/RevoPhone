@@ -1537,7 +1537,11 @@ export class TTSBackend {
                     return xeno;
                 }
                 case 'importItems': {
-                    xeno.items = catalogImportPlan(xeno, p.items, p.replaceRestock === true).list;
+                    if (p.importConfirm) checkVisit(this, p.importConfirm.visit);
+                    const plan = catalogImportPlan(xeno, p.items, p.replaceRestock === true);
+                    if (p.importConfirm && p.importConfirm.signature !== plan.signature)
+                        throw Error('商品状态已变化，请重新预检并确认导入');
+                    xeno.items = plan.list;
                     return xeno;
                 }
                 default: throw Error('未知的异构终端指令：' + action);

@@ -313,6 +313,83 @@ test('删除所有初始商品后序列化、重新载入及旧聊天快照均�
   assert.equal(merged.itemVoiceBindings[living.id], undefined);
 });
 
+async function importWithChange(change, {file=false,confirmAgain=false}={}) {
+  const b = backendFixture(), clicks = [], prompts = [], notices = [];
+  b.settings.xeno = normalizeXeno({...b.settings.xeno,items:[
+    {id:'old',name:'旧单品',source:'restock'},
+    {id:'keep',name:'已买单品',source:'restock',owned:true},
+    {id:'edit',name:'待更新',source:'restock'}
+  ]});
+  const text = JSON.stringify([{name:'新品'},{name:'待更新',slot:'outerwear',price:30}]);
+  const doc = {activeElement:null, createElement:()=>root, addEventListener() {}};
+  const root = {dataset:{}, ownerDocument:doc, contains:Boolean, querySelectorAll:()=>[],
+    addEventListener(type,fn) {if (type==='click') clicks.push(fn);}};
+  const handlers = {}, input = {files:[{text:async()=>text}],addEventListener(type,fn){handlers[type]=fn;}};
+  const fields = {'[data-batch-json]':{value:text},'[data-batch-replace]':{checked:true},'[data-batch-file]':input};
+  const sheet = {body:{querySelector:s=>fields[s],addEventListener(type,fn){handlers[type]=fn;}},close() {}};
+  const view = mallApp({doc,win:{AbortController},api:b.api(),dialog:()=>sheet,notify:msg=>notices.push(msg),
+    async confirm(title,summary) {
+      prompts.push({title,summary});
+      if (prompts.length>1) return prompts.length===2 && confirmAgain;
+      change(b);
+      return true;
+    }});
+  const target = {dataset:{action:'open-mall-batch'},matches:()=>false,closest:s=>s==='[data-action]' ? target : null};
+  for (const fn of clicks) fn({target,preventDefault() {}});
+  if (file) await handlers.change();
+  else await handlers.click({target:{closest:s=>s==='[data-batch-import-text]'}});
+  await new Promise(resolve=>setImmediate(resolve));
+  view.dispose();
+  return {items:b.settings.xeno.items.filter(i=>i.source==='restock'), prompts, notices};
+}
+
+test('商城批量导入在替换数量不变但对象变化时重新确认，取消后保留新商品',async()=>{
+  const {items,prompts,notices}=await importWithChange(b=>{
+    b.settings.xeno.items.find(i=>i.id==='old').id='replacement';
+  });
+  assert.deepEqual(notices,[]);
+  assert.equal(prompts.length,2);
+  assert.match(prompts[0].summary,/替换移除 1 件.*\n.*（old）/);
+  assert.match(prompts[1].title,/重新确认/);
+  assert.match(prompts[1].summary,/替换移除 1 件.*\n.*（replacement）/);
+  assert.deepEqual(items.map(i=>i.id),['replacement','keep','edit']);
+  assert.equal(items.find(i=>i.id==='edit').price,500);
+});
+
+test('商城批量导入文件复核持有状态，重新确认保留购买，槽位冲突不写入',async()=>{
+  const purchased = await importWithChange(b=>b.buyXenoItem('old'),{file:true,confirmAgain:true});
+  assert.equal(purchased.prompts.length,2);
+  assert.match(purchased.prompts[1].summary,/替换移除 0 件/);
+  assert.equal(purchased.items.find(i=>i.id==='old').owned,true);
+  assert.equal(purchased.items.find(i=>i.id==='edit').price,30);
+  assert.equal(purchased.items.filter(i=>i.name==='新品').length,1);
+  const conflict = await importWithChange(b=>b.xenoAct('saveItem',{id:'edit',slot:'underwear'}),{file:true});
+  assert.match(conflict.notices[0],/槽位冲突/);
+  assert.deepEqual(conflict.items.map(i=>i.id),['old','keep','edit']);
+});
+
+test('商城批量导入不因未涉及商品的价格或新增商品的临时编号而要求重复确认',async()=>{
+  const {prompts,items}=await importWithChange(b=>b.xenoAct('saveItem',{id:'keep',price:88}));
+  assert.equal(prompts.length,1);
+  assert.equal(items.find(i=>i.id==='keep').price,88);
+  assert.equal(items.find(i=>i.id==='edit').price,30);
+  assert.ok(!items.some(i=>i.id==='old'));
+});
+
+test('商城批量导入最终写入前再次核对同名命中的商品编号',async()=>{
+  const {items,prompts,notices}=await importWithChange(b=>{
+    const save = b.saveXeno.bind(b);
+    b.saveXeno = update=>{
+      b.settings.xeno.items.find(i=>i.id==='edit').id='another';
+      return save(update);
+    };
+  });
+  assert.equal(prompts.length,1);
+  assert.match(notices[0],/重新预检并确认/);
+  assert.deepEqual(items.map(i=>i.id),['old','keep','another']);
+  assert.equal(items.find(i=>i.id==='another').price,500);
+});
+
 test('商城永久下架拒绝购买、穿戴、绑定和切聊后的旧确认，保持原确认时正常删除', async()=>{
   for (const [label,change] of [
     ['购买',({b,id})=>b.buyXenoItem(id)],

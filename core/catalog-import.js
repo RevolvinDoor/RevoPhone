@@ -9,6 +9,7 @@ export function catalogImportPlan(state, items, replace = false) {
   for (const item of state.items) byName.set(key(item), byName.has(key(item)) ? null : item);
   const keep = state.items.filter(i => !replace || i.source !== 'restock' || i.owned || i.storyPurchaseId || i.storyCraftId);
   const retained = new Map(keep.map(i => [i.id,i])), seen = new Set(), additions = [], errors = [];
+  const changes = [];
   let added = 0, updated = 0;
   for (const [index, raw] of items.entries()) {
     if (!raw || typeof raw.name !== 'string' || !raw.name.trim()) {
@@ -30,6 +31,9 @@ export function catalogImportPlan(state, items, replace = false) {
         (next.category === 'apparel' ? !['outerwear','underwear','accessories','privacyCover'].includes(next.slot) : next.slot !== next.category)) {
       errors.push(raw.name + ' 类别或槽位冲突'); continue;
     }
+    // Compare the matched item and proposed replacement. Local pictures are preserved,
+    // and a new unnamed ID is generated independently on each validation pass.
+    changes.push([old && {...old,imageData:undefined}, {...next,id:old?.id || id,imageData:undefined}]);
     if (old) updated++; else added++;
     if (retained.has(next.id)) retained.set(next.id,next);
     else additions.push(next);
@@ -38,5 +42,8 @@ export function catalogImportPlan(state, items, replace = false) {
   const removed = state.items.length + added - list.length;
   const summary = '新增 ' + added + ' 件，更新 ' + updated + ' 件，替换移除 ' + removed + ' 件，冲突 ' + errors.length + ' 件。合计 ' + list.length + ' / 200 件。';
   if (errors.length || list.length > 200) throw Error(summary + (list.length > 200 ? '超出容量 ' + (list.length - 200) + ' 件。' : '') + errors.slice(0,3).join('、') + ' 整批未导入。');
-  return {list, summary};
+  const remaining = new Set(list.map(i=>i.id));
+  const removals = state.items.filter(i=>!remaining.has(i.id)).map(i=>({...i,imageData:undefined}));
+  const signature = JSON.stringify([replace,summary,changes,removals]);
+  return {list, summary, signature, removals};
 }
