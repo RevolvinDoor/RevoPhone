@@ -72,7 +72,17 @@ export function openVoiceListPicker(ctx, {route = {}, chooseEngine = false, onSe
       token = result.token;
       page++;
     } catch (error) {
-      if (dialog.live && ticket === epoch) list.innerHTML = `<p class="error-copy">${esc(error.message)}</p>`;
+      if (!dialog.live || ticket !== epoch) return;
+      if (!more) {
+        list.innerHTML = `<p class="error-copy">${esc(error.message)}</p>`;
+        return;
+      }
+      const retry = list.querySelector('[data-more]');
+      if (retry) {
+        retry.disabled = false;
+        retry.textContent = '重试加载更多';
+      }
+      ctx.notify(error.message || '加载更多音色失败', {error: true});
     }
   };
   const descriptor = voice => ({
