@@ -1425,6 +1425,10 @@ export class TTSBackend {
                             draft.photo = p.photo;
                             // A manual replacement has no generation metadata. A recut keeps the original's.
                             if (p.photoEdit) Object.assign(draft,{seed:-1,engine:'',model:'',style:null});
+                        } else if (p.photoEdit && p.photo === '') {
+                            if (['label','triggers','clothes','action'].some(field => sprite[field] !== p.variant[field]))
+                                throw Error('立绘版本已变化，请重新选择要解除绑定的版本');
+                            draft.variants = draft.variants.filter(row => row !== sprite);
                         } else draft.variants = draft.variants.map(row=>row===sprite ? {...row,photo:p.photo} : row);
                     } else if (p.variant?.id) {
                         const variants = (draft.variants || []).filter(row=>row.id!==p.variant.id);

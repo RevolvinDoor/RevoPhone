@@ -6,7 +6,7 @@ import {reviewPortraitBackground} from './vn-cutout.js';
 
 export function visualNovelApp(ctx) {
   const {api} = ctx, v = createView(ctx,'vn');
-  let selected = '', selectedWardrobe = '', selectedLook = '', uploadScope = null;
+  let selected = '', selectedWardrobe = '', selectedLook = '', uploadScope = null, clearScope = null;
   const state = () => api.getState();
   const cast = s => [...new Set([s.xeno.protagonist.name || '主角',...s.xeno.targets.map(row=>row.name),
     ...api.vnTavernNames(),...s.routes.filter(row=>row.roleType!=='narrator').map(row=>row.name)].filter(Boolean))];
@@ -22,11 +22,11 @@ export function visualNovelApp(ctx) {
     const scope = {name:selected,cardKey:api.vnCardKey(),chatKey:api.statusChatKey(),wardrobeId:selectedWardrobe};
     const portrait = portraitOf(s,scope);
     const variant = portrait?.variants?.find(row=>row.id===selectedLook);
-    if (action==='upload' || action==='album') {
+    if (action==='upload' || action==='album' || action==='clear') {
       if (selectedLook && !variant) throw Error('立绘版本已删除，请重新选择');
       scope.photoEdit = {visit:api.statusVisit(), wearerId:getEntity(s.xeno,scope.name)?.id};
       scope.previousPhoto = (variant || portrait)?.photo || '';
-      if (variant) scope.variant = {id:variant.id};
+      if (variant) scope.variant = action==='clear' ? variant : {id:variant.id};
       return scope;
     }
     return variant ? {...scope,variant} : scope;
@@ -75,6 +75,8 @@ export function visualNovelApp(ctx) {
     const variants = portrait?.variants || [];
     if (!variants.some(row=>row.id===selectedLook)) selectedLook = '';
     const ref = selectedLook ? variants.find(row=>row.id===selectedLook) : portrait;
+    // Unbind the version displayed by this button, never a fallback resolved at click time.
+    clearScope = ref?.photo ? binding(s,'clear') : null;
     const floors = api.vnChoices();
     const narrators = api.vnNarrators();
     v.draw(`${heading('视觉小说','')}
@@ -270,13 +272,17 @@ export function visualNovelApp(ctx) {
       await api.openVn(action==='floor' ? Number(v.root.querySelector('[data-vn-floor]').value) : action);
       return;
     }
+    if (action==='clear') {
+      if (!clearScope?.previousPhoto) throw Error('请重新选择要解除绑定的立绘');
+      await bind(clearScope,'');
+      return;
+    }
     const current = state(), scope = binding(current,action);
     if (action==='base') { editBase(scope); return; }
     if (action==='look-label' && scope.variant) { editLookLabel(scope); return; }
     if (action==='new-look') { draw({...scope,variant:{id:crypto.randomUUID()}}); return; }
     if (action==='draw') { draw(scope); return; }
     if (action==='upload') { uploadScope=scope;v.root.querySelector('[data-vn-file]').click(); return; }
-    if (action==='clear') { await bind(scope,''); return; }
     if (action==='view' || action==='cutout') {
       const id = (scope.variant || portraitOf(current,scope))?.photo;
       const photo = id && await api.getPhoto(id);
