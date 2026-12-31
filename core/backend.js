@@ -1424,7 +1424,7 @@ export class TTSBackend {
                         if (sprite===draft) {
                             draft.photo = p.photo;
                             // A manual replacement has no generation metadata. A recut keeps the original's.
-                            if (p.photoEdit) Object.assign(draft,{seed:-1,engine:'',model:'',style:null});
+                            if (p.photoEdit && !p.recut) Object.assign(draft,{seed:-1,engine:'',model:'',style:null});
                         } else if (p.photoEdit && p.photo === '') {
                             if (['label','triggers','clothes','action'].some(field => sprite[field] !== p.variant[field]))
                                 throw Error('立绘版本已变化，请重新选择要解除绑定的版本');
