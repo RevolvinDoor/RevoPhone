@@ -1416,9 +1416,16 @@ export class TTSBackend {
                         draft.variants = current.variants.map(row => row === sprite ? updated : row);
                     } else if (p.previousPhoto!==undefined) {
                         const sprite = p.variant?.id ? draft.variants?.find(row=>row.id===p.variant.id) : draft;
-                        if (!sprite || sprite.photo!==p.previousPhoto) throw Error('这张立绘已更换，请重新打开去背景');
-                        if (sprite===draft) draft.photo = p.photo;
-                        else draft.variants = draft.variants.map(row=>row===sprite ? {...row,photo:p.photo} : row);
+                        if (p.photoEdit) {
+                            checkVisit(this, p.photoEdit.visit);
+                            if (getEntity(xeno,name)?.id !== p.photoEdit.wearerId || !sprite || (sprite.photo || '') !== p.previousPhoto)
+                                throw Error('立绘目标或图片已变化，请重新选图');
+                        } else if (!sprite || sprite.photo!==p.previousPhoto) throw Error('这张立绘已更换，请重新打开去背景');
+                        if (sprite===draft) {
+                            draft.photo = p.photo;
+                            // A manual replacement has no generation metadata. A recut keeps the original's.
+                            if (p.photoEdit) Object.assign(draft,{seed:-1,engine:'',model:'',style:null});
+                        } else draft.variants = draft.variants.map(row=>row===sprite ? {...row,photo:p.photo} : row);
                     } else if (p.variant?.id) {
                         const variants = (draft.variants || []).filter(row=>row.id!==p.variant.id);
                         if (p.photo && variants.length>=24) throw Error('该角色最多保存 24 个立绘变体');

@@ -18,16 +18,33 @@ export function visualNovelApp(ctx) {
     selectedWardrobe = '';
     selectedLook = '';
   }
-  function binding() {
+  function binding(s, action) {
     const scope = {name:selected,cardKey:api.vnCardKey(),chatKey:api.statusChatKey(),wardrobeId:selectedWardrobe};
-    const variant = portraitOf(state(),scope)?.variants?.find(row=>row.id===selectedLook);
+    const portrait = portraitOf(s,scope);
+    const variant = portrait?.variants?.find(row=>row.id===selectedLook);
+    if (action==='upload' || action==='album') {
+      if (selectedLook && !variant) throw Error('立绘版本已删除，请重新选择');
+      scope.photoEdit = {visit:api.statusVisit(), wearerId:getEntity(s.xeno,scope.name)?.id};
+      scope.previousPhoto = (variant || portrait)?.photo || '';
+      if (variant) scope.variant = {id:variant.id};
+      return scope;
+    }
     return variant ? {...scope,variant} : scope;
   }
   function checkScope(scope) {
     if (v.disposed || api.statusChatKey?.()!==scope.chatKey || api.vnCardKey()!==scope.cardKey) {
       throw Error('聊天或角色卡已切换，请重新操作');
     }
-    if (scope.wardrobeId && !wardrobeOf(state(),scope.wardrobeId)) throw Error('这套衣柜搭配已删除，请重新选择');
+    const s = (scope.wardrobeId || scope.photoEdit) && state();
+    if (scope.wardrobeId && !wardrobeOf(s,scope.wardrobeId)) throw Error('这套衣柜搭配已删除，请重新选择');
+    if (scope.photoEdit) {
+      const portrait = portraitOf(s,scope);
+      const sprite = scope.variant ? portrait?.variants?.find(row=>row.id===scope.variant.id) : portrait;
+      if (api.statusVisit()!==scope.photoEdit.visit || selected!==scope.name || selectedWardrobe!==scope.wardrobeId ||
+          selectedLook!==(scope.variant?.id || '') || !cast(s).includes(scope.name) ||
+          getEntity(s.xeno,scope.name)?.id!==scope.photoEdit.wearerId || (sprite?.photo || '')!==scope.previousPhoto)
+        throw Error('立绘目标或图片已变化，请重新选图');
+    }
   }
   async function bind(scope,photo,details={}) {
     checkScope(scope);
@@ -240,11 +257,11 @@ export function visualNovelApp(ctx) {
   v.on('change','[data-vn-narrator]',el=>{api.selectVnNarrator(el.value);v.refresh();});
   v.on('change','[data-vn-look]',el=>{selectedLook=el.value;v.refresh();});
   v.on('change','[data-vn-file]',async el=>{
-    const file = el.files?.[0];
+    const file = el.files?.[0], scope = uploadScope;
+    uploadScope = null;
     if (!file) return;
     el.value = '';
-    const scope = uploadScope || binding();
-    uploadScope = null;
+    if (!scope) throw Error('请重新选择立绘上传目标');
     if (await bindPicture(scope,{name:file.name,blob:file})) ctx.notify('已绑定立绘');
   });
   v.on('click','[data-vn]',async el=>{
@@ -253,7 +270,7 @@ export function visualNovelApp(ctx) {
       await api.openVn(action==='floor' ? Number(v.root.querySelector('[data-vn-floor]').value) : action);
       return;
     }
-    const scope = binding(), current = state();
+    const current = state(), scope = binding(current,action);
     if (action==='base') { editBase(scope); return; }
     if (action==='look-label' && scope.variant) { editLookLabel(scope); return; }
     if (action==='new-look') { draw({...scope,variant:{id:crypto.randomUUID()}}); return; }
@@ -278,6 +295,7 @@ export function visualNovelApp(ctx) {
       const photos = await api.listPhotos();
       if (!photos.length) throw Error('相册还没有图片，请先上传');
       if (v.disposed) return;
+      checkScope(scope);
       const wardrobe = wardrobeOf(current,scope.wardrobeId);
       const d = ctx.dialog(['选择立绘',scope.name,wardrobe?.name].filter(Boolean).join(' · '),
         `<label class="field"><span>图片</span><select class="xeno-select">${photos.map(photo=>`<option value="${esc(photo.id)}">${esc(photo.name)}</option>`).join('')}</select></label>
