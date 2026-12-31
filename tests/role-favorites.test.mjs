@@ -9,8 +9,8 @@ const pool = normalizePool([
 
 // Use the same row and bulk actions as the favorites sheet, with a delayed confirmation.
 function openPool(downloads = []) {
-  let voices = structuredClone(pool), saves = 0, toolbar, form;
-  const notices = [], answer = Promise.withResolvers();
+  let voices = structuredClone(pool), saves = 0, toolbar, form, body, list;
+  const notices = [], auditions = [], answer = Promise.withResolvers();
   const doc = {addEventListener(){},removeEventListener(){},body:{append(){}},
     defaultView:{URL:{createObjectURL:blob=>blob},setTimeout(){}},
     createElement:tag=>tag==='a'?{click(){downloads.push({name:this.download,blob:this.href});},remove(){}}:node()};
@@ -21,12 +21,15 @@ function openPool(downloads = []) {
       addEventListener(type,fn){if (type==='click') clicks.push(fn);},
       click(target,ctrlKey=false) {for (const fn of clicks) fn({target,ctrlKey,preventDefault(){},stopPropagation(){}});}};
   }
-  const list = node();
   const api = {getState:()=>({routes:[],general:{},voicePool:structuredClone(voices)}),
+    audition:route=>auditions.push(route),
     saveVoicePool:next=>{voices=normalizePool(next);saves++;}};
   const view = rolesApp({api,doc,win:{AbortController,MutationObserver:class {observe(){} disconnect(){}},setTimeout:fn=>fn()},
     dialog(title,html) {
-      const d = {body:{...node(),querySelector:()=>list},overlay:node(),onClose(){},close(){}};
+      // Each new dialog mounts its own list and listeners, outside the previous click.
+      const rows = node();
+      const d = {body:{...node(),querySelector:()=>rows},overlay:node(),onClose(){},close(){}};
+      if (title==='音色收藏夹') {body = d.body;list = rows;}
       if (title==='收藏的音色') {
         form = d;
         form.html = html;
@@ -36,7 +39,7 @@ function openPool(downloads = []) {
     },
     confirm:()=>answer.promise,notify:message=>notices.push(message)});
   view.root.click({matches:()=>false,closest:s=>s==='[data-action]'?{dataset:{action:'voice-pool'}}:null});
-  return {list,answer,get toolbar(){return toolbar;},get form(){return form;},
+  return {list,body,auditions,answer,get toolbar(){return toolbar;},get form(){return form;},
     change(fn){voices=fn(voices);}, finish(){view.dispose();return {voices,saves,notices};}};
 }
 
@@ -135,4 +138,26 @@ test('收藏导出中有一项被删除、修改或无法识别时，不生成�
   const unknown = await exportSelection([0,99],rows=>rows);
   assert.deepEqual(unknown.downloads,[]);
   assert.match(unknown.notices.at(-1),/重新选择/);
+});
+
+function audition(swipe,change) {
+  const sheet = openPool();
+  sheet.change(change);
+  if (swipe) sheet.list.click({closest:s=>s==='.sw-row'?{dataset:{swipe:'1'}}:
+    s==='.sw-act'?{dataset:{swAct:'audition'}}:null});
+  else sheet.body.click({closest:s=>s==='[data-action=pool-audition]'?{dataset:{index:'1'}}:null});
+  const {saves,notices} = sheet.finish();
+  assert.equal(saves,0);
+  return {auditions:sheet.auditions,notices};
+}
+
+for (const swipe of [false,true]) test('收藏夹'+(swipe?'侧滑':'行内')+'试听跟随显示的音色，资料变动或移除时不请求',()=>{
+  const expected = [{name:'B',engine:'fish',voice:'B',model:'',language:''}];
+  assert.deepEqual(audition(swipe,rows=>rows).auditions,expected);
+  assert.deepEqual(audition(swipe,rows=>rows.reverse()).auditions,expected);
+  for (const change of [rows=>rows.filter((_,i)=>i!==1),rows=>rows.map((v,i)=>i===1?{...v,model:'other'}:v)]) {
+    const {auditions,notices} = audition(swipe,change);
+    assert.deepEqual(auditions,[]);
+    assert.match(notices.at(-1),/重新选择/);
+  }
 });

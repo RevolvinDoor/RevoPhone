@@ -238,6 +238,15 @@ export function rolesApp(ctx) {
       if (!current) render();
       poolSheet();
     };
+    const auditionRow = id => {
+      const entry = pool[id];
+      const original = favoriteSnapshot(entry);
+      if (!entry || !favorites().some(item => favoriteSnapshot(item) === original)) {
+        ctx.notify('这条音色收藏已变化，未开始试听，请重新选择', {error: true});
+        return poolSheet();
+      }
+      auditionFavorite(entry);
+    };
     const editVoice = id => {
       const entry = pool[Number(id)];
       if (entry) favoriteForm(entry, {fresh:false, done: () => { if (!current) render(); poolSheet(); }});
@@ -249,10 +258,9 @@ export function rolesApp(ctx) {
       swipe = mountSwipeList(list, {ctx,
         onTap: editVoice,
         onAction: (key, id) => {
-          const index = Number(id);
-          if (key === 'audition') auditionFavorite(favorites()[index]);
+          if (key === 'audition') auditionRow(id);
           else if (key === 'edit') editVoice(id);
-          else if (key === 'delete') dropVoices([index]).catch(error => ctx.notify(error.message, {error: true}));
+          else if (key === 'delete') dropVoices([Number(id)]).catch(error => ctx.notify(error.message, {error: true}));
         },
         bulk: [{key: 'export', label: '导出', icon: 'download'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}],
         onBulk: (key, ids) => key === 'export' ? exportSelected(ids) : dropVoices(ids.map(Number))});
@@ -280,8 +288,7 @@ export function rolesApp(ctx) {
       if (audBtn) {
         e.preventDefault();
         e.stopPropagation();
-        const fav = (api.getState().voicePool || [])[Number(audBtn.dataset.index)];
-        if (fav) auditionFavorite(fav);
+        auditionRow(audBtn.dataset.index);
         return;
       }
       if (e.target.closest('[data-action=pool-export]')) {
