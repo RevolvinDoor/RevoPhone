@@ -1,4 +1,5 @@
 // One local conversation for the player. Its display history is never a model prompt.
+import {COMPANION_PROFILE_ID, companionFromRow} from './story-companion.js';
 import {storyVisit, checkVisit} from './story-scope.js';
 
 const THREAD = 'private-chat', VERSION = 1;
@@ -62,24 +63,31 @@ export function openCompanionChat(owner, checkHost) {
     return draftOf(row,source);
   }
 
-  // Host-only handoff for a later explicit reply. The saved draft revision identifies
-  // one turn. A stale or repeated completion cannot append twice or erase newer input.
-  async function prepare(expected) {
-    writable();
-    const docs = await store.getMany([THREAD,draftId]);
+  // Only the host sees this handoff. The same saved draft can be consumed just once.
+  async function prepare(expected, profileRevision, guard) {
+    function assertCurrent() { writable(); guard(); }
+    function sameProfile(row) {
+      if (!row || row.revision !== profileRevision) throw Error('伴侣档案已变化，请返回档案重新读取');
+    }
+    assertCurrent();
+    const docs = await store.getMany([THREAD,draftId,COMPANION_PROFILE_ID]);
+    const profile = companionFromRow(docs.get(COMPANION_PROFILE_ID));
+    sameProfile(profile);
     const draft = draftOf(docs.get(draftId),source);
     if (!valid(expected) || draft.revision !== expected || !valid(draft.text)) throw changed();
     const messages = history(docs.get(THREAD)).filter(turn=>turn.source===source).flatMap(turn=>[
       {role:'user',content:turn.user}, {role:'assistant',content:turn.reply}
     ]);
     messages.push({role:'user',content:draft.text});
-    writable();
-    return {messages, async commit(reply) {
-      writable();
+    assertCurrent();
+    return {messages, fields:profile.fields, custom:profile.custom, current:assertCurrent, async commit(reply) {
+      assertCurrent();
       if (!valid(reply)) throw Error('回复为空，未写入私聊');
       await store.ensure({id:THREAD,kind:THREAD,version:VERSION,turns:[]});
-      const result = await store.changeRelated(THREAD,[draftId],(thread,related)=>{
-        writable();
+      // Read the profile in the same transaction so an edit cannot slip past the check.
+      const result = await store.changeRelated(THREAD,[draftId,COMPANION_PROFILE_ID],(thread,related)=>{
+        assertCurrent();
+        sameProfile(related.get(COMPANION_PROFILE_ID));
         const current = related.get(draftId), turns = history(thread);
         if (draftOf(current,source).revision !== expected || current.text !== draft.text ||
             turns.some(turn=>turn.id===expected)) throw changed();

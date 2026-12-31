@@ -4,6 +4,7 @@ import {LIBRARY_LIMITS} from './library.js';
 import {voiceDescriptor} from './xeno-voice.js';
 
 const ID = 'profile', KIND = 'story-companion', VERSION = 1;
+export {ID as COMPANION_PROFILE_ID};
 export const COMPANION_IMAGES = ['image/jpeg','image/png','image/webp','image/avif'];
 export const COMPANION_GROUPS = [
   ['基本资料', [
@@ -59,7 +60,10 @@ function checkRecord(row) {
 }
 
 export async function readCompanion(store) {
-  const row = await store.get(ID);
+  return companionFromRow(await store.get(ID));
+}
+
+export function companionFromRow(row) {
   if (!row) return null;
   checkRecord(row);
   return {revision:row.revision, ...profile(row.profile)};

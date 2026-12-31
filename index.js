@@ -35,7 +35,7 @@ import { createVoiceIsland } from './voice-island.js';
 import { TIER_NAMES } from './core/novelai.js';
 import { stripXenoUpdate, applyXenoUpdateFromText, resolveLineRoute } from './core/xeno.js';
 import {storyBlocks} from './core/story-context.js';
-import {openCompanionChat} from './core/companion-chat.js';
+import {companionSession} from './host-companion.js';
 import { createXenoHost } from './host-xeno.js';
 import {generateSoulCommission, soulCatalog} from './host-soul-commissions.js';
 import {createSoulHost} from './host-soul.js';
@@ -514,15 +514,15 @@ function connect(source){
  const check=()=>{if(!active||backend!==owner||owner.closed||source!==frame?.contentWindow)throw Error('设置页面已失效，请重新打开');};
  return Object.freeze({...api,
   save:(next,revision)=>{check();return api.save({...next,floating:settings.floating},revision);},
-  openCompanionDraft:()=>{
+  openCompanionChat:profileRevision=>{
    check();
-   const {read,saveDraft}=openCompanionChat(owner,()=>{
+   return companionSession(owner,profileRevision,context,visibleFloorText,()=>{
     check();
+    if (!panel?.open) throw Error('私聊已关闭');
     const card=openSpace().key;
     if (card!==owner.cardKey() || getActiveChatKey(context,card)!==owner.activeChatKey)
      throw Error('正文聊天已切换，请重新打开私聊');
    });
-   return Object.freeze({read,saveDraft});
   },
   saveStoryCompanion:async(draft,revision)=>{
    check();

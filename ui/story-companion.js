@@ -50,8 +50,8 @@ export function storyCompanionApp(ctx) {
     const sections = COMPANION_GROUPS.map(([title,group],index) =>
       `<details data-group="profile-${index}" ${index===0?'open':''}><summary>${title}</summary><div>${group.map(([key,label,rows]) =>
         field(label,rows ? textArea(key,fields[key],`rows="${rows}"`) : input(key,fields[key]))).join('')}</div></details>`).join('');
-    v.draw(heading('剧情伴侣',btn('private-draft','私聊预览','chip-button'),'Story Companion') + `
-      <p class="hint">私聊预览仅可查看记录、保存草稿，尚不能发送。所有正文聊天共用这一份档案。只有你手动保存才会修改，切换世界不改变外貌。仅保存在本机当前浏览器，不随备份同步。清除站点数据会丢失档案。</p>
+    v.draw(heading('剧情伴侣',btn('private-chat','私聊','chip-button'),'Story Companion') + `
+      <p class="hint">私聊使用已保存的文字档案，点击发送才会请求文字模型。所有正文聊天共用这一份档案。只有你手动保存才会修改，切换世界不改变外貌。仅保存在本机当前浏览器，不随备份同步。清除站点数据会丢失档案、私聊和草稿。</p>
       <fieldset class="companion-form">
         <div class="group pad companion-images">${pictureControl('avatar','头像')}${pictureControl('portrait','立绘')}</div>
         ${sections}
@@ -126,9 +126,9 @@ export function storyCompanionApp(ctx) {
   v.on('click','[data-action]',async el => {
     if (busy) return;
     switch (el.dataset.action) {
-      case 'private-draft':
+      case 'private-chat':
         if (!revision) throw Error('请先填写姓名并保存伴侣档案');
-        companionChatSheet(ctx,unsaved);
+        companionChatSheet(ctx,unsaved,revision);
         return;
       case 'reload':
         if (!dirty || await ctx.confirm('重新读取档案？','将丢弃本页尚未保存的修改。')) await load();
