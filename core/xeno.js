@@ -2308,7 +2308,10 @@ export function buildEntityPortraitPrompt(xeno, entity, routes = []) {
   else if (fixed) tags.push(...fixed.split(', ').filter(t => !/^(?:1girl|1boy|solo|full body)$/i.test(t)));
   if (cleanDesc(view.bodyBuild) && (!wear.body?.item.translatedBody || e.statusLocks?.bodyBuild)) tags.push(cleanDesc(view.bodyBuild));
   if (!e.outfit.outerwearItemId && e.outfit.outerwear && e.outfit.outerwear !== '无') tags.push(e.outfit.outerwear);
-  if (!e.outfit.underwearItemId && e.outfit.underwear && !/真空|无/.test(e.outfit.underwear)) tags.push(e.outfit.underwear);
+  const {underwear, underwearItemId} = e.outfit;
+  if (!underwearItemId && underwear && !['无', '无内衣', '无内衣裤', '真空', '真空（无内衣）', '真空（未穿内衣裤）'].includes(underwear)) {
+    tags.push(underwear);
+  }
 
   return {
     prompt: applyLowerBodyDrawState([...new Set(tags.map(t => String(t || '').trim()).filter(Boolean))].join(', '), view.lowerBodyState),
