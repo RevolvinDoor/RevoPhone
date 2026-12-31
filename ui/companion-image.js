@@ -25,15 +25,39 @@ export function companionImageSheet(ctx,{pictures,revision,control,valid,modifie
     if (url) win.URL.revokeObjectURL(url);
     url = null;
   }
-  d.onClose(() => { controller.abort(); release(); });
+  // Only fixed stages and transport metadata. Never pass errors or model data to the log.
+  let attempt, slow;
+  function record(outcome, level = 'info') {
+    if (!attempt) return;
+    const {stage,dispatched,httpStatus,responseType,resultType,reason,start} = attempt;
+    try {
+      api.reportDiagnostic?.('伴侣识图 · '+outcome, {
+        stage, dispatched, httpStatus, responseType, resultType, reason, elapsedMs:Date.now()-start
+      },level);
+    } catch { /* Logging must not affect delivery. */ }
+  }
+  function progress(stage, detail) {
+    if (!attempt || !d.live) return;
+    Object.assign(attempt,{stage},detail);
+    if (detail?.dispatched) record('请求开始');
+    status(stage+'… 关闭会放弃结果，已发出的请求仍可能计费。');
+  }
+  d.onClose(() => {
+    win.clearTimeout(slow);
+    record('已取消');
+    attempt = null;
+    controller.abort();
+    release();
+  });
   function check() {
     if (!d.live || !valid() || (source && pictures[source] !== chosen))
       throw Error('档案或参考图已变化，请重新选图');
   }
   function status(message) {
     const box = find('[data-status]');
+    if (!box) return;
     box.textContent = message;
-    box.scrollIntoView({block:'nearest'});
+    box.scrollIntoView?.({block:'nearest'});
   }
   function choose(blob,key) {
     if (busy || !d.live || !blob) return;
@@ -51,7 +75,7 @@ export function companionImageSheet(ctx,{pictures,revision,control,valid,modifie
       if (!d.live || preview.firstChild !== img) return;
       chosen = blob;
       send.disabled = false;
-      find('[data-status]').textContent = '';
+      find('[data-status]').textContent = '图片已就绪，尚未发送。请点击「发送此图并生成草稿」。';
     };
     img.onerror = () => { if (d.live && preview.firstChild === img) status('图片无法打开，请重新选择'); };
     preview.append(img);
@@ -109,22 +133,38 @@ export function companionImageSheet(ctx,{pictures,revision,control,valid,modifie
   }
 
   d.body.addEventListener('click',async event => {
-    const action = event.target.closest('button')?.dataset.action;
+    const action = event.target?.closest?.('button')?.dataset.action;
     if (!d.live || busy || !action) return;
     if (action === 'avatar' || action === 'portrait') return choose(pictures[action],action);
     if (!chosen || !['generate','apply'].includes(action)) return;
     const form = find('fieldset');
     busy = form.disabled = true;
     try {
+      if (action === 'apply') { check(); return await apply(); }
+      attempt = {start:Date.now(),stage:'检查档案和选图',dispatched:false};
+      record('点击生成');
       check();
-      if (action === 'apply') return await apply();
-      status('正在识图，关闭会放弃结果。已发出的请求仍可能计费。');
-      const fields = await session.generate(chosen,controller.signal);
+      slow = win.setTimeout(() => {
+        if (!attempt || !d.live) return;
+        record('仍在等待','warn');
+        status(attempt.stage+'，已等待 30 秒。不会自动重试，关闭会放弃结果，已发出的请求仍可能计费。');
+      },30000);
+      const fields = await session.generate(chosen,controller.signal,progress);
       check();
+      progress('显示草稿预览');
       review(fields);
+      record('已显示草稿');
     } catch (error) {
-      if (d.live) status(error.message || '未能生成草稿，原档案未改动');
-    } finally { busy = form.disabled = false; }
+      if (!d.live) return;
+      record('失败','error');
+      const prefix = attempt ? '未完成 · '+attempt.stage+(attempt.httpStatus ? '（HTTP '+attempt.httpStatus+'）' : '')+'。' : '';
+      status(prefix+(error?.message || '未能生成草稿，原档案未改动'));
+      if (attempt) ctx.notify('伴侣识图未完成，请查看窗口提示或在「日志」搜索「伴侣识图」',{error:true});
+    } finally {
+      win.clearTimeout(slow);
+      attempt = null;
+      busy = form.disabled = false;
+    }
   });
   return d;
 }

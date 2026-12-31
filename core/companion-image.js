@@ -24,19 +24,29 @@ export function imageDraftPrompt(url) {
   ];
 }
 
+// Only these locally defined reasons may be included in diagnostics.
+export class ImageDraftError extends Error {}
+
 export function parseImageDraft(raw) {
   const text = typeof raw === 'string' ? raw.trim() : '';
-  const invalid = () => Error('没有读到完整档案。请确认模型支持识图、回复长度足够，并选择主体清晰的单人图片。');
+  if (!text) throw new ImageDraftError('模型未返回档案文字，请检查识图支持和回复长度');
   let data;
   try { data = JSON.parse(text.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? text); }
-  catch { throw invalid(); }
-  if (!data || Array.isArray(data) || Object.keys(data).length !== fields.length) throw invalid();
+  catch { throw new ImageDraftError('回复不是完整的 JSON，请检查回复长度或模型输出格式'); }
+  if (!data || Array.isArray(data) || typeof data !== 'object')
+    throw new ImageDraftError('回复需要是单层 JSON 对象');
+  const count = Object.keys(data).length;
+  if (!count) throw new ImageDraftError('模型返回空档案，请确认模型能看图并选择主体清晰的单人图片');
+  if (count !== fields.length) throw new ImageDraftError('档案字段数不符，收到 '+count+' 项，需要 '+fields.length+' 项');
   const out = {};
-  for (const [key] of fields) {
-    if (!Object.hasOwn(data,key) || typeof data[key] !== 'string' || data[key].length > 2000 ||
-        /[\x00-\x1f<>]/.test(data[key])) throw invalid();
+  for (const [key,label] of fields) {
+    if (!Object.hasOwn(data,key)) throw new ImageDraftError('回复缺少「'+label+'」字段');
+    if (typeof data[key] !== 'string') throw new ImageDraftError('「'+label+'」需要是字符串');
+    if (data[key].length > 2000 || /[\x00-\x1f<>]/.test(data[key]))
+      throw new ImageDraftError('「'+label+'」过长或含换行、控制符或尖括号');
     out[key] = key === 'tags' ? englishPhotoTags(data[key]) : data[key].trim();
-    if (!out[key] && (!visible.has(key) || key === 'appearance' || key === 'tags')) throw invalid();
+    if (key === 'tags' && !out[key]) throw new ImageDraftError('固定英文绘图 Tag 为空或不符合英文短标签格式');
+    if (!out[key] && (!visible.has(key) || key === 'appearance')) throw new ImageDraftError('回复中「'+label+'」为空');
   }
   return out;
 }

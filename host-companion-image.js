@@ -1,7 +1,7 @@
 import {activeText} from './core/llm.js';
 import {withProxyHeaders} from './core/proxy-url.js';
 import {COMPANION_PROFILE_ID, companionPicture} from './core/story-companion.js';
-import {imageDraftPrompt, parseImageDraft} from './core/companion-image.js';
+import {ImageDraftError, imageDraftPrompt, parseImageDraft} from './core/companion-image.js';
 import {pictureUrl} from './host-chat.js';
 import {hasCompletionService, requestAssistantText} from './host-assistant.js';
 
@@ -26,7 +26,7 @@ export function companionImageDraft(owner, context, revision, seesPictures, chec
       throw Error('档案已变化，请重新读取档案后再试');
   }
 
-  async function generate(image, signal) {
+  async function generate(image, signal, progress = () => {}) {
     if (busy) throw Error('正在生成档案草稿');
     busy = true;
     const current = () => {
@@ -40,12 +40,16 @@ export function companionImageDraft(owner, context, revision, seesPictures, chec
       const blob = companionPicture(image);
       if (text.source === 'custom' && (!text.model || (!text.url && text.provider !== 'vertexai')))
         throw Error('请先在「引擎 → 文字模型」配置支持图片的接口和模型');
+      progress('检查识图支持');
       if (!await seesPictures()) throw Error('当前连接不支持看图。请使用支持图片的文字模型，并在酒馆连接中开启发送内联图片。');
       current();
+      progress('压缩图片');
       const url = await pictureUrl(blob);
       if (!url.startsWith('data:image/jpeg;base64,')) throw Error('无法读取图片，请换一张图');
+      progress('核对发送前的档案');
       await verify(signal);
       current();
+      progress('准备模型请求');
       const ctx = context(), messages = imageDraftPrompt(url);
       // Only reuse the multimodal transport. No assistant session, tools, logs,
       // story input, image-less fallback or automatic second submission.
@@ -54,10 +58,16 @@ export function companionImageDraft(owner, context, revision, seesPictures, chec
         current();
         if (dispatched) throw Error('请手动重试');
         dispatched = true;
+        progress('已交给接口，等待回复',{dispatched:true});
       };
       const transport = {
         textKeys:new Map([[text.id,owner.textKeys.get(text.id)]]),
-        textFetch:withProxyHeaders((...args) => { dispatch(); return globalThis.fetch(...args); },owner.tavernHeaders)
+        textFetch:withProxyHeaders(async (...args) => {
+          dispatch();
+          const response = await globalThis.fetch(...args);
+          progress('收到 HTTP 响应',{httpStatus:response.status});
+          return response;
+        },owner.tavernHeaders)
       };
       const host = {getRequestHeaders:ctx.getRequestHeaders?.bind(ctx)};
       if (text.source === 'tavern') {
@@ -68,12 +78,14 @@ export function companionImageDraft(owner, context, revision, seesPictures, chec
         host.getChatCompletionModel = ctx.getChatCompletionModel?.bind(ctx);
         host.ChatCompletionService = {
           presetToGeneratePayload:service.presetToGeneratePayload.bind(service),
-          sendRequest(payload,...args) {
+          async sendRequest(payload,...args) {
             const parts = payload?.messages?.at(-1)?.content;
             if (!Array.isArray(parts) || !parts.some(p => p.image_url?.url === url))
               throw Error('酒馆未保留所选图片');
             dispatch();
-            return service.sendRequest({...payload,messages:structuredClone(messages)},...args);
+            const response = await service.sendRequest({...payload,messages:structuredClone(messages)},...args);
+            progress('收到酒馆响应',{responseType:typeof response === 'function' ? 'stream' : typeof response});
+            return response;
           }
         };
       }
@@ -82,13 +94,19 @@ export function companionImageDraft(owner, context, revision, seesPictures, chec
         raw = await requestAssistantText(host,transport,{text:{source:text.source,active:text.id,presets:[text]}},messages,{signal});
       } catch {
         current();
+        if (!dispatched) throw Error('未发出图片，请检查文字模型连接、预设及内联图片支持');
         throw Error('识图请求未完成，请检查文字模型的图片支持、连接及凭据。未自动重试。');
       }
       current();
+      progress('核对回复对应的档案',{resultType:typeof raw});
       await verify(signal);
       current();
       if (!dispatched) throw Error('未能发送所选图片');
+      progress('校验档案格式');
       return parseImageDraft(raw);
+    } catch (error) {
+      if (error instanceof ImageDraftError) progress('档案格式不符',{reason:error.message});
+      throw error;
     } finally { busy = false; }
   }
   return Object.freeze({label,generate,verify});
