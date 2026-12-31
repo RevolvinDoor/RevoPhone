@@ -197,7 +197,8 @@ export function rolesApp(ctx) {
   }
   function poolSheet() {
     // Each voice: a tap edits it; swiped left 改 / 删除; swiped right picked, to export or delete several.
-    const draw = () => { const pool = favorites(); return pool.length
+    let pool;
+    const draw = () => { pool = favorites(); return pool.length
       ? `<div class="group" data-pool-list>${pool.map((v, i) => swipeRow(String(i), `<div class="list-row" data-engine="${v.engine}"><span style="flex:none">${plate(engines[v.engine])}</span><span style="flex:1;min-width:0"><strong>${esc(v.name)}</strong><small>${esc(poolLine({...v, name: ''}) || '没有备注')}</small><small class="mono">${esc(v.voice)}</small></span><button type="button" class="chip-button" data-action="pool-audition" data-index="${i}" title="试听这个音色" style="flex:none">${icon('play', true)}试听</button>${icon('next')}</div>`,
         [{key: 'audition', label: '试听', icon: 'play'}, {key: 'edit', label: '改', icon: 'edit'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}], {label: v.name})).join('')}</div>`
       : '<p class="hint">还没有音色。在角色页「从列表选」里点 ♡ 收藏，或点右上角的「＋」填音色 ID。</p>'; };
@@ -209,9 +210,17 @@ export function rolesApp(ctx) {
       return saveFile(ctx.doc, new Blob([poolFile(pool)], {type: 'application/json'}), '音色收藏夹.json').then(name => ctx.notify('已下载 ' + name));
     };
     const dropVoices = async indexes => {
-      if (!await ctx.confirm(indexes.length > 1 ? `删除这 ${indexes.length} 个音色？` : '删除这个音色？', '只是从收藏夹拿掉，用着它的角色不受影响。')) return;
-      const gone = new Set(indexes);
-      api.saveVoicePool((api.getState().voicePool || []).filter((_, i) => !gone.has(i)));
+      // Indexes belong to the displayed rows. Normalized entries include the unique
+      // engine/voice pair and the user's metadata, so a changed favorite won't match.
+      const selected = new Set(indexes.map(i => JSON.stringify(pool[i])));
+      if (!await ctx.confirm(indexes.length > 1 ? `删除这 ${indexes.length} 个音色？` : '删除这个音色？', '只是从收藏夹拿掉，用着它的角色不受影响。') || v.disposed) return;
+      const latest = favorites();
+      const remaining = latest.filter(entry => !selected.has(JSON.stringify(entry)));
+      if (latest.length - remaining.length !== indexes.length) {
+        ctx.notify('选中的音色已变化，未删除任何收藏，请重新选择', {error: true});
+        return poolSheet();
+      }
+      api.saveVoicePool(remaining);
       if (!current) render();
       poolSheet();
     };
