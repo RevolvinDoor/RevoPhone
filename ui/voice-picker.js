@@ -38,7 +38,11 @@ export function openVoiceListPicker(ctx, {route = {}, chooseEngine = false, onSe
   const found = new Map();
   const favorites = () => api.getState().voicePool || [];
   const isFavorite = voice => favorites().some(entry => entry.engine === engine && entry.voice === voice);
-  const favoriteButton = voice => engine === 'custom' ? '' : `<button type="button" class="fav-toggle" data-fav="${esc(voice)}" aria-pressed="${isFavorite(voice)}" aria-label="${isFavorite(voice) ? '取消收藏' : '收藏'}">${icon('heart', isFavorite(voice))}</button>`;
+  const favoriteButton = voice => {
+    if (engine === 'custom') return '';
+    const selected = isFavorite(voice);
+    return `<button type="button" class="fav-toggle" data-fav="${esc(voice)}" data-fav-engine="${esc(engine)}" aria-pressed="${selected}" aria-label="${selected ? '取消收藏' : '收藏'}">${icon('heart', selected)}</button>`;
+  };
   const dialog = voicePickerDialog(ctx, '选择音色', `${chooseEngine ? `<div class="field"><span>引擎</span><select data-voice-engine aria-label="音色引擎">${Object.entries(engines).map(([key, name]) => `<option value="${key}" ${key === engine ? 'selected' : ''}>${name}</option>`).join('')}</select></div><div class="field"><span>模型</span><select data-voice-model aria-label="音色模型"></select></div>` : ''}<div class="field"><input class="search" type="search" placeholder="搜索音色" aria-label="搜索音色"></div><div class="actions">${btn('search', '搜索', 'secondary')}</div><div class="group" data-voices></div>`);
   const paintModels = () => {
     const control = dialog.body.querySelector('[data-voice-model]');
@@ -91,7 +95,14 @@ export function openVoiceListPicker(ctx, {route = {}, chooseEngine = false, onSe
     const button = event.target.closest('button');
     if (!button) return;
     if (button.dataset.fav) {
+      if (!dialog.live || button.dataset.favEngine !== engine) return;
       const voice = button.dataset.fav, list = [...favorites()], index = list.findIndex(entry => entry.engine === engine && entry.voice === voice);
+      // Another view may already have completed the action shown on this button.
+      if (button.getAttribute('aria-pressed') !== String(index >= 0)) {
+        button.outerHTML = favoriteButton(voice);
+        ctx.notify('收藏状态已变化，已刷新按钮');
+        return;
+      }
       if (index >= 0) list.splice(index, 1);
       else {
         const entry = found.get(voice) || {name: voice};

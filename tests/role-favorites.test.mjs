@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {rolesApp} from '../ui/roles.js';
+import {openVoiceListPicker} from '../ui/voice-picker.js';
 import {normalizePool} from '../core/auto-voice.js';
 
 const pool = normalizePool([
@@ -178,4 +179,38 @@ test('角色卡和引擎标签按引擎区分同 ID 音色，未收藏的引擎�
   for (const [engine,label] of [['fish','鱼声'],['mini','清泉'],['eleven','shared']])
     assert.match(root.innerHTML,new RegExp(`data-action="route-engine" data-engine="${engine}"[^<]*<small>${label}</small>`));
   view.dispose();
+});
+
+test('音色选择器按按钮显示的动作处理收藏，状态变化只刷新，同 ID 不跨引擎',async()=>{
+  const other = {engine:'mini',voice:'B'}, mine = {engine:'fish',voice:'B',name:'保留备注'};
+  const list = {dataset:{}}, events = {};
+  let voicePool = [other], saves = 0;
+  const api = {getState:()=>({voicePool,connections:{},general:{}}),
+    voices:async()=>({voices:[{id:'B',name:'音色乙'}]}),saveVoicePool:rows=>{voicePool=rows;saves++;}};
+  const body = {querySelector:s=>s==='[data-voices]'?list:null,addEventListener:(type,fn)=>{events[type]=fn;}};
+  openVoiceListPicker({api,dialog:()=>({body,live:true}),notify(){}},{route:{engine:'fish'}});
+  await new Promise(resolve=>setImmediate(resolve));
+  function click(html) {
+    const button = {dataset:{fav:'B',favEngine:html.match(/data-fav-engine="([^"]+)"/)[1]},
+      getAttribute:key=>html.match(new RegExp(key+'="([^"]+)"'))[1]};
+    events.click({target:{closest:()=>button}});
+    return button.outerHTML;
+  }
+  assert.match(list.innerHTML,/aria-label="收藏"/);
+  voicePool = [other,mine];
+  const remove = click(list.innerHTML);
+  assert.match(remove,/aria-label="取消收藏"/);
+  assert.deepEqual(voicePool,[other,mine]);
+  voicePool = [other];
+  const add = click(remove);
+  assert.match(add,/aria-label="收藏"/);
+  assert.equal(saves,0);
+  const saved = click(add);
+  assert.equal(voicePool[1].engine,'fish');
+  click(saved);
+  assert.deepEqual(voicePool,[other]);
+  assert.equal(saves,2);
+  events.change({target:{matches:s=>s==='[data-voice-engine]',value:'mini'}});
+  click(saved);
+  assert.equal(saves,2);
 });
