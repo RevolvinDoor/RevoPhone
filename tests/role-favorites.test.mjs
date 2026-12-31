@@ -161,3 +161,21 @@ for (const swipe of [false,true]) test('收藏夹'+(swipe?'侧滑':'行内')+'�
     assert.match(notices.at(-1),/重新选择/);
   }
 });
+
+test('角色卡和引擎标签按引擎区分同 ID 音色，未收藏的引擎只显示原 ID',()=>{
+  const voicePool = normalizePool([{engine:'fish',voice:'shared',name:'鱼声'},
+    {engine:'mini',voice:'shared',name:'清泉'}]);
+  const route = {id:'one',name:'林遥',engine:'mini',voice:'shared',
+    bindings:{fish:{voice:'shared'},eleven:{voice:'shared'}}};
+  const doc = {createElement:()=>root,addEventListener(){}};
+  const root = {ownerDocument:doc,dataset:{},contains:Boolean,addEventListener(){},querySelectorAll:()=>[],querySelector:()=>null};
+  const api = {getState:()=>({voicePool,routes:[route],connections:{mini:{}},general:{}}),
+    engineSchema:()=>({models:[],connection:{model:'test'}}),pendingRole:()=>''};
+  const view = rolesApp({api,doc,win:{AbortController}});
+  assert.ok(root.innerHTML.includes('<small>清泉<br>'),'MiniMax 角色卡应显示清泉');
+  view.edit(route.id);
+  assert.ok(root.innerHTML.includes('data-id-voice>清泉</span>'));
+  for (const [engine,label] of [['fish','鱼声'],['mini','清泉'],['eleven','shared']])
+    assert.match(root.innerHTML,new RegExp(`data-action="route-engine" data-engine="${engine}"[^<]*<small>${label}</small>`));
+  view.dispose();
+});

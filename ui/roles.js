@@ -47,7 +47,11 @@ export function rolesApp(ctx) {
   }
   const changed = () => { const el = v.root.querySelector('[data-save-state]'); if (el) el.textContent = '未保存'; };
   // A MiMo voice description can run to a few sentences: cards show its start, the editor shows it whole.
-  const voiceLabel = voice => { const name = voiceNames.get(voice) || favorites().find(f => f.voice === voice)?.name || voice; return name.length > 16 ? name.slice(0, 15) + '…' : name; };
+  const voiceKey = (engine, voice) => engine + '\n' + voice;
+  const voiceLabel = (engine, voice) => {
+    const name = voiceNames.get(voiceKey(engine, voice)) || favorites().find(f => f.engine === engine && f.voice === voice)?.name || voice;
+    return name.length > 16 ? name.slice(0, 15) + '…' : name;
+  };
   // 音色收藏夹 (stored as voicePool: 自动挑音色 picks from it first): voices kept with a name and a note of the user's own.
   const favorites = () => api.getState().voicePool || [];
   // Normalized entries have a unique engine/voice pair and fixed metadata fields.
@@ -61,7 +65,7 @@ export function rolesApp(ctx) {
       return `<button class="role-card" data-action="edit-role" data-id="${esc(r.id)}" data-engine="${engine}">
         <span class="role-top"><span class="role-no">${number(i)}</span>${voiced ? halo() : ''}${avatar(r.name, engine, 54)}</span>
         <span class="role-body"><strong>${esc(r.name)}</strong><small class="role-type-chip" data-role-type="${esc(rType)}">${esc(ROLE_TYPES[rType] || '普通角色')}</small>${voiced
-          ? `<span>${plate(engines[r.engine])}</span><small>${esc(voiceLabel(r.voice))}<br>${esc(r.language ? languageName(r.language) : '跟随默认语言')}</small>${r.autoVoice ? '<small class="auto-chip">自动挑的</small>' : ''}`
+          ? `<span>${plate(engines[r.engine])}</span><small>${esc(voiceLabel(r.engine, r.voice))}<br>${esc(r.language ? languageName(r.language) : '跟随默认语言')}</small>${r.autoVoice ? '<small class="auto-chip">自动挑的</small>' : ''}`
           : '<small class="unset">待选择音色</small><small>出现在聊天里时会等你配音</small>'}</span></button>`;
     }).join('');
     v.draw(heading('角色', help('给当前角色卡里说话的角色配一个声音。角色跟着角色卡走，换卡时会自动切换到那张卡的角色列表；也可以直接点聊天里的声波，遇到没配过的角色会带你来这里。') + btn('add-role', icon('add'), 'round-button', 'aria-label="新增角色"'), `${space?.name || 'Character'} · ${String(roles.length).padStart(2, '0')}`)
@@ -89,7 +93,7 @@ export function rolesApp(ctx) {
           <div class="id-top"><span>VOICE ID CARD</span>${plate(saved >= 0 ? number(saved) : 'NEW')}</div>
           <div class="id-main"><span class="id-photo">${halo()}${avatar(r.name || '新', voiced ? r.engine : 'none', 76)}</span>
             <div style="min-width:0;flex:1"><div class="id-name" data-id-name>${esc(r.name || '新角色')}</div>
-            <div class="id-fields"><span>TYPE</span><span>${esc(ROLE_TYPES[rType] || '普通角色')}</span><span>ENGINE</span><span>${engines[r.engine]}</span><span>VOICE</span><span data-id-voice>${esc(voiced ? voiceLabel(r.voice) : '未选择')}</span><span>LANG</span><span>${esc(r.language ? languageName(r.language) : '跟随默认')}</span></div></div></div>
+            <div class="id-fields"><span>TYPE</span><span>${esc(ROLE_TYPES[rType] || '普通角色')}</span><span>ENGINE</span><span>${engines[r.engine]}</span><span>VOICE</span><span data-id-voice>${esc(voiced ? voiceLabel(r.engine, r.voice) : '未选择')}</span><span>LANG</span><span>${esc(r.language ? languageName(r.language) : '跟随默认')}</span></div></div></div>
           <div class="barcode">${barcode((r.name || '') + r.engine + (r.voice || ''))}</div><span class="id-stamp">${voiced ? '已配音' : '待配音'}</span>
         </div>
         <div class="group pad">${field('角色名称', input('name', r.name, 'text', 'placeholder="与台词里的说话者一致"'))}
@@ -98,11 +102,12 @@ export function rolesApp(ctx) {
         ${groupTitle('引擎', help('每个角色在各家引擎里各自记住一套音色和模型，切过去再切回来不会丢。'))}
         <div class="engine-tabs">${Object.entries(engines).map(([k, label]) => {
           const bound = k === r.engine ? r.voice : r.bindings?.[k]?.voice;
-          return `<button class="engine-tab" data-action="route-engine" data-engine="${k}" aria-pressed="${r.engine === k}" title="${esc(label + '：' + (bound ? voiceLabel(bound) : '未选音色'))}">${label}<small>${esc(bound ? voiceLabel(bound) : '未选音色')}</small></button>`;
+          const boundLabel = bound ? voiceLabel(k, bound) : '未选音色';
+          return `<button class="engine-tab" data-action="route-engine" data-engine="${k}" aria-pressed="${r.engine === k}" title="${esc(label + '：' + boundLabel)}">${label}<small>${esc(boundLabel)}</small></button>`;
         }).join('')}</div>
         ${groupTitle('声音')}
         <div class="group pad" data-engine="${r.engine}">
-          <div class="voice-row"><span class="disc">${icon('wave')}</span><div>${voiced ? `<strong>${esc(voiceLabel(r.voice))}</strong><small class="mono">${esc(mimo === 'design' ? '音色设计' : r.voice)}</small>` : '<strong class="unset">还没有选择音色</strong><small>从列表或收藏夹选择，或在下面粘贴音色 ID</small>'}</div>${mimo === 'design' ? '' : btn('pick-voice', '从列表选', 'chip-button')}</div>
+          <div class="voice-row"><span class="disc">${icon('wave')}</span><div>${voiced ? `<strong>${esc(voiceLabel(r.engine, r.voice))}</strong><small class="mono">${esc(mimo === 'design' ? '音色设计' : r.voice)}</small>` : '<strong class="unset">还没有选择音色</strong><small>从列表或收藏夹选择，或在下面粘贴音色 ID</small>'}</div>${mimo === 'design' ? '' : btn('pick-voice', '从列表选', 'chip-button')}</div>
           ${mimo !== 'design' && (voiced || favorites().some(f => f.engine === r.engine)) ? `<div class="actions fav-actions">${favorites().some(f => f.engine === r.engine) ? btn('pick-favorite', icon('heart', true) + '从收藏夹选', 'chip-button') : ''}${voiced ? (isFavorite(r.engine, r.voice) ? '<small class="hint">这个音色已收藏</small>' : btn('pool-add', icon('heart') + '收藏这个音色', 'text-button')) : ''}</div>` : ''}
           ${mimo === 'design'
             ? field('音色描述', textArea('voice', r.voice, 'rows="3" placeholder="例如：二十岁出头的女生，声音清亮，带点慵懒，说话慢悠悠的"'), '用一到四句话描述：性别年龄、音色质感、情绪语气、语速节奏。不要写混响、回声这类后期效果，也不要写“普通”“正常”这种模糊的词。')
@@ -176,7 +181,7 @@ export function rolesApp(ctx) {
       d.close(); ctx.notify(fresh ? '已收藏' : '已保存'); done();
     });
   }
-  function addToPool(r) { favoriteForm({engine: r.engine, voice: r.voice, model: r.model || '', language: r.language || '', name: voiceNames.get(r.voice) || r.name + ' 的音色'}, {done: render}); }
+  function addToPool(r) { favoriteForm({engine: r.engine, voice: r.voice, model: r.model || '', language: r.language || '', name: voiceNames.get(voiceKey(r.engine, r.voice)) || r.name + ' 的音色'}, {done: render}); }
   /** 从收藏夹选: the kept voices of this engine; one tapped goes into the role being edited. */
   function pickFavorite() {
     const target = current, list = favorites().filter(f => f.engine === target.engine);
@@ -197,7 +202,7 @@ export function rolesApp(ctx) {
       if (f.model) target.model = f.model;
       if (f.language && !target.language) target.language = f.language;
       target.autoVoice = false;
-      voiceNames.set(f.voice, f.name);
+      voiceNames.set(voiceKey(f.engine, f.voice), f.name);
       d.close();
       if (current === target) { render(); changed(); }
     });
@@ -357,7 +362,7 @@ export function rolesApp(ctx) {
     if (el.dataset.field === 'voice') current.autoVoice = false;
     changed();
     if (el.dataset.field === 'name') { const n = v.root.querySelector('[data-id-name]'); if (n) n.textContent = el.value || '新角色'; }
-    if (el.dataset.field === 'voice') { const n = v.root.querySelector('[data-id-voice]'); if (n) n.textContent = el.value ? voiceLabel(el.value) : '未选择'; }
+    if (el.dataset.field === 'voice') { const n = v.root.querySelector('[data-id-voice]'); if (n) n.textContent = el.value ? voiceLabel(current.engine, el.value) : '未选择'; }
   });
   // A MiMo model change turns the 音色 field into a description or a clone sample name.
   v.on('change', 'select[data-field]', el => { current[el.dataset.field] = el.value; changed(); if ((el.dataset.field === 'model' && current.engine === 'mimo') || el.dataset.field === 'roleType') render(); });
@@ -449,7 +454,7 @@ export function rolesApp(ctx) {
     openVoiceListPicker(ctx, {route: target, onSelect: voice => {
       target.voice = voice.voice;
       target.autoVoice = false;
-      voiceNames.set(voice.voice, voice.name);
+      voiceNames.set(voiceKey(voice.engine, voice.voice), voice.name);
       if (current === target) { render(); changed(); }
     }});
   }
