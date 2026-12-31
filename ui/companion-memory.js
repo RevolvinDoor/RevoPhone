@@ -41,7 +41,7 @@ export function companionMemorySheet(ctx) {
       show(`<label class="setting-row"><span>私聊自动记忆（所有聊天）</span>
         <input type="checkbox" class="switch" data-auto ${setting.enabled?'checked':''}></label>
         <p class="hint">仅在你发送伴侣私聊时，沿用本次回复，最多记下两条原句，不额外请求模型。关闭不删除旧记忆。</p>
-        <details><summary>哪些内容会被记录？</summary><div class="help-copy">个人记忆只选本条消息中的明确自述，例如「我本人喜欢…」「我的长期目标是…」「我和伴侣的共同经历是…」。这些内容跨剧情共用。勾选附带正文时，可见剧情中的原句只存入当前剧情。已有记忆不发给模型，不写入正文。仅存本机当前浏览器，不随备份同步。</div></details>
+        <details><summary>哪些内容会被记录？</summary><div class="help-copy">个人记忆只选本条消息中的明确自述，例如「我本人喜欢…」「我的长期目标是…」「我和伴侣的共同经历是…」。这些内容跨剧情共用。勾选附带正文时，可见剧情中的原句只存入当前剧情。已有记忆仅在私聊中逐条勾选后随本次消息发送，不写入正文。仅存本机当前浏览器，不随备份同步。</div></details>
         ${problem}
         <div class="segmented">
           ${btn('story','当前剧情','',`aria-pressed="${story}" ${memory.label?'':'disabled'}`)}

@@ -38,6 +38,53 @@ function book(story, source) {
   return {id,scope,entries};
 }
 
+export const ATTACH_LIMIT = 3, ATTACH_LENGTH = 400;
+
+// Private per-window choices. A caller can select an offered token, never supply
+// arbitrary memory text, a document key or another story's identity.
+export function memoryPicker(store,source,check) {
+  const offered = new Map();
+  const stale = () => Error('所选记忆已更改、删除或失效，请重新选择');
+  async function choices() {
+    check();
+    offered.clear();
+    const books = [book(true,source),book(false,source)];
+    const docs = await store.getMany(books.map(b=>b.id));
+    check();
+    return books.flatMap(target => {
+      const doc = docs.get(target.id);
+      if (!doc) return [];
+      return target.entries(doc).sort((a,b)=>b.updatedAt-a.updatedAt).map(row=>{
+        const {type,origin,floor,updatedAt,text} = row;
+        if (text.length > ATTACH_LENGTH) return {type,origin,floor,updatedAt};
+        const token = crypto.randomUUID();
+        offered.set(token,{target,row});
+        return {token,type,origin,floor,updatedAt,text};
+      });
+    });
+  }
+  function take(tokens) {
+    check();
+    if (!Array.isArray(tokens) || tokens.length > ATTACH_LIMIT || new Set(tokens).size !== tokens.length)
+      throw stale();
+    const picks = Array.from(tokens,token=>offered.get(token));
+    offered.clear();
+    if (picks.some(item=>!item)) throw stale();
+    const ids = [...new Set(picks.map(p=>p.target.id))];
+    function resolve(docs) {
+      return picks.map(({target,row})=>{
+        const doc = docs.get(target.id);
+        const live = doc && target.entries(doc).find(r=>r.id === row.id);
+        if (!live || live.revision !== row.revision || live.type !== row.type || live.text !== row.text ||
+            live.origin !== row.origin || live.floor !== row.floor || live.updatedAt !== row.updatedAt) throw stale();
+        return {类别:MEMORY_TYPES[live.type],内容:live.text};
+      });
+    }
+    return {ids,resolve};
+  }
+  return {choices,take};
+}
+
 // Personal memories and each story have independent documents in the companion's
 // account-local store. Callers can choose a category, never a different story ID.
 export function openCompanionMemory(owner,checkHost) {

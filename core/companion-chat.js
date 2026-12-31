@@ -1,6 +1,6 @@
 // One local conversation for the player. Its display history is never a model prompt.
 import {COMPANION_PROFILE_ID, companionFromRow} from './story-companion.js';
-import {AUTO_ID, autoSetting} from './companion-memory.js';
+import {AUTO_ID, autoSetting, memoryPicker} from './companion-memory.js';
 import {companionScope} from './companion-scope.js';
 
 const THREAD = 'private-chat', VERSION = 1;
@@ -36,6 +36,7 @@ export function openCompanionChat(owner, checkHost) {
     check();
     if (!source) throw Error('请先打开有明确编号的正文聊天');
   }
+  const picker = memoryPicker(store,source,writable);
   async function read() {
     check();
     const docs = await store.getMany(source ? [THREAD,draftId,AUTO_ID] : [THREAD]);
@@ -58,35 +59,45 @@ export function openCompanionChat(owner, checkHost) {
   }
 
   // Only the host sees this handoff. The same saved draft can be consumed just once.
-  async function prepare(expected, profileRevision, guard) {
+  async function prepare(expected, profileRevision, guard, tokens = []) {
     function assertCurrent() { writable(); guard(); }
     function sameProfile(row) {
       if (!row || row.revision !== profileRevision) throw Error('伴侣档案已变化，请返回档案重新读取');
     }
     assertCurrent();
-    const docs = await store.getMany([THREAD,draftId,COMPANION_PROFILE_ID,AUTO_ID]);
+    const selection = picker.take(tokens);
+    const docs = await store.getMany([THREAD,draftId,COMPANION_PROFILE_ID,AUTO_ID,...selection.ids]);
+    const memories = selection.resolve(docs);
+    async function recheck() {
+      assertCurrent();
+      selection.resolve(await store.getMany(selection.ids));
+      assertCurrent();
+    }
     const profile = companionFromRow(docs.get(COMPANION_PROFILE_ID));
     sameProfile(profile);
     const draft = draftOf(docs.get(draftId),source);
     if (!valid(expected) || draft.revision !== expected || !valid(draft.text)) throw changed();
-    const messages = history(docs.get(THREAD)).filter(turn=>turn.source===source).flatMap(turn=>[
+    // A reply can quote a one-time attachment. Keep the pair in the display
+    // history only, without replaying it into future model requests.
+    const messages = history(docs.get(THREAD)).filter(turn=>turn.source===source && !turn.withMemory).flatMap(turn=>[
       {role:'user',content:turn.user}, {role:'assistant',content:turn.reply}
     ]);
     messages.push({role:'user',content:draft.text});
     assertCurrent();
-    return {messages, autoRevision:enabledRevision(docs.get(AUTO_ID)), fields:profile.fields, custom:profile.custom, current:assertCurrent, async commit(reply) {
+    return {messages, memories, recheck, autoRevision:enabledRevision(docs.get(AUTO_ID)), fields:profile.fields, custom:profile.custom, current:assertCurrent, async commit(reply) {
       assertCurrent();
       if (!valid(reply)) throw Error('回复为空，未写入私聊');
       await store.ensure({id:THREAD,kind:THREAD,version:VERSION,turns:[]});
       // Read the profile in the same transaction so an edit cannot slip past the check.
-      const result = await store.changeRelated(THREAD,[draftId,COMPANION_PROFILE_ID],(thread,related)=>{
+      const result = await store.changeRelated(THREAD,[draftId,COMPANION_PROFILE_ID,...selection.ids],(thread,related)=>{
         assertCurrent();
         sameProfile(related.get(COMPANION_PROFILE_ID));
+        selection.resolve(related);
         const current = related.get(draftId), turns = history(thread);
         if (draftOf(current,source).revision !== expected || current.text !== draft.text ||
             turns.some(turn=>turn.id===expected)) throw changed();
         const at = Date.now();
-        turns.push({id:expected,source,label,at,user:draft.text,reply});
+        turns.push({id:expected,source,label,at,user:draft.text,reply,...(memories.length ? {withMemory:true} : {})});
         thread.at = at;
         Object.assign(current,{text:'',revision:crypto.randomUUID(),at});
         return draftOf(current,source);
@@ -95,5 +106,5 @@ export function openCompanionChat(owner, checkHost) {
       return result;
     }};
   }
-  return {read,saveDraft,prepare};
+  return {read,saveDraft,prepare,memoryChoices:picker.choices};
 }

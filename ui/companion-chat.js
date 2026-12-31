@@ -1,8 +1,20 @@
 import {btn,esc} from './common.js';
+import {ATTACH_LENGTH,ATTACH_LIMIT,MEMORY_TYPES} from '../core/companion-memory.js';
+
+const chooseButton = btn('choose-memory','本次选择记忆（默认不附带）','chip-button');
+function memoryRow(row) {
+  const source = row.type === 'story' ? '当前剧情' : '跨剧情个人记忆';
+  const origin = row.origin === 'manual' ? '手动' : row.type === 'story' ? '自动 · 楼层 #'+row.floor : '自动 · 私聊';
+  return `<label class="lore-entry"><span class="row-text">
+    <strong>${source} · ${esc(MEMORY_TYPES[row.type])}</strong>
+    <small>${origin} · ${esc(new Date(row.updatedAt).toLocaleString())}</small>
+    <span class="help-copy">${row.token ? esc(row.text) : '内容过长，不能附带。请在记忆页编辑。'}</span>
+    </span><input class="switch" type="checkbox" ${row.token ? 'data-token="'+esc(row.token)+'"' : 'disabled'}></label>`;
+}
 
 function turnHTML(turn) {
   const time = new Date(turn.at).toLocaleString();
-  return `<div class="day">${turn.here?'当前正文':'其他正文'} · ${esc(turn.label)} · ${esc(time)}</div>
+  return `<div class="day">${turn.here?'当前正文':'其他正文'} · ${esc(turn.label)} · ${esc(time)}${turn.withMemory?' · 曾附记忆，仅本轮':''}</div>
     <div class="msg me"><div class="chat-bubble">${esc(turn.user)}</div></div>
     <div class="msg"><div class="chat-bubble">${esc(turn.reply)}</div></div>`;
 }
@@ -19,6 +31,7 @@ export function companionChatSheet(ctx,unsaved,profileRevision) {
     const input = find('textarea');
     if (!input || visit === api.statusVisit()) return false;
     sending?.abort();
+    find('[data-memory]').replaceChildren();
     input.readOnly = true;
     for (const el of body.querySelectorAll('[data-action], [data-story]')) el.disabled = true;
     find('[data-state]').textContent = '正文已切换。请返回档案后重新打开，原草稿不会带到新聊天。';
@@ -46,6 +59,7 @@ export function companionChatSheet(ctx,unsaved,profileRevision) {
         ${draft ? `<label class="field"><span>当前正文 · ${esc(data.label)}</span>
           <textarea rows="4" placeholder="写给伴侣，草稿只保存在本机"></textarea></label>
           <label class="setting-row">本次附带当前正文最近两层的可见文字<input class="switch" type="checkbox" data-story></label>
+          <div data-memory>${chooseButton}</div>
           ${autoRevision ? '<p class="hint">自动记忆已开启。发送时可从本条私聊和本次附带的可见正文记录原句，每次最多两条。可在「伴侣 → 记忆」关闭。</p>' : ''}
           <p class="hint" data-state role="status"></p>`
           : '<p class="hint">请打开有明确编号的正文聊天后再写草稿。</p>'}
@@ -69,6 +83,30 @@ export function companionChatSheet(ctx,unsaved,profileRevision) {
     } finally { busy = false; }
   }
 
+  const selected = () => [...body.querySelectorAll('[data-token]:checked')].map(el=>el.dataset.token);
+  async function chooseMemory() {
+    const panel = find('[data-memory]');
+    busy = true;
+    panel.innerHTML = '<p class="hint">正在读取本机记忆…</p>';
+    try {
+      const choices = await chat.memoryChoices();
+      if (!sheet.live || !panel.isConnected || stale()) return;
+      panel.innerHTML = `<p class="hint">请勾选与本条消息有关的记忆，来源仅限当前剧情和个人记忆。每条最多 ${ATTACH_LENGTH} 个 UTF-16 单位。勾选的类别和原文仅随本次私聊发送。附带记忆的这轮对话不带入后续请求。</p>
+        <div class="lore-list">${choices.map(memoryRow).join('') || '<p class="hint">没有可用记忆。</p>'}</div>
+        <div class="setting-row"><span data-count aria-live="polite">已选 0 / ${ATTACH_LIMIT}</span>
+          ${btn('clear-memory','取消附带','chip-button')}</div>`;
+      panel.onchange = () => {
+        const count = selected().length;
+        for (const input of panel.querySelectorAll('[data-token]'))
+          input.disabled = !input.checked && count >= ATTACH_LIMIT;
+        panel.querySelector('[data-count]').textContent = '已选 '+count+' / '+ATTACH_LIMIT;
+      };
+    } catch (error) {
+      if (sheet.live && panel.isConnected && !stale())
+        panel.innerHTML = `<p class="hint" role="alert">未附带任何记忆。${esc(error.message)}</p>${chooseButton}`;
+    } finally { busy = false; }
+  }
+
   function update() {
     const changed = find('textarea').value !== draft.text;
     find('[data-action="save-draft"]').disabled = !changed;
@@ -89,13 +127,18 @@ export function companionChatSheet(ctx,unsaved,profileRevision) {
     if (busy) return;
     if (action === 'retry') return load();
     if (stale()) return;
+    const panel = find('[data-memory]');
+    if (action === 'choose-memory') return chooseMemory();
+    if (action === 'clear-memory') { panel.innerHTML = chooseButton; return; }
     if (action === 'discard') { unsaved.delete(source); return load(); }
     const send = action === 'send';
     if (!send && action !== 'save-draft') return;
     const input = find('textarea'), pending = unsaved.get(source);
     if (input.readOnly || (send ? !input.value.trim() : !pending)) return;
     const story = find('[data-story]'), status = find('[data-state]');
-    busy = input.readOnly = story.disabled = true;
+    const memoryTokens = send ? selected() : [];
+    if (send) panel.innerHTML = chooseButton;
+    panel.inert = busy = input.readOnly = story.disabled = true;
     find('[data-action="save-draft"]').disabled = find('[data-action="send"]').disabled = true;
     let error, sent = false, added;
     try {
@@ -113,7 +156,7 @@ export function companionChatSheet(ctx,unsaved,profileRevision) {
         find('[data-action="stop"]').hidden = false;
         const includeStory = story.checked;
         story.checked = false;
-        added = await chat.send(draft.revision,{signal:sending.signal,includeStory,autoRevision});
+        added = await chat.send(draft.revision,{signal:sending.signal,includeStory,autoRevision,memoryTokens});
         sent = true;
       }
     } catch (err) {
@@ -128,7 +171,7 @@ export function companionChatSheet(ctx,unsaved,profileRevision) {
       else if (added) ctx.notify('新增 '+added+' 条伴侣记忆，可在「记忆」中查看');
       return load();
     }
-    input.readOnly = story.disabled = false;
+    panel.inert = input.readOnly = story.disabled = false;
     find('[data-action="send"]').hidden = false;
     find('[data-action="stop"]').hidden = true;
     update();
