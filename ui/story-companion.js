@@ -2,6 +2,9 @@ import {COMPANION_GROUPS, COMPANION_IMAGES} from '../core/story-companion.js';
 import {LIBRARY_LIMITS} from '../core/library.js';
 import {createView, heading, field, input, textArea, select, engines, btn} from './common.js';
 import {loadImage} from './draw-images.js';
+import {companionChatSheet} from './companion-chat.js';
+import {companionImageSheet} from './companion-image.js';
+import {companionMemorySheet} from './companion-memory.js';
 
 const customRow = ({label = '', value = ''} = {}) => `<div class="group pad" data-custom-row>
   ${field('字段名称',input('customLabel',label))}
@@ -16,10 +19,14 @@ export function storyCompanionApp(ctx) {
   const {api,win} = ctx, v = createView(ctx,'story-companion');
   const find = selector => v.root.querySelector(selector);
   const control = key => find(`[data-field="${key}"]`);
+  const unsaved = new Map();
   const pictures = {avatar:null, portrait:null}, urls = new Map();
   let revision = null, dirty = false, busy = false, favorites = [], voice = null;
+  let imageSheet, memorySheet;
   const dispose = v.dispose;
   v.dispose = () => {
+    imageSheet?.close();
+    memorySheet?.close();
     for (const url of urls.values()) win.URL.revokeObjectURL(url);
     urls.clear();
     dispose();
@@ -48,10 +55,11 @@ export function storyCompanionApp(ctx) {
     const sections = COMPANION_GROUPS.map(([title,group],index) =>
       `<details data-group="profile-${index}" ${index===0?'open':''}><summary>${title}</summary><div>${group.map(([key,label,rows]) =>
         field(label,rows ? textArea(key,fields[key],`rows="${rows}"`) : input(key,fields[key]))).join('')}</div></details>`).join('');
-    v.draw(heading('剧情伴侣','','Story Companion') + `
-      <p class="hint">预览版仅支持档案编辑，尚未开放私聊和剧情互动。所有正文聊天共用这一份档案。只有你手动保存才会修改，切换世界不改变外貌。仅保存在本机当前浏览器，不随备份同步。清除站点数据会丢失档案。</p>
+    v.draw(heading('剧情伴侣',btn('memory','记忆','chip-button') + btn('private-chat','私聊','chip-button'),'Story Companion') + `
+      <p class="hint">私聊使用已保存的文字档案，点击发送才会请求文字模型。所有正文聊天共用这一份档案。只有你手动保存才会修改，切换世界不改变外貌。仅保存在本机当前浏览器，不随备份同步。清除站点数据会丢失档案、记忆、私聊和草稿。</p>
       <fieldset class="companion-form">
         <div class="group pad companion-images">${pictureControl('avatar','头像')}${pictureControl('portrait','立绘')}</div>
+        <div class="actions">${btn('image-draft','从图片生成外貌和原创人设草稿')}</div>
         ${sections}
         <details data-group="voice"><summary>音色</summary><div>
           <p class="hint">只记录音色，不会试听或调用语音服务。</p>
@@ -92,7 +100,7 @@ export function storyCompanionApp(ctx) {
       busy = false;
     }
   }
-  v.refresh = () => { if (!dirty) return load(); };
+  v.refresh = () => { if (!dirty && !imageSheet?.live && !memorySheet?.live) return load(); };
   v.on('input','[data-field]',modified);
   v.on('change','[data-field]',modified);
   v.on('change','[data-field="favorite"]', el => {
@@ -124,6 +132,22 @@ export function storyCompanionApp(ctx) {
   v.on('click','[data-action]',async el => {
     if (busy) return;
     switch (el.dataset.action) {
+      case 'image-draft': {
+        const form = find('fieldset'), original = revision;
+        imageSheet = companionImageSheet(ctx,{pictures,revision,control,modified,
+          valid:() => !v.disposed && !busy && form === find('fieldset') && revision === original});
+        imageSheet.onClose(() => { imageSheet = null; });
+        return;
+      }
+      case 'memory':
+        if (!revision) throw Error('请先填写姓名并保存伴侣档案');
+        memorySheet = companionMemorySheet(ctx);
+        memorySheet.onClose(() => { memorySheet = null; });
+        return;
+      case 'private-chat':
+        if (!revision) throw Error('请先填写姓名并保存伴侣档案');
+        companionChatSheet(ctx,unsaved,revision);
+        return;
       case 'reload':
         if (!dirty || await ctx.confirm('重新读取档案？','将丢弃本页尚未保存的修改。')) await load();
         return;

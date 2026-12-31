@@ -36,6 +36,9 @@ import { createVoiceIsland } from './voice-island.js';
 import { TIER_NAMES } from './core/novelai.js';
 import { stripXenoUpdate, applyXenoUpdateFromText, resolveLineRoute } from './core/xeno.js';
 import {storyBlocks} from './core/story-context.js';
+import {companionSession} from './host-companion.js';
+import {openCompanionMemory} from './core/companion-memory.js';
+import {companionImageDraft} from './host-companion-image.js';
 import { createXenoHost } from './host-xeno.js';
 import {generateSoulCommission, soulCatalog} from './host-soul-commissions.js';
 import {createSoulHost} from './host-soul.js';
@@ -512,8 +515,30 @@ function connect(source){
  if(!active||source!==frame?.contentWindow)throw Error('设置页面未连接');
  const owner=backend,api=owner.api();
  const check=()=>{if(!active||backend!==owner||owner.closed||source!==frame?.contentWindow)throw Error('设置页面已失效，请重新打开');};
+ const checkCompanion=()=>{
+  check();
+  if (!panel?.open) throw Error('伴侣窗口已关闭');
+  const card=openSpace().key;
+  if (card!==owner.cardKey() || getActiveChatKey(context,card)!==owner.activeChatKey)
+   throw Error('正文聊天已切换，请重新打开伴侣窗口');
+ };
  return Object.freeze({...api,
   save:(next,revision)=>{check();return api.save({...next,floating:settings.floating},revision);},
+  companionImageDraft:revision=>{
+   check();
+   return companionImageDraft(owner,context,revision,()=>chats.seesPictures(),()=>{
+    check();
+    if (!panel?.open) throw Error('伴侣档案已关闭');
+   });
+  },
+  openCompanionMemory:signal=>{
+   checkCompanion();
+   return openCompanionMemory(owner,()=>{checkCompanion();if(signal.aborted) throw Error('记忆窗口已关闭');});
+  },
+  openCompanionChat:profileRevision=>{
+   check();
+   return companionSession(owner,profileRevision,context,visibleFloorText,checkCompanion);
+  },
   saveStoryCompanion:async(draft,revision)=>{
    check();
    const saved=await api.saveStoryCompanion(draft,revision);
