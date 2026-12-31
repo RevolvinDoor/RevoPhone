@@ -2,6 +2,7 @@ import {COMPANION_GROUPS, COMPANION_IMAGES} from '../core/story-companion.js';
 import {LIBRARY_LIMITS} from '../core/library.js';
 import {createView, heading, field, input, textArea, select, engines, btn} from './common.js';
 import {loadImage} from './draw-images.js';
+import {companionChatSheet} from './companion-chat.js';
 
 const customRow = ({label = '', value = ''} = {}) => `<div class="group pad" data-custom-row>
   ${field('字段名称',input('customLabel',label))}
@@ -16,6 +17,7 @@ export function storyCompanionApp(ctx) {
   const {api,win} = ctx, v = createView(ctx,'story-companion');
   const find = selector => v.root.querySelector(selector);
   const control = key => find(`[data-field="${key}"]`);
+  const unsaved = new Map();
   const pictures = {avatar:null, portrait:null}, urls = new Map();
   let revision = null, dirty = false, busy = false, favorites = [], voice = null;
   const dispose = v.dispose;
@@ -48,8 +50,8 @@ export function storyCompanionApp(ctx) {
     const sections = COMPANION_GROUPS.map(([title,group],index) =>
       `<details data-group="profile-${index}" ${index===0?'open':''}><summary>${title}</summary><div>${group.map(([key,label,rows]) =>
         field(label,rows ? textArea(key,fields[key],`rows="${rows}"`) : input(key,fields[key]))).join('')}</div></details>`).join('');
-    v.draw(heading('剧情伴侣','','Story Companion') + `
-      <p class="hint">预览版仅支持档案编辑，尚未开放私聊和剧情互动。所有正文聊天共用这一份档案。只有你手动保存才会修改，切换世界不改变外貌。仅保存在本机当前浏览器，不随备份同步。清除站点数据会丢失档案。</p>
+    v.draw(heading('剧情伴侣',btn('private-draft','私聊预览','chip-button'),'Story Companion') + `
+      <p class="hint">私聊预览仅可查看记录、保存草稿，尚不能发送。所有正文聊天共用这一份档案。只有你手动保存才会修改，切换世界不改变外貌。仅保存在本机当前浏览器，不随备份同步。清除站点数据会丢失档案。</p>
       <fieldset class="companion-form">
         <div class="group pad companion-images">${pictureControl('avatar','头像')}${pictureControl('portrait','立绘')}</div>
         ${sections}
@@ -124,6 +126,10 @@ export function storyCompanionApp(ctx) {
   v.on('click','[data-action]',async el => {
     if (busy) return;
     switch (el.dataset.action) {
+      case 'private-draft':
+        if (!revision) throw Error('请先填写姓名并保存伴侣档案');
+        companionChatSheet(ctx,unsaved);
+        return;
       case 'reload':
         if (!dirty || await ctx.confirm('重新读取档案？','将丢弃本页尚未保存的修改。')) await load();
         return;

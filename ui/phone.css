@@ -2967,3 +2967,6 @@ summary:has(.fold-note):after{margin-left:8px;flex-shrink:0}
 .companion-picture img{width:100%;height:118px;object-fit:contain;border-radius:16px;background:var(--card2)}
 .companion-picture img[data-preview=avatar]{width:104px;height:104px;object-fit:cover;border-radius:50%;margin:7px 0}
 .companion-form:disabled{pointer-events:none}
+.companion-history{display:flex;flex-direction:column;gap:10px;max-height:38vh;overflow:auto;overflow-wrap:anywhere;padding:8px 2px}
+.companion-history .day{max-width:100%;text-align:center}
+.companion-history .chat-bubble{min-width:0}
