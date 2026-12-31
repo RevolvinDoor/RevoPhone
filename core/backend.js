@@ -1397,7 +1397,24 @@ export class TTSBackend {
                     const current = findVnPortrait(xeno.vnSprites,cardKey,name,wardrobeId);
                     const draft = {card:cardKey,name,wardrobeId,...current};
                     if (action==='setVnBase') draft.base = p.base;
-                    else if (p.previousPhoto!==undefined) {
+                    else if (p.variantEdit) {
+                        const edit = p.variantEdit;
+                        checkVisit(this, edit.visit);
+                        const sprite = current?.variants?.find(row => row.id === edit.id);
+                        if (!sprite || getEntity(xeno, name)?.id !== edit.wearerId)
+                            throw Error('立绘角色或版本已变化，请重新选择');
+                        if (typeof edit.label !== 'string' || !edit.label.trim() || typeof edit.triggers !== 'string')
+                            throw Error('请核对立绘版本名称和触发词');
+                        // Merge only edited fields into the current variant, keeping its picture and priority.
+                        const updated = {...sprite};
+                        for (const field of ['label','triggers']) {
+                            if (edit[field] === edit.before[field]) continue;
+                            if (sprite[field] !== edit.before[field] && sprite[field] !== edit[field])
+                                throw Error('版本名称或触发词已有新修改，未保存。请复制草稿后重新打开核对。');
+                            updated[field] = edit[field];
+                        }
+                        draft.variants = current.variants.map(row => row === sprite ? updated : row);
+                    } else if (p.previousPhoto!==undefined) {
                         const sprite = p.variant?.id ? draft.variants?.find(row=>row.id===p.variant.id) : draft;
                         if (!sprite || sprite.photo!==p.previousPhoto) throw Error('这张立绘已更换，请重新打开去背景');
                         if (sprite===draft) draft.photo = p.photo;

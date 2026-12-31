@@ -168,7 +168,9 @@ export function visualNovelApp(ctx) {
   }
 
   function editLookLabel(scope) {
-    const {variant} = scope;
+    const {variant, ...target} = scope;
+    const visit = api.statusVisit(), wearerId = getEntity(state().xeno, scope.name)?.id;
+    const before = {label:variant.label, triggers:variant.triggers};
     const d = ctx.dialog('编辑立绘版本',`<label class="field"><span>版本名称</span>
       <input class="xeno-input" data-label maxlength="60" value="${esc(variant.label)}"></label>
       <label class="field"><span>可见台词触发词</span>
@@ -181,8 +183,12 @@ export function visualNovelApp(ctx) {
         const label = d.body.querySelector('[data-label]').value.trim();
         if (!label) throw Error('请填写版本名称');
         const triggers = d.body.querySelector('[data-triggers]').value.trim();
-        await bind({...scope,variant:{...variant,label,triggers}},variant.photo);
+        checkScope(scope);
+        if (selected !== scope.name || selectedWardrobe !== scope.wardrobeId || selectedLook !== variant.id ||
+            !cast(state()).includes(scope.name)) throw Error('立绘角色或版本已切换，请重新选择');
+        await api.xenoAct('setVnSprite', {...target, variantEdit:{visit, wearerId, id:variant.id, before, label, triggers}});
         d.close(true);
+        v.refresh();
       } catch(error) {save.disabled=false;ctx.notify(error.message,{error:true});}
     };
   }
