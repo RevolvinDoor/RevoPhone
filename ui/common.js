@@ -158,10 +158,17 @@ export function languageField(key, value, inherit = true, typed = []) {
   return field('台词语言', control, '列表里没有的语言，直接在框里打字就行，比如 粤语、上海话、Cantonese，模型会照着写台词。角色留空时用默认台词语言。ElevenLabs 只认语言代码（如 ja、yue），写成名字时它会自己听出来。');
 }
 function bindCombos(root, signal) {
-  const menuOf = el => el.closest('.field')?.querySelector('.combo-menu');
-  const show = (field, open, filter = '') => {
-    const menu = field.querySelector('.combo-menu'), box = field.querySelector('.combo input');
-    if (!menu || !box) return;
+  // Engine model lists also use .combo-menu, but do not belong to a language field.
+  const comboOf = el => {
+    const field = el?.closest?.('.field');
+    if (!field || !root.contains(field)) return;
+    const menu = field.querySelector(':scope > .combo + .combo-menu');
+    const control = menu?.previousElementSibling, box = control?.querySelector('input');
+    if (box && (control.contains(el) || menu.contains(el))) return {field, menu, box};
+  };
+  const show = (combo, open, filter = '') => {
+    if (!combo) return;
+    const {field, menu, box} = combo;
     menu.hidden = !open;
     field.querySelector('[data-combo-open]')?.setAttribute('aria-expanded', String(open));
     const q = filter.trim().toLowerCase(), own = menu.querySelector('.combo-typed');
@@ -177,22 +184,33 @@ function bindCombos(root, signal) {
       own.textContent = `用「${filter.trim()}」`;
     }
   };
-  root.addEventListener('focusin', e => { if (e.target.matches('.combo input')) show(e.target.closest('.field'), true); }, {signal});
+  root.addEventListener('focusin', e => { if (e.target?.matches?.('.combo input')) show(comboOf(e.target), true); }, {signal});
   root.addEventListener('click', e => {
-    const opener = e.target.closest('[data-combo-open]'), pick = e.target.closest('[data-combo-value]');
-    if (opener) { const f = opener.closest('.field'); show(f, menuOf(opener).hidden); return; }
-    if (e.target.matches('.combo input')) { show(e.target.closest('.field'), true); return; }
-    if (!pick) return;
-    const f = pick.closest('.field'), box = f.querySelector('.combo input');
-    box.value = pick.dataset.comboValue;
+    const target = e.target?.closest?.('[data-combo-open], [data-combo-value], .combo input');
+    const combo = comboOf(target);
+    if (!combo) return;
+    if (target.matches('[data-combo-open]')) { show(combo, combo.menu.hidden); return; }
+    if (target === combo.box) { show(combo, true); return; }
+    if (!combo.menu.contains(target) || !target.hasAttribute('data-combo-value')) return;
+    const {box} = combo;
+    box.value = target.dataset.comboValue;
     for (const type of ['input', 'change']) box.dispatchEvent(new box.ownerDocument.defaultView.Event(type, {bubbles: true}));
-    show(f, false);
+    show(comboOf(box), false);
   }, {signal});
   // Typing narrows the list; a value already chosen (like "ja") still opens the whole list.
-  root.addEventListener('input', e => { if (e.target.matches('.combo input') && e.target.ownerDocument.activeElement === e.target) show(e.target.closest('.field'), true, e.target.value); }, {signal});
-  root.addEventListener('keydown', e => { if (e.key === 'Escape' && e.target.closest('.combo')) { const f = e.target.closest('.field'); if (!menuOf(e.target).hidden) { e.stopPropagation(); show(f, false); } } }, {signal});
+  root.addEventListener('input', e => { if (e.target?.matches?.('.combo input') && e.target.ownerDocument.activeElement === e.target) show(comboOf(e.target), true, e.target.value); }, {signal});
+  root.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || !e.target?.closest?.('.combo')) return;
+    const combo = comboOf(e.target);
+    if (combo && !combo.menu.hidden) { e.stopPropagation(); show(combo, false); }
+  }, {signal});
   root.ownerDocument.addEventListener('pointerdown', e => {
-    for (const menu of root.querySelectorAll('.combo-menu:not([hidden])')) if (!menu.closest('.field').contains(e.target)) show(menu.closest('.field'), false);
+    const NodeType = root.ownerDocument.defaultView?.Node;
+    if (!NodeType || !(e.target instanceof NodeType)) return;
+    for (const menu of root.querySelectorAll('.field > .combo + .combo-menu:not([hidden])')) {
+      const combo = comboOf(menu);
+      if (combo && !combo.field.contains(e.target)) show(combo, false);
+    }
   }, {signal});
 }
 
