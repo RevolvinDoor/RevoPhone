@@ -12,7 +12,7 @@ export function companionChatSheet(ctx,unsaved,profileRevision) {
   const {api} = ctx;
   const sheet = ctx.dialog('伴侣私聊','',{top:true});
   const body = sheet.body, find = selector => body.querySelector(selector);
-  let busy = false, chat, source, draft, visit, sending;
+  let busy = false, chat, source, draft, visit, sending, autoRevision;
   const back = '<button type="button" class="secondary" data-sheet-close>返回档案</button>';
 
   function stale() {
@@ -40,11 +40,13 @@ export function companionChatSheet(ctx,unsaved,profileRevision) {
       if (!sheet.live) return;
       source = data.source;
       draft = data.draft;
+      autoRevision = data.autoRevision;
       body.innerHTML = `<p class="hint">所有世界的记录都可在这里查看。点击发送会把已保存的伴侣文字档案（含自定义字段）、当前正文下的近期私聊和本条消息发给「引擎 → 文字模型」配置的模型，可能产生费用。</p>
         <div class="companion-history" role="log">${data.turns.map(turnHTML).join('') || '<p class="hint">还没有私聊记录</p>'}</div>
         ${draft ? `<label class="field"><span>当前正文 · ${esc(data.label)}</span>
           <textarea rows="4" placeholder="写给伴侣，草稿只保存在本机"></textarea></label>
           <label class="setting-row">本次附带当前正文最近两层的可见文字<input class="switch" type="checkbox" data-story></label>
+          ${autoRevision ? '<p class="hint">自动记忆已开启。发送时可从本条私聊和本次附带的可见正文记录原句，每次最多两条。可在「伴侣 → 记忆」关闭。</p>' : ''}
           <p class="hint" data-state role="status"></p>`
           : '<p class="hint">请打开有明确编号的正文聊天后再写草稿。</p>'}
         <div class="actions">${back}${draft ? btn('save-draft','保存草稿','secondary','disabled')
@@ -95,7 +97,7 @@ export function companionChatSheet(ctx,unsaved,profileRevision) {
     const story = find('[data-story]'), status = find('[data-state]');
     busy = input.readOnly = story.disabled = true;
     find('[data-action="save-draft"]').disabled = find('[data-action="send"]').disabled = true;
-    let error, sent = false;
+    let error, sent = false, added;
     try {
       if (pending || input.value !== draft.text || (send && !ctx.win.navigator.locks?.request)) {
         // Without Web Locks, take a fresh revision even for an already saved draft.
@@ -111,7 +113,7 @@ export function companionChatSheet(ctx,unsaved,profileRevision) {
         find('[data-action="stop"]').hidden = false;
         const includeStory = story.checked;
         story.checked = false;
-        await chat.send(draft.revision,{signal:sending.signal,includeStory});
+        added = await chat.send(draft.revision,{signal:sending.signal,includeStory,autoRevision});
         sent = true;
       }
     } catch (err) {
@@ -121,7 +123,11 @@ export function companionChatSheet(ctx,unsaved,profileRevision) {
       busy = false;
     }
     if (!sheet.live || stale()) return;
-    if (sent) return load();
+    if (sent) {
+      if (added === null) ctx.notify('回复已保存，自动记忆未写入。无需重新发送。',{error:true});
+      else if (added) ctx.notify('新增 '+added+' 条伴侣记忆，可在「记忆」中查看');
+      return load();
+    }
     input.readOnly = story.disabled = false;
     find('[data-action="send"]').hidden = false;
     find('[data-action="stop"]').hidden = true;

@@ -1,3 +1,5 @@
+import {rememberTurn} from './core/companion-memory.js';
+import {memoryOptions, memoryInstruction, splitMemoryReply} from './core/companion-extract.js';
 import {openCompanionChat} from './core/companion-chat.js';
 import {COMPANION_GROUPS} from './core/story-companion.js';
 import {activeChatPreset} from './core/chat.js';
@@ -66,7 +68,7 @@ async function reply(owner, ctx, text, prompt, signal, current) {
 
 export function companionSession(owner, profileRevision, context, visibleFloorText, check) {
   const {read,saveDraft,prepare} = openCompanionChat(owner,check);
-  async function send(expected, {signal,includeStory}) {
+  async function send(expected, {signal,includeStory,autoRevision}) {
     if (sending.has(owner)) throw busy();
     const text = activeText(owner.settings.text), model = JSON.stringify(text);
     sending.add(owner);
@@ -87,8 +89,17 @@ export function companionSession(owner, profileRevision, context, visibleFloorTe
         if (rows.some(r => !visibleFloorText(r.id)?.trim().startsWith(r.text)))
           throw Error('附带的可见正文已变化，请重新发送');
       }
-      const answer = await reply(owner,ctx,text,promptFor(turn,preset,rows),signal,beforeRequest);
-      return turn.commit(answer);
+      const prompt = promptFor(turn,preset,rows);
+      // The user must have seen the same enabled setting in this window.
+      const options = autoRevision && autoRevision === turn.autoRevision
+        ? memoryOptions(turn.messages.at(-1).content,rows) : [];
+      if (options.length) prompt[0].content += '\n' + memoryInstruction(options);
+      const answer = await reply(owner,ctx,text,prompt,signal,beforeRequest);
+      const result = options.length ? splitMemoryReply(answer,options) : {reply:answer,chosen:[]};
+      await turn.commit(result.reply);
+      if (!result.chosen.length) return 0;
+      try { return await rememberTurn(owner,beforeRequest,autoRevision,expected,result.chosen); }
+      catch { return null; } // Reply already saved. Never retry the model for a local memory error.
     }
     try {
       const locks = globalThis.navigator?.locks;

@@ -1,10 +1,16 @@
 // One local conversation for the player. Its display history is never a model prompt.
 import {COMPANION_PROFILE_ID, companionFromRow} from './story-companion.js';
+import {AUTO_ID, autoSetting} from './companion-memory.js';
 import {companionScope} from './companion-scope.js';
 
 const THREAD = 'private-chat', VERSION = 1;
 const valid = value => typeof value === 'string' && value.trim().length > 0;
 const changed = () => Error('草稿已在其他窗口更改，请先复制输入的内容，再重新打开私聊。');
+
+function enabledRevision(row) {
+  try { const setting = autoSetting(row); return setting.enabled ? setting.revision : null; }
+  catch { return null; } // An unreadable optional setting never blocks ordinary chat.
+}
 
 function history(row) {
   if (!row) return [];
@@ -32,11 +38,11 @@ export function openCompanionChat(owner, checkHost) {
   }
   async function read() {
     check();
-    const docs = await store.getMany(source ? [THREAD,draftId] : [THREAD]);
+    const docs = await store.getMany(source ? [THREAD,draftId,AUTO_ID] : [THREAD]);
     check();
     const turns = history(docs.get(THREAD));
     const draft = source ? draftOf(docs.get(draftId),source) : null;
-    return {source, label, draft, turns:turns.map(({source:key,...turn})=>({...turn, here:key===source}))};
+    return {source, label, draft, autoRevision:enabledRevision(docs.get(AUTO_ID)), turns:turns.map(({source:key,...turn})=>({...turn, here:key===source}))};
   }
   async function saveDraft(text, expected) {
     writable();
@@ -58,7 +64,7 @@ export function openCompanionChat(owner, checkHost) {
       if (!row || row.revision !== profileRevision) throw Error('伴侣档案已变化，请返回档案重新读取');
     }
     assertCurrent();
-    const docs = await store.getMany([THREAD,draftId,COMPANION_PROFILE_ID]);
+    const docs = await store.getMany([THREAD,draftId,COMPANION_PROFILE_ID,AUTO_ID]);
     const profile = companionFromRow(docs.get(COMPANION_PROFILE_ID));
     sameProfile(profile);
     const draft = draftOf(docs.get(draftId),source);
@@ -68,7 +74,7 @@ export function openCompanionChat(owner, checkHost) {
     ]);
     messages.push({role:'user',content:draft.text});
     assertCurrent();
-    return {messages, fields:profile.fields, custom:profile.custom, current:assertCurrent, async commit(reply) {
+    return {messages, autoRevision:enabledRevision(docs.get(AUTO_ID)), fields:profile.fields, custom:profile.custom, current:assertCurrent, async commit(reply) {
       assertCurrent();
       if (!valid(reply)) throw Error('回复为空，未写入私聊');
       await store.ensure({id:THREAD,kind:THREAD,version:VERSION,turns:[]});
