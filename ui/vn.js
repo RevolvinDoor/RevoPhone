@@ -1,7 +1,7 @@
 import {createView, esc, heading} from './common.js';
 import {getEntity} from '../core/xeno.js';
 import {STATUS_OUTFIT_FIELDS} from '../core/character-status.js';
-import {findVnPortrait,matchingVnWardrobeSets,vnPortraitRequest,vnTagList,VN_DEFAULT_POSE} from '../core/vn-portraits.js';
+import {findVnPortrait,matchingVnWardrobeSets,vnGenerationSnapshot,vnPortraitRequest,vnTagList,VN_DEFAULT_POSE} from '../core/vn-portraits.js';
 import {reviewPortraitBackground} from './vn-cutout.js';
 
 export function visualNovelApp(ctx) {
@@ -22,8 +22,8 @@ export function visualNovelApp(ctx) {
     const scope = {name:selected,cardKey:api.vnCardKey(),chatKey:api.statusChatKey(),wardrobeId:selectedWardrobe};
     const portrait = portraitOf(s,scope);
     const variant = portrait?.variants?.find(row=>row.id===selectedLook);
+    if (selectedLook && !variant && ['draw','upload','album','bound'].includes(action)) throw Error('立绘版本已删除，请重新选择');
     if (action==='upload' || action==='album' || action==='bound') {
-      if (selectedLook && !variant) throw Error('立绘版本已删除，请重新选择');
       scope.photoEdit = {visit:api.statusVisit(), wearerId:getEntity(s.xeno,scope.name)?.id};
       scope.previousPhoto = (variant || portrait)?.photo || '';
       if (variant) scope.variant = action==='bound' ? variant : {id:variant.id};
@@ -35,8 +35,15 @@ export function visualNovelApp(ctx) {
     if (v.disposed || api.statusChatKey?.()!==scope.chatKey || api.vnCardKey()!==scope.cardKey) {
       throw Error('聊天或角色卡已切换，请重新操作');
     }
-    const s = (scope.wardrobeId || scope.photoEdit) && state();
+    const s = (scope.wardrobeId || scope.photoEdit || scope.generation) && state();
     if (scope.wardrobeId && !wardrobeOf(s,scope.wardrobeId)) throw Error('这套衣柜搭配已删除，请重新选择');
+    if (scope.generation) {
+      const {visit,wearerId,look,before} = scope.generation;
+      if (api.statusVisit()!==visit || selected!==scope.name || selectedWardrobe!==scope.wardrobeId ||
+          selectedLook!==look || !cast(s).includes(scope.name) || getEntity(s.xeno,scope.name)?.id!==wearerId ||
+          vnGenerationSnapshot(portraitOf(s,scope),scope.variant?.id)!==before)
+        throw Error('立绘目标或版本已变化，请重新选择。已生成的图片可从相册选取。');
+    }
     if (scope.photoEdit) {
       const portrait = portraitOf(s,scope);
       const sprite = scope.variant ? portrait?.variants?.find(row=>row.id===scope.variant.id) : portrait;
@@ -214,6 +221,8 @@ export function visualNovelApp(ctx) {
 
   function draw(scope) {
     const s = state(), variant = scope.variant, portrait = portraitOf(s,scope);
+    scope = {...scope,generation:{visit:api.statusVisit(),wearerId:getEntity(s.xeno,scope.name)?.id,
+      look:selectedLook,before:vnGenerationSnapshot(portrait,variant?.id)}};
     const appearance = api.vnAppearance(scope.name);
     const wardrobe = wardrobeOf(s,scope.wardrobeId);
     const d = ctx.dialog(['生成立绘',scope.name,wardrobe?.name].filter(Boolean).join(' · '),

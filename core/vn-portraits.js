@@ -31,6 +31,13 @@ export function findVnPortrait(portraits,card,name,wardrobeId='') {
   return portraits?.find(row=>row.card===card && row.name===name && (row.wardrobeId || '')===wardrobeId);
 }
 
+// Only compare what a generated portrait replaces. A fresh variant starts without a row.
+export function vnGenerationSnapshot(portrait,variantId) {
+  if (!variantId) return JSON.stringify(['',portrait?.photo || '']);
+  const row = portrait?.variants?.find(item=>item.id===variantId);
+  return JSON.stringify([variantId,row ? [row.photo,row.label,row.triggers,row.clothes,row.action] : null]);
+}
+
 /** An outfit may leave slots open. Match every listed piece, most specific first. */
 export function matchingVnWardrobeSets(sets,outfit) {
   if (!outfit) return [];

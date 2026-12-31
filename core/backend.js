@@ -1,6 +1,6 @@
 import {toggleAbility} from './abilities.js';
 import {changeSkin} from './skin-form.js';
-import {findVnPortrait, normalizeVnPortrait, vnPhotoBindings} from './vn-portraits.js';
+import {findVnPortrait, normalizeVnPortrait, vnGenerationSnapshot, vnPhotoBindings} from './vn-portraits.js';
 import {databaseOn, databaseView, switchCharacterDatabase, changeCharacterDatabase, queueCharacterChange, stripCurrentCharacterFacts} from './character-database.js';
 import {selectableModel} from './voice-models.js';
 import {withProxyHeaders} from './proxy-url.js';
@@ -1395,6 +1395,12 @@ export class TTSBackend {
                     const wardrobeId = action==='setVnSprite' ? String(p.wardrobeId || '').trim() : '';
                     if (wardrobeId && !xeno.wardrobeSets?.some(set=>set.id===wardrobeId)) throw Error('这套衣柜搭配已删除，请重新选择');
                     const current = findVnPortrait(xeno.vnSprites,cardKey,name,wardrobeId);
+                    if (action==='setVnSprite' && p.generation) {
+                        checkVisit(this,p.generation.visit);
+                        if (getEntity(xeno,name)?.id!==p.generation.wearerId ||
+                            vnGenerationSnapshot(current,p.variant?.id)!==p.generation.before)
+                            throw Error('立绘目标或版本已变化，未绑定生成结果。可从相册重新选取。');
+                    }
                     const draft = {card:cardKey,name,wardrobeId,...current};
                     if (action==='setVnBase') draft.base = p.base;
                     else if (p.variantEdit) {
