@@ -13,6 +13,11 @@ export function visualNovelApp(ctx) {
   const portraitOf = (s,scope) => findVnPortrait(s.xeno.vnSprites,scope.cardKey,scope.name,scope.wardrobeId);
   const wearer = (s,name) => getEntity(s.xeno,name) || (name==='主角' ? s.xeno.protagonist : null);
   const wardrobeOf = (s,id) => s.xeno.wardrobeSets?.find(set=>set.id===id);
+  function selectCast(name) {
+    selected = name;
+    selectedWardrobe = '';
+    selectedLook = '';
+  }
   function binding() {
     const scope = {name:selected,cardKey:api.vnCardKey(),chatKey:api.statusChatKey(),wardrobeId:selectedWardrobe};
     const variant = portraitOf(state(),scope)?.variants?.find(row=>row.id===selectedLook);
@@ -45,7 +50,7 @@ export function visualNovelApp(ctx) {
   }
   v.refresh = () => {
     const s = state(), names = cast(s);
-    if (!names.includes(selected)) selected = names[0];
+    if (!names.includes(selected)) selectCast(names[0]);
     const sets = s.xeno.wardrobeSets || [];
     if (!sets.some(set=>set.id===selectedWardrobe)) selectedWardrobe = '';
     const matching = new Set(matchingVnWardrobeSets(sets,wearer(s,selected)?.outfit).map(set=>set.id));
@@ -224,7 +229,7 @@ export function visualNovelApp(ctx) {
     };
   }
 
-  v.on('change','[data-vn-cast]',el=>{selected=el.value;selectedWardrobe='';selectedLook='';v.refresh();});
+  v.on('change','[data-vn-cast]',el=>{selectCast(el.value);v.refresh();});
   v.on('change','[data-vn-wardrobe]',el=>{selectedWardrobe=el.value;selectedLook='';v.refresh();});
   v.on('change','[data-vn-narrator]',el=>{api.selectVnNarrator(el.value);v.refresh();});
   v.on('change','[data-vn-look]',el=>{selectedLook=el.value;v.refresh();});
