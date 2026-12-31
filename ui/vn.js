@@ -105,7 +105,7 @@ export function visualNovelApp(ctx) {
       if (slot==='outerwear' && id===worn && entity?.outfit?.coatPose==='open' && item?.drawPromptOpen) return item.drawPromptOpen;
       if (set) return item?.drawPrompt || item?.appearance || item?.name || '';
       const current = entity?.outfit?.[slot] || '';
-      return item?.drawPrompt || (/^(?:无|真空（无内衣）)$/.test(current) ? '' : current);
+      return item?.drawPrompt || (['无', '真空（无内衣）', '真空（未穿内衣裤）'].includes(current) ? '' : current);
     }).filter(Boolean).join(', ');
   }
   const textField = (label,key,value,max) => `<label class="field"><span>${label}</span>
