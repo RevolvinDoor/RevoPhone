@@ -49,7 +49,7 @@ export function storyCompanionApp(ctx) {
       `<details data-group="profile-${index}" ${index===0?'open':''}><summary>${title}</summary><div>${group.map(([key,label,rows]) =>
         field(label,rows ? textArea(key,fields[key],`rows="${rows}"`) : input(key,fields[key]))).join('')}</div></details>`).join('');
     v.draw(heading('剧情伴侣','','Story Companion') + `
-      <p class="hint">所有正文聊天共用这一份档案。只有你手动保存才会修改，切换世界不改变外貌。仅保存在本机当前浏览器，不随备份同步。清除站点数据会丢失档案。</p>
+      <p class="hint">预览版仅支持档案编辑，尚未开放私聊和剧情互动。所有正文聊天共用这一份档案。只有你手动保存才会修改，切换世界不改变外貌。仅保存在本机当前浏览器，不随备份同步。清除站点数据会丢失档案。</p>
       <fieldset class="companion-form">
         <div class="group pad companion-images">${pictureControl('avatar','头像')}${pictureControl('portrait','立绘')}</div>
         ${sections}
