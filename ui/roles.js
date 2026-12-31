@@ -50,6 +50,8 @@ export function rolesApp(ctx) {
   const voiceLabel = voice => { const name = voiceNames.get(voice) || favorites().find(f => f.voice === voice)?.name || voice; return name.length > 16 ? name.slice(0, 15) + '…' : name; };
   // 音色收藏夹 (stored as voicePool: 自动挑音色 picks from it first): voices kept with a name and a note of the user's own.
   const favorites = () => api.getState().voicePool || [];
+  // Normalized entries have a unique engine/voice pair and fixed metadata fields.
+  const favoriteSnapshot = entry => JSON.stringify(entry);
   const isFavorite = (engine, voice) => favorites().some(f => f.engine === engine && f.voice === voice);
 
   function renderList() {
@@ -138,10 +140,9 @@ export function rolesApp(ctx) {
 
   /**
    * One voice of the 收藏夹, new or kept: a name and a note of the user's own, and (for 自动挑音色) gender and age.
-   * entry: {engine, voice, model, name, ...}; index: its place when it is already kept. done(saved) after saving.
    */
-  function favoriteForm(entry, {index = -1, done = () => {}} = {}) {
-    const fresh = index < 0, manual = fresh && !entry.voice;
+  function favoriteForm(entry, {fresh = true, done = () => {}} = {}) {
+    const manual = fresh && !entry.voice, original = fresh ? null : favoriteSnapshot(entry);
     const d = ctx.dialog(manual ? '添加音色' : fresh ? '收藏音色' : '收藏的音色', `<div class="group pad">
       ${manual ? field('引擎', select('fav-engine', entry.engine || 'fish', Object.entries(engines))) + field('音色 ID', input('fav-voice', '', 'text', 'autocomplete="off" placeholder="粘贴音色 ID"')) : `<div class="field"><span>音色 ID</span><small class="mono fav-id">${esc(engines[entry.engine])} · ${esc(entry.voice)}</small></div>`}
       ${field('名字', input('fav-name', entry.name || '', 'text', 'maxlength="60" placeholder="自己认得出的名字"'))}
@@ -152,14 +153,20 @@ export function rolesApp(ctx) {
       <div class="actions">${fresh ? '' : btn('fav-remove', icon('trash') + '取消收藏', 'danger')}${btn('fav-audition', icon('play', true) + '试听', 'secondary')}${btn('fav-save', fresh ? '收藏' : '保存', 'primary')}</div>`);
     d.body.addEventListener('click', e => {
       const value = k => d.body.querySelector(`[data-field=${k}]`)?.value.trim() || '';
-      const list = [...favorites()];
-      if (e.target.closest('[data-action=fav-remove]')) { list.splice(index, 1); api.saveVoicePool(list); d.close(); ctx.notify('已取消收藏'); done(); return; }
       if (e.target.closest('[data-action=fav-audition]')) {
         const engine = manual ? value('fav-engine') : entry.engine, voice = manual ? value('fav-voice') : entry.voice;
         auditionFavorite({...entry, engine, voice, name: value('fav-name') || entry.name || '试听音色', language: value('fav-language')});
         return;
       }
-      if (!e.target.closest('[data-action=fav-save]')) return;
+      const remove = !fresh && e.target.closest('[data-action=fav-remove]');
+      if (!remove && !e.target.closest('[data-action=fav-save]')) return;
+      const list = [...favorites()];
+      const index = fresh ? -1 : list.findIndex(item => favoriteSnapshot(item) === original);
+      if (!fresh && index < 0) {
+        ctx.notify('这条音色收藏已被修改或移除，请重新选择', {error: true});
+        return;
+      }
+      if (remove) { list.splice(index, 1); api.saveVoicePool(list); d.close(); ctx.notify('已取消收藏'); done(); return; }
       const engine = manual ? value('fav-engine') : entry.engine, voice = manual ? value('fav-voice') : entry.voice;
       if (!voice) { ctx.notify('先填音色 ID', {error: true}); return; }
       if (fresh && isFavorite(engine, voice)) { ctx.notify('这个音色已经在收藏夹里了', {error: true}); return; }
@@ -210,12 +217,10 @@ export function rolesApp(ctx) {
       return saveFile(ctx.doc, new Blob([poolFile(pool)], {type: 'application/json'}), '音色收藏夹.json').then(name => ctx.notify('已下载 ' + name));
     };
     const dropVoices = async indexes => {
-      // Indexes belong to the displayed rows. Normalized entries include the unique
-      // engine/voice pair and the user's metadata, so a changed favorite won't match.
-      const selected = new Set(indexes.map(i => JSON.stringify(pool[i])));
+      const selected = new Set(indexes.map(i => favoriteSnapshot(pool[i])));
       if (!await ctx.confirm(indexes.length > 1 ? `删除这 ${indexes.length} 个音色？` : '删除这个音色？', '只是从收藏夹拿掉，用着它的角色不受影响。') || v.disposed) return;
       const latest = favorites();
-      const remaining = latest.filter(entry => !selected.has(JSON.stringify(entry)));
+      const remaining = latest.filter(entry => !selected.has(favoriteSnapshot(entry)));
       if (latest.length - remaining.length !== indexes.length) {
         ctx.notify('选中的音色已变化，未删除任何收藏，请重新选择', {error: true});
         return poolSheet();
@@ -224,16 +229,20 @@ export function rolesApp(ctx) {
       if (!current) render();
       poolSheet();
     };
+    const editVoice = id => {
+      const entry = pool[Number(id)];
+      if (entry) favoriteForm(entry, {fresh:false, done: () => { if (!current) render(); poolSheet(); }});
+    };
     const mount = () => {
       swipe?.dispose(); swipe = null;
       const list = d.body.querySelector('[data-pool-list]');
       if (!list) return;
       swipe = mountSwipeList(list, {ctx,
-        onTap: id => { const index = Number(id); favoriteForm(favorites()[index], {index, done: () => { if (!current) render(); poolSheet(); }}); },
+        onTap: editVoice,
         onAction: (key, id) => {
           const index = Number(id);
           if (key === 'audition') auditionFavorite(favorites()[index]);
-          else if (key === 'edit') favoriteForm(favorites()[index], {index, done: () => { if (!current) render(); poolSheet(); }});
+          else if (key === 'edit') editVoice(id);
           else if (key === 'delete') dropVoices([index]).catch(error => ctx.notify(error.message, {error: true}));
         },
         bulk: [{key: 'export', label: '导出', icon: 'download'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}],
