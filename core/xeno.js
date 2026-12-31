@@ -12,7 +12,7 @@ import {roleTypeOf, isValidRoleName, findRoute} from './routes.js';
 import {encodeBoundVoiceRef, parseBoundVoiceRef} from './xeno-voice.js';
 import {lineEffect} from './voice-fx.js';
 import {normalizeCosplayCharacter, applyLowerBodyDrawState} from './xeno-wear.js';
-import {STATUS_OUTFIT_FIELDS, enforceStatusLocks, normalizeStatusLocks, statusLockText, normalizeOrgans, organRecordText, applyOrganUpdates, migrateLowerBody, normalizeLowerBodyRecords, effectiveLowerBodyStatus, LEGACY_ORGAN_SYNC_RULE, ORGAN_SYNC_RULE} from './character-status.js';
+import {STATUS_OUTFIT_FIELDS, writeOutfitText, enforceStatusLocks, normalizeStatusLocks, statusLockText, normalizeOrgans, organRecordText, applyOrganUpdates, migrateLowerBody, normalizeLowerBodyRecords, effectiveLowerBodyStatus, LEGACY_ORGAN_SYNC_RULE, ORGAN_SYNC_RULE} from './character-status.js';
 import {normalizeWearMount, syncWearMount, wearLayers, resolveWear, itemOccupant, wearDrawingTags, wearDrawingAppearance, itemVoiceRef, extensionEnabled, extensionMode, normalizeCharacterDrawPrompt, normalizeOrganDrawPrompt, splitItemDrawPrompts, parseItemTextBlock} from './xeno-wear.js';
 export {wearLayers, resolveWear, itemOccupant, itemVoiceRef, normalizeCharacterDrawPrompt, normalizeOrganDrawPrompt, splitItemDrawPrompts, parseItemTextBlock};
 export {XENO_PROMPT_DEFAULTS, DEFAULT_XENO_ENTRIES, defaultXenoPreset};
@@ -2201,13 +2201,14 @@ export function xenoUpdateMountOption(state, {targetKey = '__protagonist__', ite
     if (typeof patch.organOut === 'boolean') ring.organOut = patch.organOut;
   }
   syncWearMount(entity.livingMount);
+  for (const field of STATUS_OUTFIT_FIELDS) {
+    if (patch[field] === undefined) continue;
+    const fallback = field === 'underwear' ? '真空（无内衣）' : '无';
+    writeOutfitText(entity.outfit, field, clip(patch[field], 500) || fallback);
+  }
   if (patch.coatPose && ['cover', 'open'].includes(patch.coatPose)) {
     entity.outfit.coatPose = patch.coatPose;
   }
-  if (patch.outerwear !== undefined) { entity.outfit.outerwear = clip(patch.outerwear, 500) || '无'; entity.outfit.outerwearItemId = ''; }
-  if (patch.underwear !== undefined) { entity.outfit.underwear = clip(patch.underwear, 500) || '真空（无内衣）'; entity.outfit.underwearItemId = ''; }
-  if (patch.privacyCover !== undefined) { entity.outfit.privacyCover = clip(patch.privacyCover, 500) || '无'; entity.outfit.privacyCoverItemId = ''; }
-  if (patch.accessories !== undefined) { entity.outfit.accessories = clip(patch.accessories, 500) || '无'; entity.outfit.accessoriesItemId = ''; }
   syncWearMount(entity.livingMount);
   return next;
 }
