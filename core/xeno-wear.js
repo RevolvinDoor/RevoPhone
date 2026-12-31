@@ -562,6 +562,7 @@ export function normalizeWearMount(raw = {}) {
     seen.add(itemId);
     layers.push({
       itemId, kind: entry.kind,
+      ...(entry.soulWearId && {soulWearId:text(entry.soulWearId,120)}),
       ...(entry.kind === 'skin_suit' && entry.temporaryForm ? {temporaryForm:normalizeForm(entry.temporaryForm)} : {}),
       faceMode: entry.faceMode === 'neck' ? 'neck' : 'full',
       extendMode: ['idle', 'forward', 'backward', 'both'].includes(entry.extendMode) ? entry.extendMode : 'idle',

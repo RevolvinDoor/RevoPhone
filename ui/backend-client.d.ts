@@ -549,13 +549,36 @@ export type BackendEvent =
     /** A chat changed; typing is set while a reply is being generated. threadId is null when a chat was created. */
     | { type: 'chat'; revision: number; threadId: string | null; typing?: boolean; bring?: boolean };
 
+interface SoulCommission {
+    id: string;
+    title: string;
+    description: string;
+    publisher: string;
+    reward: number;
+}
+type SoulSettlement = {chatKey: string; applied: boolean; balance: number};
+
 /** Framework-independent facade. Methods may throw validation/lifecycle errors. */
 export interface BackendFacade {
-    /** Current chat identity for rejecting stale character-status edit dialogs. */
+    generateSoulCommission(signal: AbortSignal): Promise<{
+        draft: Omit<SoulCommission, 'id'>;
+        publishers: string[];
+        confirm(edited: Omit<SoulCommission, 'id'>): Promise<SoulSettlement>;
+    }>;
+    soulItemRedeemed(id: string, instanceId: string): Promise<boolean>;
+    soulCanWear(id: string, instanceId: string): boolean;
+    openSoulCommissions(): {
+        current(): boolean;
+        read(): Promise<{chatKey: string; balance: number; available: SoulCommission[]; active: SoulCommission[]; history: (SoulCommission & {completedAt: number})[]}>;
+        take(id: string): Promise<SoulSettlement>;
+        accept(task: SoulCommission): Promise<SoulSettlement>;
+        confirmAndClaim(id: string): Promise<SoulSettlement>;
+    };
     soulWardrobeNames(): Array<[string, string]>;
     characterStorage(): {database: boolean; error: string};
     switchCharacterStorage(enabled: boolean): Promise<void>;
     statusChatKey(): string;
+    /** Current chat identity for rejecting stale character-status edit dialogs. */
     statusVisit(): string;
     roleExtraction?(): Promise<{
       visit: string;

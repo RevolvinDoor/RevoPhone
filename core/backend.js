@@ -53,6 +53,8 @@ import { AudioCache } from './cache.js';
 import {FishOAuth, FishTokenStore} from './fish-oauth.js';
 import {FishMCP, fishSubscription, MCP_MODEL} from './fish-mcp.js';
 import { installDrawSettings } from './backend-draw.js';
+import {archiveSoulLedger, guardSoulCatalog, redeemedSkinKeys, loadSoulWear, openSoulCommissions, quoteSoulRedemption, restoreSoulCatalog, soulFileOrigin} from './soul-commissions.js';
+import {copySoulWear, hasSoulWear, instanceKey, soulWearId, validInstance} from './soul-wear.js';
 import {installSoulBackend} from './backend-soul.js';
 import { createStorageBudget } from './storage-budget.js';
 import { DialoguePlayer } from './player.js';
@@ -113,6 +115,12 @@ async function smallVibeImage(base64) {
     } catch { return base64; }
 }
 const clone = value => structuredClone(value);
+// Persist the ordinary catalog and ordinary wear only. The active chat has its own session.
+function sharedSettings(settings) {
+    const stored = clone(settings);
+    if (hasSoulWear(settings.xeno)) stored.xeno = normalizeXeno(stored.xeno);
+    return stored;
+}
 const assistantTransferRows = docs => normalizeAssistantThreads(docs.filter(row => row.kind === 'assistant').map(thread => ({...thread,
     memory: docs.find(row => row.id === bookId(thread.id) && row.memoryRevision === (thread.memoryRevision || 0)) || null,
 })));
@@ -350,7 +358,7 @@ export class TTSBackend {
             }
         } catch {}
         if (migrated) {
-            try { this.persist(clone(this.settings)); } catch {}
+            try { this.persist(sharedSettings(this.settings)); } catch {}
         }
         if (this.xenoImages.size > 0 && !this.closed) {
             this.emit('xeno', { xeno: clone(this.cardState().xeno) });
@@ -371,7 +379,12 @@ export class TTSBackend {
         const stores = want.flatMap(part => PART_STORES[part]);
         const library = stores.length ? await this.library.exportRows(stores) : {};
         let settings = null;
-        if (want.includes('settings')) { settings = this.getState(); settings.xeno = this.hydrateXenoImages(settings.xeno); delete settings.scope; delete settings.floating; }
+        if (want.includes('settings')) {
+            settings = sharedSettings(this.settings);
+            settings.xeno = this.hydrateXenoImages(settings.xeno);
+            for (const item of settings.xeno.items) delete item.instanceId;
+            delete settings.scope; delete settings.floating;
+        }
         const chats = want.includes('chats') ? await this.chats.exportThreads() : null, moments = want.includes('moments') ? await this.moments.exportPosts() : null;
         // Keys only with a password: sealed here, never written as they are.
         let keys = null;
@@ -404,7 +417,7 @@ export class TTSBackend {
      */
     async importBackup(file, { parts = [], replace = false, password = '' } = {}) {
         this.assertOpen();
-        const backup = await readBackup(file), want = new Set(parts.filter(part => BACKUP_PARTS[part])), done = {};
+        const backup = await readBackup(file), want = new Set(parts.filter(part => BACKUP_PARTS[part]));
         if (!want.size) throw Error('请至少选一项要恢复的内容');
         // Keys first: a wrong password stops the restore before anything else changes.
         let keys = null;
@@ -413,9 +426,14 @@ export class TTSBackend {
         if (want.has('settings') && backup.settings) {
             validateStyleLengths(backup.settings.draw?.styles);
             settings = normalizeSettings({ ...backup.settings, scope: this.settings.scope, floating: this.settings.floating });
+            for (const item of settings.xeno.items) delete item.instanceId;
             validateSettings(settings);
         }
-        const rows = {};
+        const apply = () => this.#applyBackupParts(backup, want, settings, keys, replace);
+        return settings ? restoreSoulCatalog(this, apply) : apply();
+    }
+    async #applyBackupParts(backup, want, settings, keys, replace) {
+        const done = {}, rows = {};
         for (const part of want) for (const store of PART_STORES[part]) if (backup.library[store]) rows[store] = backup.library[store];
         // One transaction for the library: photos land before the phone's look that uses them, references before the
         // settings that point at them.
@@ -472,7 +490,12 @@ export class TTSBackend {
         try { listener({ type: 'playback', revision: this.revision, ...this.player.snapshot() }); } catch { this.listeners.delete(listener); throw Error('界面无法接收播放状态'); }
         return () => this.listeners.delete(listener);
     }
-    getState() { this.assertOpen(); return clone(this.settings); }
+    getState() {
+        this.assertOpen();
+        const state = clone(this.settings);
+        copySoulWear(this, state.xeno);
+        return state;
+    }
     routesHere(key = this.cardKey()) { return clone(cardRoutes(this.settings.routes, key)); }
     cardState() {
         const state = this.getState(), routes = this.routesHere();
@@ -493,6 +516,9 @@ export class TTSBackend {
             if (!next || typeof next !== 'object' || !Array.isArray(next.routes) || !Array.isArray(next.presets)) throw Error('设置缺少角色或预设列表');
             validateStyleLengths(next.draw?.styles);
             copy = normalizeSettings(next);
+            // normalizeSettings clones its input. Revalidate any local wear against this backend's
+            // current view, never a grant supplied by a settings file or another chat.
+            if (hasSoulWear(this)) copy.xeno = normalizeXeno(copySoulWear(this, {...next.xeno}));
             freezeItemVoices(copy);
             copy.scope = this.settings.scope;
             copy.routes = copy.routes.filter(route => isValidRoleName(route?.name)).map(route => ({ ...route, id: route.id || crypto.randomUUID(), name: String(route.name || '').trim() }));
@@ -511,7 +537,7 @@ export class TTSBackend {
         const fishChanged = fishRouting(copy.connections.fish) !== fishRouting(this.settings.connections.fish);
         if (imageChanged) this.assertImageIdle();
         // The host callback completes before the service acknowledges a new settings revision.
-        this.persist(clone(copy));
+        this.persist(sharedSettings(copy));
         this.settings = copy;
         if (fishChanged) { this.player.stop('Fish 接入方式已变化'); this.balances.delete('fish'); }
         if (imageChanged) this.activateImageKeys();
@@ -901,7 +927,7 @@ export class TTSBackend {
         return outXeno;
     }
     async persistCharacterStorage() {
-        this.persist?.(this.getState());
+        this.persist?.(sharedSettings(this.settings));
         await this.persistActiveChatXeno();
     }
     getChatFloors(chatKey = this.activeChatKey) {
@@ -927,8 +953,9 @@ export class TTSBackend {
         if (key !== this.activeChatKey && !previous) return;
         const payload = key === this.activeChatKey ? {
             version: 2, sessionId: previous?.sessionId || crypto.randomUUID(), chatKey: key,
+            ...(previous?.soulOrigin !== undefined && {soulOrigin:previous.soulOrigin}),
             ref: this.xenoChatStores?.get(key)?.ref || previous?.ref || null,
-            session: databaseOn(this) ? stripCurrentCharacterFacts(extractXenoSession(this.settings.xeno),this) : extractXenoSession(this.settings.xeno),
+            session: databaseOn(this) ? stripCurrentCharacterFacts(extractXenoSession(this.settings.xeno),this) : extractXenoSession(this.settings.xeno, true),
             operationDraft: clone(this.operationDraft),
             soul: this.getSoul(),
             soulContacts: clone(this.settings.chat.contacts.filter(c => c.storyChatKey === key)),
@@ -966,11 +993,12 @@ export class TTSBackend {
     switchChatXeno(chatKey, options = {}) {
         const nextKey = String(chatKey || '').trim();
         if (this.closed) return Promise.resolve(null);
+        const hadLocalWear = hasSoulWear(this);
+        const outgoing = this.activeChatKey && this.activeChatKey !== nextKey ? this.persistActiveChatXeno() : Promise.resolve();
         const epoch = (this.xenoChatEpoch || 0) + 1;
         this.xenoChatEpoch = epoch;
         this.soulNavigating = true;
         this.lastStory = null;
-        const outgoing = this.activeChatKey && this.activeChatKey !== nextKey ? this.persistActiveChatXeno() : Promise.resolve();
         const pending = (this.xenoChatNavigation || Promise.resolve()).catch(() => {}).then(async () => {
             await outgoing;
             if (this.closed || epoch !== this.xenoChatEpoch) return null;
@@ -989,29 +1017,35 @@ export class TTSBackend {
         });
         this.xenoChatNavigation = pending;
         return pending.finally(() => {
-            if (epoch === this.xenoChatEpoch) { this.soulNavigating = false; this.emit('soul', {}); }
+            if (epoch === this.xenoChatEpoch) {
+                this.soulNavigating = false;
+                this.emit('soul', {});
+                // During navigation the store and wardrobe deliberately hide local access.
+                if (!this.closed && (hadLocalWear || hasSoulWear(this))) this.emit('xeno', {xeno:clone(this.cardState().xeno)});
+            }
         });
     }
     async loadChatXeno(nextKey, {hasHistory = false, space = null, userName = '', narratorName = '', storage = null} = {}, epoch = this.xenoChatEpoch) {
         this.xenoChatRecords ||= new Map();
         this.xenoChatStores ||= new Map();
         if (storage) this.xenoChatStores.set(nextKey, storage);
-        if (nextKey === this.activeChatKey && this.xenoChatRecords.has(nextKey)) return {fresh: false};
+        const [ttRec, idbRec] = await Promise.all([
+            storage?.read().catch(() => null),
+            nextKey === this.activeChatKey ? null : this.apps.get(`xeno-chat:${nextKey}`).catch(() => null)
+        ]);
+        if (this.closed || epoch !== this.xenoChatEpoch || this.deletedXenoChats?.has(nextKey)) return null;
         const cardKey = space?.key || this.cardKey();
-        let record = null;
-        try {
-            const [ttRec, idbRec] = await Promise.all([
-                storage?.read().catch(() => null),
-                this.apps.get(`xeno-chat:${nextKey}`).catch(() => null)
-            ]);
-            const validTt = ttRec?.session && (!ttRec.session.cardKey || !cardKey || ttRec.session.cardKey === cardKey) ? ttRec : null;
-            const validIdb = idbRec?.session && (!idbRec.session.cardKey || !cardKey || idbRec.session.cardKey === cardKey) ? idbRec : null;
-            if (validTt && validIdb) {
-                record = validTt.sessionId === validIdb.sessionId && Number(validIdb.updatedAt) > Number(validTt.updatedAt) ? validIdb : validTt;
-            } else {
-                record = validTt || validIdb;
-            }
-        } catch {}
+        const validTt = ttRec?.session && (!ttRec.session.cardKey || !cardKey || ttRec.session.cardKey === cardKey) ? ttRec : null;
+        const active = this.xenoChatRecords.get(nextKey);
+        if (nextKey === this.activeChatKey && active && (!storage ||
+            (validTt?.sessionId && validTt.sessionId === active.sessionId && validTt.chatKey === nextKey && validTt.soulOrigin === active.soulOrigin))) {
+            if (!databaseOn(this)) await loadSoulWear(this, this.settings.xeno, active);
+            return {fresh: false};
+        }
+        const validIdb = idbRec?.session && (!idbRec.session.cardKey || !cardKey || idbRec.session.cardKey === cardKey) ? idbRec : null;
+        let record = validTt || validIdb;
+        if (validTt && validIdb && validTt.sessionId === validIdb.sessionId && Number(validIdb.updatedAt) > Number(validTt.updatedAt))
+            record = validIdb;
         if (!record || record.version !== 2) {
             const legacy = storage ? await storage.readLegacy().catch(() => null) : await getChatStoreJson('xeno-state').catch(() => null);
             if (legacy?.session && legacy.chatKey === nextKey && (!legacy.session.cardKey || !cardKey || legacy.session.cardKey === cardKey)
@@ -1032,6 +1066,11 @@ export class TTSBackend {
             }
         }
         if (this.closed || epoch !== this.xenoChatEpoch || this.deletedXenoChats?.has(nextKey)) return null;
+        if (storage && record?.sessionId) {
+            const origin = await soulFileOrigin(this.apps, nextKey, validTt, record);
+            record = {...record, soulOrigin:origin === nextKey ? undefined : origin};
+            if (this.closed || epoch !== this.xenoChatEpoch || this.deletedXenoChats?.has(nextKey)) return null;
+        }
         const sessionToApply = record?.session || null;
         let restoredIds = [];
         if (Array.isArray(record?.peeks)) {
@@ -1093,6 +1132,8 @@ export class TTSBackend {
         }
         next.xeno.cardProtagonists = {...next.xeno.cardProtagonists};
         delete next.xeno.cardProtagonists[cardKey];
+        if (!databaseOn(this)) await loadSoulWear(this, next.xeno, record);
+        if (this.closed || epoch !== this.xenoChatEpoch || this.deletedXenoChats?.has(nextKey)) return null;
         next.xeno = syncXenoWithRoutes(mergeXenoSession(next.xeno, sessionToApply, cardKey), cardRoutes(next.routes, cardKey), cardKey);
         await this.loadSoulSnapshot(record, nextKey, {hasHistory, current: () => !this.closed && epoch === this.xenoChatEpoch && !this.deletedXenoChats?.has(nextKey)});
         if (this.closed || epoch !== this.xenoChatEpoch || this.deletedXenoChats?.has(nextKey)) return null;
@@ -1126,6 +1167,7 @@ export class TTSBackend {
         for (const key of keys) {
             this.deletedXenoChats.add(key);
             await this.xenoChatWrites?.get(key)?.catch(() => {});
+            await archiveSoulLedger(this.apps, key, this.xenoChatRecords.get(key) || records.find(r => r.chatKey === key));
             await this.apps.remove(`xeno-chat:${key}`);
             this.xenoChatRecords.delete(key);
             this.xenoChatStores?.delete(key);
@@ -1158,7 +1200,7 @@ export class TTSBackend {
         // manual transformations, so old snapshots never equip, trade or undo them.
         const db = databaseOn(this);
         const global = db ? this.cardState().xeno : this.settings.xeno;
-        const source = extractXenoSession(global);
+        const source = extractXenoSession(global, true);
         if (session) {
             const prior = [session.protagonist,...(session.targets || [])].filter(Boolean);
             for (const entity of [source.protagonist,...source.targets]) {
@@ -1299,7 +1341,10 @@ export class TTSBackend {
         if (p.abilityKey && p.chatKey !== (this.activeChatKey || '')) throw Error('聊天已切换，请重新选择能力');
         if (action==='undoStatus' && (databaseOn(this) || !sameVisit(this,p.visit))) throw Error('请在原本地聊天中重新打开历史记录');
         if (action==='equipItem' && p.chatKey!==undefined && p.chatKey!==this.activeChatKey) throw Error('请在原聊天中重新读取装备');
-        return this.saveXeno((xeno, nextState, cardKey) => {
+        const removal = action === 'deleteItem' || action === 'discardWardrobeItem';
+        const recategorizing = action === 'saveItem' && 'category' in p && p.category !== 'skin_suit';
+        const original = (removal || recategorizing) && this.settings.xeno.items.find(i => i.id === (removal ? p.itemId : p.id));
+        const apply = redeemed => this.saveXeno((xeno, nextState, cardKey) => {
             switch (action) {
                 case 'undoStatus': return undoStatus(xeno,this.getChatFloors(),p);
                 case 'editCharacterStatus': {
@@ -1409,7 +1454,12 @@ export class TTSBackend {
                     return xenoApplyBodyMod(xeno, p);
                 }
                 case 'applyCognitionMod': return xenoApplyCognitionMod(xeno, p);
-                case 'equipItem': return xenoEquipItem(xeno, p);
+                case 'equipItem': {
+                    if (p.visit !== undefined) checkVisit(this,p.visit);
+                    if (p.instanceId && !xeno.items.some(i=>i.id===p.itemId && i.instanceId===p.instanceId))
+                        throw Error('单品已变化，请重新选择');
+                    return xenoEquipItem(xeno, p);
+                }
                 case 'updateMountOption': {
                     if (p.slotEdit) {
                         checkVisit(this, p.slotEdit.visit);
@@ -1496,7 +1546,12 @@ export class TTSBackend {
                         merged.voiceRole = captureItemVoice(p.voiceRole, {...this.settings, routes: this.routesHere()});
                         merged.voiceRoleExplicit = true;
                     }
+                    merged.instanceId = idx >= 0 ? xeno.items[idx].instanceId : crypto.randomUUID();
                     const item = normalizeCatalogItem(merged);
+                    if (recategorizing && xeno.items[idx]?.instanceId !== original?.instanceId)
+                        throw Error('商品已变化，请重新选择');
+                    if (recategorizing && redeemed?.has(instanceKey(original.id, original.instanceId)))
+                        throw Error('不能更改已用 Soul 点数兑换的皮躯类别');
                     if (idx >= 0) xeno.items[idx] = item;
                     else xeno.items.unshift(item);
                     xeno.itemVoiceBindings ||= {};
@@ -1527,12 +1582,19 @@ export class TTSBackend {
                         throw Error('正文聊天、单品或穿戴状态已变化，请重新确认删除');
                     }
                     if (!item) throw Error('找不到该单品');
+                    if (item.instanceId !== original?.instanceId) throw Error('商品已变化，请重新确认删除');
+                    if (!discard && p.delistOnly === true) {
+                        item.listed = false;
+                        return xeno;
+                    }
                     if (discard && !item.owned) return xeno;
                     const keepListing = discard && item.listed !== false;
                     if (keepListing) {
                         item.owned = false;
                         item.storyPurchaseId = '';
                     } else {
+                        if (redeemed?.has(instanceKey(item.id, item.instanceId)))
+                            throw Error('该皮躯已用 Soul 点数兑换，只能下架，不能永久删除。');
                         xeno.deletedItemIds = [...new Set([...(xeno.deletedItemIds || []), item.id])];
                         xeno.items = xeno.items.filter(i => i.id !== item.id);
                     }
@@ -1558,6 +1620,9 @@ export class TTSBackend {
                     const plan = catalogImportPlan(xeno, p.items, p.replaceRestock === true);
                     if (p.importConfirm && p.importConfirm.signature !== plan.signature)
                         throw Error('商品状态已变化，请重新预检并确认导入');
+                    if (redeemed?.size && xeno.items.some(i => redeemed.has(instanceKey(i.id, i.instanceId)) &&
+                        !plan.list.some(n => n.id === i.id && n.instanceId === i.instanceId)))
+                        throw Error('不能移除或替换已用 Soul 点数兑换的皮躯，整批未导入。');
                     xeno.items = plan.list;
                     return xeno;
                 }
@@ -1565,6 +1630,17 @@ export class TTSBackend {
             }
         }, {action,payload:p,localOnly:['saveWardrobeSet','deleteWardrobeSet','tagWardrobeItem','setVnBase','setVnSprite','stockItem','registerItem','importItems','saveItem','selectTarget','selectWardrobeTarget',
             'selectBodyModTarget','selectModTarget','selectCogModTarget','deleteAnchor'].includes(action)});
+        const destructive = recategorizing || (action === 'deleteItem' && p.delistOnly !== true) ||
+            (action === 'discardWardrobeItem' && original?.listed === false);
+        const needsCheck = action === 'importItems'
+            ? this.settings.xeno.items.some(i => validInstance(i.instanceId))
+            : destructive && validInstance(original?.instanceId);
+        if (!needsCheck) return apply();
+        const visit = storyVisit(this);
+        return guardSoulCatalog(this, redeemed => {
+            checkVisit(this, visit);
+            return apply(redeemed);
+        });
     }
     buyXenoItem(itemId, { equipTargetKey = '', equipMode = '' } = {}) {
         const result = this.saveXeno((xeno, next) => {
@@ -3584,6 +3660,14 @@ export class TTSBackend {
             listThreads: () => this.threads(), getThread: id => this.soulThread(id), chatUnread: async () => (await this.threads()).reduce((n, t) => n + (t.muted ? 0 : t.unread), 0),
             createThread: value => this.chatMutate(null, () => this.chats.create({ ...clone(value), space: this.cardKey(), storyChatKey: this.activeChatKey })),
             soulWardrobeNames: () => this.soulSession?.chatKey === this.activeChatKey ? (this.soulSession?.candidates || []).filter(p => p.accepted).map(p => [p.name, p.nickname]) : [],
+            soulItemRedeemed: async (id, instanceId) => (await redeemedSkinKeys(this)).has(instanceKey(id, instanceId)),
+            soulCanWear: (id, instanceId) => {
+                if (!instanceId || this.soulNavigating || databaseOn(this)) return false;
+                const xeno = this.settings.xeno;
+                return !!soulWearId(xeno, xeno.items.find(i=>i.id===id && i.instanceId===instanceId));
+            },
+            quoteSoulRedemption: (itemId, instanceId) => quoteSoulRedemption(this, itemId, instanceId),
+            openSoulCommissions: () => openSoulCommissions(this),
             getSoul: () => this.getSoul(), saveSoul: patch => this.saveSoul(clone(patch || {})),
             saveSoulProfile: (profile, options) => this.saveSoulProfile(clone(profile), clone(options || {})),
             soulClearHistory: () => this.soulClearHistory(), legacySoulThreads: () => this.legacySoulThreads(),

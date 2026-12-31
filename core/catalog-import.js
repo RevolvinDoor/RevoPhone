@@ -22,7 +22,7 @@ export function catalogImportPlan(state, items, replace = false) {
       errors.push(raw.name + ' 编号重复、过长或同名不明确'); continue;
     }
     seen.add(unique);
-    const next = normalizeCatalogItem({...old, ...raw, id: old?.id || id || 'restock_' + crypto.randomUUID(),
+    const next = normalizeCatalogItem({...old, ...raw, instanceId:undefined, id: old?.id || id || 'restock_' + crypto.randomUUID(),
       source: old?.source || 'restock', owned: old?.owned || false, listed: old?.listed ?? true,
       storyPurchaseId: old?.storyPurchaseId || '', storyCraftId: old?.storyCraftId || '', imageData: old?.imageData || '',
       ...(old && {voiceRole:old.voiceRole, voiceRoleExplicit:old.voiceRoleExplicit, wardrobeTags:old.wardrobeTags, sourceTargetName:old.sourceTargetName})});
@@ -34,6 +34,8 @@ export function catalogImportPlan(state, items, replace = false) {
     // Compare the matched item and proposed replacement. Local pictures are preserved,
     // and a new unnamed ID is generated independently on each validation pass.
     changes.push([old && {...old,imageData:undefined}, {...next,id:old?.id || id,imageData:undefined}]);
+    // The file cannot transfer access, even when it reuses the previous catalog ID.
+    if (next.category === 'skin_suit') next.instanceId = crypto.randomUUID();
     if (old) updated++; else added++;
     if (retained.has(next.id)) retained.set(next.id,next);
     else additions.push(next);

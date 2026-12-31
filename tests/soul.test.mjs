@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {TTSBackend} from '../core/backend.js';
-import {freshState, normalizeSettings, validateSettings} from '../core/state.js';
+import {freshState, normalizeSettings, validateSettings, NAMESPACE} from '../core/state.js';
 import {ChatStore} from '../core/chats.js';
 import {createSoulHost} from '../host-soul.js';
+import {generateSoulCommission, soulCatalog} from '../host-soul-commissions.js';
 import {createChatHost} from '../host-chat.js';
 import {normalizeSoulSession, defaultSoulSettings, soulDiscoveryRequest, newSoulSession} from '../core/soul.js';
 import {MemoryStore, memoryIDB} from './helpers.mjs';
+import {openSoulCommissions, openSoulRedemptions} from '../core/soul-commissions.js';
+import {AppStore} from '../core/app-store.js';
+import {writeBackup} from '../core/backup.js';
 
 function storage(name) {
   let saved;
@@ -349,4 +353,548 @@ test('Soul 仅资料、按人生成和喜欢后出图逐聊天保存，已画过
     await host.picture(batch[1]);const count=images.length;
     await host.accept(batch[1]);assert.equal(images.length,count);
   }
+});
+
+const commission = {id:'task-1', title:'交回地图', description:'归还借用的地图', publisher:'图书馆', reward:7};
+
+test('委托接取不发奖，手动完成只计一次，已完成记录不随正文回退重置', async()=>{
+  const {b,requests,images}=fixture();
+  await open(b,'a',storage('a'));
+  const board=openSoulCommissions(b), before=b.getState();
+  for (const patch of [{reward:0},{reward:1.2},{reward:undefined},{id:' '},{title:''}])
+    await assert.rejects(board.accept({...commission,...patch}),/委托/);
+  assert.equal((await board.accept(commission)).applied,true);
+  assert.equal((await board.accept(commission)).applied,false);
+  await assert.rejects(board.accept({...commission,reward:9}),/内容已变化/);
+  await assert.rejects(board.confirmAndClaim('other'),/先接取/);
+  const pending=await board.read();
+  assert.equal(pending.balance,0);
+  assert.equal(pending.active[0].reward,7);
+  b.snapshotXenoBeforeFloor(1);
+  const results=await Promise.all([board.confirmAndClaim(commission.id),board.confirmAndClaim(commission.id)]);
+  assert.equal(results.filter(r=>r.applied).length,1);
+  assert.deepEqual(b.getState(),before);
+  assert.deepEqual([requests,images],[[],[]]);
+  await b.rollbackXenoOnDelete(1);
+  const saved=await board.read();
+  assert.deepEqual([saved.balance,saved.active.length,saved.history.length],[7,0,1]);
+  assert.equal(saved.history[0].id,commission.id);
+  assert.ok(saved.history[0].completedAt);
+  assert.equal((await board.confirmAndClaim(commission.id)).applied,false);
+});
+
+test('委托按同卡不同正文隔离，切聊前后核对，迟到提交只由原聊天重新读取', async()=>{
+  const {b}=fixture(), a=storage('a'), other=storage('b');
+  await open(b,'a',a);
+  const old=openSoulCommissions(b);
+  await old.accept(commission);
+  const change=b.apps.change.bind(b.apps);
+  let delay=Promise.withResolvers();
+  b.apps.change=async(...args)=>{await delay.promise;return change(...args);};
+  const pending=old.confirmAndClaim(commission.id);
+  await open(b,'b',other);
+  delay.resolve();
+  await assert.rejects(pending,/切换/);
+  b.apps.change=change;
+  const boardB=openSoulCommissions(b);
+  assert.equal((await boardB.read()).active.length,0);
+  await boardB.accept({...commission,reward:11});
+  await open(b,'a',a);
+  await assert.rejects(old.confirmAndClaim(commission.id),/切换/);
+  const boardA=openSoulCommissions(b);
+  assert.equal((await boardA.read()).balance,0);
+  const committed=Promise.withResolvers();
+  delay=Promise.withResolvers();
+  b.apps.change=async(...args)=>{const result=await change(...args);committed.resolve();await delay.promise;return result;};
+  const late=boardA.confirmAndClaim(commission.id);
+  await committed.promise;
+  await open(b,'b',other);
+  delay.resolve();
+  await assert.rejects(late,/原聊天核对/);
+  b.apps.change=change;
+  assert.equal((await openSoulCommissions(b).read()).balance,0);
+  assert.equal((await openSoulCommissions(b).confirmAndClaim(commission.id)).balance,11);
+  await open(b,'a',a);
+  assert.deepEqual(await openSoulCommissions(b).confirmAndClaim(commission.id),{chatKey:'card:a|a',applied:false,balance:7});
+});
+
+test('委托事务中止后仍可领取，重开保留一次收据，删除或同名新会话不继承旧账', async()=>{
+  const {b}=fixture(), file=storage('a'), indexedDB=memoryIDB();
+  const store=()=>new AppStore('account',{indexedDB});
+  b.apps=store();
+  await open(b,'a',file);
+  const board=openSoulCommissions(b);
+  await board.accept(commission);
+  const change=b.apps.change.bind(b.apps);
+  b.apps.change=(id,mutate)=>change(id,row=>{mutate(row);throw Error('模拟事务中止');});
+  await assert.rejects(board.confirmAndClaim(commission.id),/模拟事务中止/);
+  assert.deepEqual([(await board.read()).balance,(await board.read()).active.length],[0,1]);
+  b.apps.change=change;
+  assert.equal((await board.confirmAndClaim(commission.id)).applied,true);
+  b.apps.close();
+  const {b:restored}=fixture();
+  restored.apps=store();
+  await open(restored,'a',file);
+  const reopened=openSoulCommissions(restored);
+  assert.equal((await reopened.confirmAndClaim(commission.id)).applied,false);
+  await restored.deleteChatXenoFile('a.jsonl',{cardKey:'card:a'});
+  await assert.rejects(reopened.read(),/删除/);
+  const {b:replacement}=fixture();
+  replacement.apps=store();
+  await open(replacement,'a',storage('a'));
+  await assert.rejects(openSoulCommissions(replacement).read(),/不一致/);
+  await open(replacement,'a',file);
+  await assert.rejects(openSoulCommissions(replacement).read(),/封存/);
+  const [archived] = await replacement.apps.list('soul-commissions');
+  assert.equal(archived.balance,commission.reward);
+  assert.equal(archived.history.length,1);
+});
+
+const redemption = {itemId:'skin:1', instanceId:crypto.randomUUID(), points:5};
+const offerFor = id => ({id, instanceId:redemption.instanceId, points:5, owned:false});
+async function fund(b, reward=7) {
+  const board = openSoulCommissions(b);
+  await board.accept({...commission, reward});
+  await board.confirmAndClaim(commission.id);
+}
+
+test('兑换须有明确编号、点价和普通持有状态，失败不扣款，重试只取得一次', async()=>{
+  const {b}=fixture();
+  b.apps = new AppStore('test',{indexedDB:memoryIDB()});
+  await open(b,'a',storage('a'));
+  let offer = offerFor(redemption.itemId);
+  const shop = openSoulRedemptions(b,()=>offer);
+  await assert.rejects(shop.redeem(redemption),/点数不足/);
+  await fund(b);
+  const before = await shop.read();
+  for (const points of [0,-1,0.5,NaN,'5',Number.MAX_SAFE_INTEGER+1])
+    await assert.rejects(shop.redeem({...redemption,points}),/正整数/);
+  await assert.rejects(shop.redeem({...redemption,itemId:' '}),/编号/);
+  for (const patch of [{owned:true},{owned:undefined},{id:'changed'},{instanceId:crypto.randomUUID()},{points:8}]) {
+    offer = {...offerFor(redemption.itemId),...patch};
+    await assert.rejects(shop.redeem(redemption),/核对单品/);
+  }
+  await assert.rejects(shop.redeem({...redemption,points:8}),/点数不足/);
+  offer = offerFor(redemption.itemId);
+  const change = b.apps.change.bind(b.apps);
+  b.apps.change = (id,mutate)=>change(id,doc=>{mutate(doc);throw Error('中止兑换');});
+  await assert.rejects(shop.redeem(redemption),/中止兑换/);
+  b.apps.change = change;
+  assert.deepEqual(await shop.read(),before);
+  assert.equal((await shop.redeem(redemption)).balance,2);
+  assert.equal((await shop.redeem(redemption)).applied,false);
+  const saved = await shop.read();
+  assert.equal(saved.entitlements.length,1);
+  assert.equal(saved.entitlements[0].itemId,redemption.itemId);
+  assert.equal(saved.entitlements[0].amount,5);
+  const board = openSoulCommissions(b);
+  await board.accept({...commission,id:'more',reward:3});
+  await board.confirmAndClaim('more');
+  assert.equal((await board.read()).balance,5);
+  assert.equal((await board.read()).history.length,2);
+});
+
+test('同卡两聊天独立兑换同一单品，切聊旧操作失效，回退与重新生成保留原收据',async()=>{
+  const b = new TTSBackend({settings:freshState(),library:{listPhotos:async()=>[]}});
+  b.apps = new MemoryStore();
+  b.chats.exportThreads = b.chats.list = b.moments.list = async()=>[];
+  const a = storage('a');
+  await open(b,'a',a);
+  b.snapshotXenoBeforeFloor(1);
+  await fund(b);
+  const shop = openSoulRedemptions(b,offerFor), before = b.getState();
+  const result = await Promise.all([shop.redeem(redemption),shop.redeem(redemption)]);
+  assert.equal(result.filter(r=>r.applied).length,1);
+  assert.deepEqual(b.getState(),before);
+  const saved = await shop.read();
+  await b.rollbackXenoOnSwipe(1,1,'另一条合成回复');
+  assert.equal(b.getChatFloors()[1].activeSwipe,'1');
+  await b.rollbackXenoOnDelete(1);
+  assert.deepEqual(await shop.read(),saved);
+  await open(b,'b',storage('b'));
+  await assert.rejects(shop.redeem(redemption),/切换/);
+  const other = openSoulRedemptions(b,offerFor);
+  assert.deepEqual((await other.read()).entitlements,[]);
+  await fund(b,5);
+  assert.equal((await other.redeem(redemption)).balance,0);
+  const [receipt] = (await other.read()).entitlements;
+  assert.equal(receipt.scope,'card:a|b');
+  assert.notEqual(receipt.id,saved.entitlements[0].id);
+  await open(b,'a',a);
+  assert.deepEqual(await openSoulRedemptions(b,offerFor).read(),saved);
+});
+
+async function storyCommission() {
+  const {b,ctx,requests,images} = fixture();
+  ctx.chatId = 'a';
+  ctx.characters[0].avatar = 'a';
+  await open(b,'a',storage('a'));
+  ctx.chat.push({mes:'PRIVATE_UNRENDERED'}, {mes:'PRIVATE_HIDDEN'}, {mes:'PRIVATE_SYSTEM', is_system:true});
+  b.contacts = () => [{name:'小叶',persona:'PRIVATE_PROFILE'}, {name:'叶'}, {name:'不在场'}];
+  const controller = new AbortController();
+  const input = {backend:b,context:()=>ctx,check:()=>{},signal:controller.signal,
+    visibleFloorText:id=>['小叶请你在王都归还地图。',null,'','PRIVATE_SYSTEM'][id]};
+  const draft = {title:'交回地图',description:'归还借用的地图',publisher:'小叶',reward:7};
+  b.generateText = async (_,req)=>{ requests.push(req); return JSON.stringify(draft); };
+  return {b,ctx,requests,images,controller,input,draft,board:openSoulCommissions(b)};
+}
+
+test('剧情委托仅发可见正文和出现的联系人，预览修改后单次登记，另行接取才可领取',async()=>{
+  const {input,board,requests,draft,images} = await storyCommission();
+  await board.accept(commission);
+  const candidate = await generateSoulCommission(input);
+  assert.equal(requests.length,1);
+  assert.deepEqual(JSON.parse(requests[0].prompt[1].content),{story:['小叶请你在王都归还地图。'],publishers:['匿名委托','小叶']});
+  assert.doesNotMatch(JSON.stringify(requests),/PRIVATE_|PUBLIC_WORLD|PUBLIC_SCENARIO|不在场/);
+  assert.deepEqual(candidate.draft,draft);
+  assert.equal((await board.read()).available.length,0);
+  const edited = {...draft,publisher:'匿名委托',title:'手动修改',reward:9};
+  const results = await Promise.all([candidate.confirm(edited),candidate.confirm(edited)]);
+  assert.equal(results.filter(r=>r.applied).length,1);
+  await assert.rejects(candidate.confirm(draft),/内容已变化/);
+  const {available,active,balance} = await board.read();
+  assert.deepEqual([available.length,active.length,active[0].id,balance],[1,1,commission.id,0]);
+  const [{id}] = available;
+  assert.deepEqual(available[0],{...edited,id,acceptedAt:null});
+  await assert.rejects(board.confirmAndClaim(id),/先接取/);
+  assert.equal((await board.take(id)).balance,0);
+  assert.equal((await board.take(id)).applied,false);
+  assert.equal((await board.confirmAndClaim(id)).balance,9);
+  assert.equal((await board.read()).available.length,0);
+  assert.deepEqual(images,[]);
+});
+
+test('剧情委托缺可见资料、权限失败或格式异常不写入，可手动重试',async()=>{
+  const {b,input,board,requests,draft} = await storyCommission();
+  await assert.rejects(generateSoulCommission({...input,visibleFloorText:()=>null}),/可见剧情/);
+  assert.equal(requests.length,0);
+  const normal = b.generateText;
+  b.generateText = async()=>{ throw Error('没有权限'); };
+  await assert.rejects(generateSoulCommission(input),/没有权限/);
+  for (const patch of [{reward:0},{reward:1.5},{reward:'2'},{reward:2**53},{id:'old'}, {publisher:'不在场'}, {title:' '},{description:'<think>秘密</think>'}]) {
+    b.generateText = async()=>JSON.stringify({...draft,...patch});
+    await assert.rejects(generateSoulCommission(input),/请核对/);
+  }
+  b.generateText = async()=>'not JSON';
+  await assert.rejects(generateSoulCommission(input),/有效的委托/);
+  b.generateText = normal;
+  const candidate = await generateSoulCommission(input);
+  assert.throws(()=>candidate.confirm({...draft,publisher:'陌生人'}),/请核对/);
+  assert.equal((await board.read()).available.length,0);
+  assert.equal((await candidate.confirm(draft)).applied,true);
+});
+
+test('剧情委托取消、切聊、切换 swipe 和写入前剧情变化使旧结果失效',async()=>{
+  for (const change of ['abort','switch','card','swipe','edit']) {
+    const {b,ctx,input,board,controller,draft} = await storyCommission();
+    let finish;
+    b.generateText = ()=>new Promise(resolve=>{finish=()=>resolve(JSON.stringify(draft));});
+    let visible = '小叶请你在王都归还地图。';
+    input.visibleFloorText = id=>id===0 ? visible : '';
+    const pending = generateSoulCommission(input);
+    if (change==='abort') controller.abort();
+    if (change==='switch') ctx.chatId = 'b';
+    if (change==='card') ctx.characters[0].avatar = 'b';
+    if (change==='swipe') ctx.chat[0].swipe_id = 1;
+    finish();
+    if (change==='edit') {
+      const preview = await pending;
+      const write = preview.confirm(draft);
+      visible = '正文已被编辑';
+      await assert.rejects(write,/剧情或联系人/);
+    } else await assert.rejects(pending,/取消|剧情或联系人/);
+    assert.equal((await board.read()).available.length,0);
+  }
+});
+
+async function offerFixture(price=5, reward=7) {
+  let stored;
+  const b = new TTSBackend({settings:freshState(),library:{listPhotos:async()=>[]},persist:s=>{stored=s;}});
+  b.apps = new AppStore('wear',{indexedDB:memoryIDB()});
+  b.chats.exportThreads = b.chats.list = b.moments.list = async()=>[];
+  const a = storage('a'), api = b.api(), act = api.xenoAct;
+  await open(b,'a',a);
+  const itemId = 'skin:local', item = ()=>b.settings.xeno.items.find(i=>i.id===itemId);
+  act('stockItem',{id:itemId,name:'测试皮躯',category:'skin_suit',price});
+  const instanceId = item().instanceId;
+  const canWear = ()=>api.soulCanWear(itemId,item().instanceId);
+  assert.ok(instanceId);
+  assert.equal(canWear(),false);
+  await fund(b,reward);
+  return {b,a,api,act,itemId,item,instanceId,canWear,stored:()=>stored};
+}
+
+test('商城仅为选中的旧皮躯初始化实例，未落盘的编号不能兑换，重试沿用该编号', async t=>{
+  const {b,api} = await offerFixture(500,3000);
+  const id = 'skin_oni_maid', item = ()=>b.settings.xeno.items.find(i=>i.id===id);
+  const before = structuredClone(b.settings.xeno.items);
+  assert.equal(item().instanceId,undefined);
+  const ctx = {chatId:'a',characterId:0,characters:[{avatar:'a'}],getRequestHeaders:()=>({})};
+  b.soulCatalog = soulCatalog(()=>ctx,b);
+  let saved = b.getState(), pending;
+  b.persist = next=>{pending=next;};
+  t.mock.method(globalThis,'fetch',async url=>{
+    assert.equal(url,'/api/settings/get');
+    return Response.json({settings:JSON.stringify({extension_settings:{[NAMESPACE]:saved}})});
+  });
+  await assert.rejects(api.quoteSoulRedemption(id),/尚未确认/);
+  const token = item().instanceId;
+  assert.ok(token);
+  assert.equal(pending.xeno.items.find(i=>i.id===id).instanceId,token);
+  before.find(i=>i.id===id).instanceId=token;
+  assert.deepEqual(b.settings.xeno.items,before);
+  await assert.rejects(api.quoteSoulRedemption(id,token),/尚未确认/);
+  assert.equal((await openSoulCommissions(b).read()).balance,3000);
+  saved = pending;
+  const quote = await api.quoteSoulRedemption(id,token);
+  assert.equal(quote.instanceId,token);
+  ctx.characters[0].avatar='other';
+  await assert.rejects(quote.confirm(),/聊天已切换/);
+  assert.equal((await openSoulCommissions(b).read()).balance,3000);
+  ctx.characters[0].avatar='a';
+  assert.equal((await (await api.quoteSoulRedemption(id,token)).confirm()).balance,3000-item().price);
+  assert.equal(api.soulCanWear(id,token),true);
+  assert.equal(item().owned,false);
+});
+
+test('Soul 报价按当前标价扣点，忽略外传价格，零价和免单仍可走普通购买',async()=>{
+  const {b,api,act,itemId,item,instanceId,canWear} = await offerFixture(500,501);
+  api.saveXeno({freeShop:true});
+  const wallet = structuredClone(b.settings.chat.wallet);
+  const quote = await api.quoteSoulRedemption(itemId,instanceId,1);
+  assert.equal(quote.chatKey,'card:a|a');
+  assert.equal(quote.points,500);
+  assert.equal(quote.balance,501);
+  assert.equal(canWear(),false);
+  assert.equal((await quote.confirm({points:1})).balance,1);
+  assert.equal(canWear(),true);
+  assert.equal(item().owned,false);
+  assert.equal((await quote.confirm()).applied,false);
+  await assert.rejects(api.quoteSoulRedemption(itemId,instanceId),/已兑换/);
+  act('stockItem',{id:'free',name:'零价',category:'skin_suit',price:0});
+  await assert.rejects(api.quoteSoulRedemption('free',b.settings.xeno.items.find(i=>i.id==='free').instanceId),/零价/);
+  await api.buyXenoItem('free');
+  await api.buyXenoItem(itemId);
+  assert.equal(item().owned,true);
+  assert.deepEqual(b.settings.chat.wallet,wallet);
+  assert.equal((await openSoulCommissions(b).read()).balance,1);
+});
+
+test('Soul 报价在扣款事务内复核改价、下架、实例和持有状态，切聊拒绝旧确认',async()=>{
+  const {b,api,act,itemId,item,instanceId,canWear} = await offerFixture();
+  const quote = ()=>api.quoteSoulRedemption(itemId,item().instanceId);
+  const old = await quote();
+  const change = b.apps.change.bind(b.apps);
+  b.apps.change = (id,mutate)=>change(id,doc=>{
+    act('saveItem',{id:itemId,price:6});
+    mutate(doc);
+  });
+  await assert.rejects(old.confirm(),/重新报价/);
+  b.apps.change = change;
+  assert.equal(canWear(),false);
+  const updated = await quote();
+  assert.equal(updated.points,6);
+  act('saveItem',{id:itemId,listed:false});
+  await assert.rejects(updated.confirm(),/上架/);
+  await act('deleteItem',{itemId});
+  act('stockItem',{id:itemId,name:'测试皮躯',category:'skin_suit',price:6});
+  assert.notEqual(item().instanceId,instanceId);
+  await assert.rejects(updated.confirm(),/重新选择/);
+  const replacement = await quote();
+  api.saveXeno({freeShop:true});
+  await api.buyXenoItem(itemId);
+  await assert.rejects(replacement.confirm(),/未持有/);
+  assert.deepEqual(await openSoulRedemptions(b).read(),{chatKey:'card:a|a',balance:7,entitlements:[]});
+  await open(b,'b',storage('b'));
+  await assert.rejects(old.confirm(),/切换/);
+  assert.equal((await openSoulCommissions(b).read()).balance,0);
+});
+
+async function wearFixture() {
+  const fixture = await offerFixture();
+  const {b,a,api,itemId,instanceId,canWear,item} = fixture;
+  const quote = await api.quoteSoulRedemption(itemId,instanceId);
+  await quote.confirm();
+  await open(b,'a',a);
+  assert.equal(canWear(),true);
+  assert.equal(item().owned,false);
+  assert.deepEqual(b.settings.xeno.protagonist.livingMount.layers,[]);
+  return {...fixture,shop:openSoulRedemptions(b)};
+}
+
+test('兑换皮躯：仅原聊天可手动穿戴，回退保留，普通购买共享，目录和楼层不带取得权', async()=>{
+  const {b,a,api,act,itemId,item,instanceId,canWear,shop,stored} = await wearFixture();
+  const layers = ()=>api.getState().xeno.protagonist.livingMount.layers.map(l=>l.itemId);
+  const visit = api.statusVisit();
+  act('stockItem',{id:'global',name:'普通购买',category:'skin_suit',price:0});
+  await api.buyXenoItem('global');
+  act('saveItem',{id:itemId,name:'改名',summary:'新说明',instanceId:crypto.randomUUID()});
+  assert.equal(item().instanceId,instanceId);
+  assert.equal(canWear(),true);
+  assert.throws(()=>act('useConsumable',{itemId}),/消耗道具/);
+  assert.throws(()=>act('skinForm',{id:itemId,mode:'持久',patch:{}}),/皮躯/);
+  act('equipItem',{itemId,instanceId,visit});
+  assert.deepEqual(layers(),[itemId]);
+  assert.equal(item().owned,false);
+  assert.doesNotMatch(JSON.stringify(stored()),/soulWearId/);
+  b.snapshotXenoBeforeFloor(1);
+  assert.doesNotMatch(JSON.stringify(b.getChatFloors()),/soulWearId/);
+  await b.rollbackXenoOnSwipe(1,1,'另一条回复');
+  await b.rollbackXenoOnDelete(1);
+  assert.deepEqual(layers(),[itemId]);
+  assert.equal((await shop.read()).balance,2);
+  await open(b,'b',storage('b'));
+  assert.equal(canWear(),false);
+  assert.deepEqual(layers(),[]);
+  assert.throws(()=>act('equipItem',{itemId}),/购买/);
+  assert.throws(()=>act('equipItem',{itemId,instanceId,visit}),/切换/);
+  act('equipItem',{itemId:'global'});
+  assert.deepEqual(layers(),['global']);
+  await open(b,'a',a);
+  assert.equal(canWear(),true);
+  assert.deepEqual(layers(),[itemId]);
+  act('unequipSlot',{slot:'outermost'});
+  assert.deepEqual(layers(),[]);
+  assert.equal(item().owned,false);
+  assert.equal(b.settings.xeno.items.find(i=>i.id==='global').owned,true);
+});
+
+test('已兑换皮躯跨聊天禁止永久删除及破坏性导入，下架后仅原聊天可继续穿戴', async()=>{
+  const {b,a,api,act,itemId,item,instanceId,canWear} = await wearFixture();
+  const other = storage('b');
+  await open(b,'b',other);
+  const old = structuredClone(item()), extra = {id:'new', name:'新商品', category:'skin_suit'};
+  assert.equal(await api.soulItemRedeemed(itemId,instanceId),true);
+  assert.equal(canWear(),false);
+  await assert.rejects(act('deleteItem',{itemId}),/只能下架/);
+  await assert.rejects(act('saveItem',{id:itemId,category:'apparel'}),/皮躯类别/);
+  await assert.rejects(act('importItems',{items:[extra,old]}),/整批未导入/);
+  await assert.rejects(act('importItems',{items:[extra],replaceRestock:true}),/整批未导入/);
+  assert.equal(b.settings.xeno.items.some(i=>i.id===extra.id),false);
+  assert.deepEqual(item(),old);
+  await act('importItems',{items:[extra]});
+  await act('deleteItem',{itemId,delistOnly:true});
+  assert.deepEqual(item(),{...old,listed:false});
+  await assert.rejects(api.quoteSoulRedemption(itemId,instanceId),/上架/);
+  assert.throws(()=>act('equipItem',{itemId}),/购买/);
+  await open(b,'a',a);
+  const board = openSoulCommissions(b);
+  assert.equal((await board.read()).missingSkins,0);
+  assert.equal(canWear(),true);
+  act('equipItem',{itemId,instanceId,visit:api.statusVisit()});
+  b.snapshotXenoBeforeFloor(1);
+  await b.rollbackXenoOnSwipe(1,1,'合成回复');
+  assert.equal(b.cardState().xeno.protagonist.livingMount.layers[0].itemId,itemId);
+  assert.equal((await board.read()).balance,2);
+  await open(b,'b',other);
+  assert.equal(canWear(),false);
+  assert.deepEqual(b.cardState().xeno.protagonist.livingMount.layers,[]);
+});
+
+test('兑换后普通购买仍可共享，下架后从衣柜删除也不能销毁原商品', async()=>{
+  const {api,act,itemId,item,instanceId} = await wearFixture();
+  api.saveXeno({freeShop:true});
+  await api.buyXenoItem(itemId);
+  await act('deleteItem',{itemId,delistOnly:true});
+  await assert.rejects(act('discardWardrobeItem',{itemId}),/不能永久删除/);
+  assert.equal(item().owned,true);
+  assert.equal(item().instanceId,instanceId);
+});
+
+test('兑换皮躯：删除重建、导入同编号及伪造旧实例均不继承取得权',async()=>{
+  for (const replace of ['rebuild','import']) {
+    const {b,act,itemId,item,instanceId,canWear,shop} = await wearFixture();
+    const old = structuredClone(item());
+    act('equipItem',{itemId});
+    // Simulate a catalog edited on a different device without this browser's receipts.
+    const local = b.apps;
+    b.apps = new MemoryStore();
+    if (replace==='rebuild') {
+      await act('deleteItem',{itemId});
+      act('stockItem',old);
+    } else await act('importItems',{items:[old]});
+    b.apps = local;
+    assert.notEqual(item().instanceId,instanceId);
+    assert.equal((await openSoulCommissions(b).read()).missingSkins,1);
+    assert.equal(canWear(),false);
+    assert.throws(()=>act('equipItem',{itemId}),/购买/);
+    assert.throws(()=>act('equipItem',{itemId,instanceId}),/单品已变化/);
+    assert.equal((await shop.read()).balance,2);
+  }
+});
+
+test('兑换皮躯：旧收据缺实例、会话不符或读取失败时关闭本地权限',async()=>{
+  const {b,a,act,itemId,canWear} = await wearFixture();
+  act('equipItem',{itemId});
+  const get = b.apps.get.bind(b.apps);
+  for (const mode of ['legacy','session','error']) {
+    b.apps.get = async id=>{
+      const doc = await get(id);
+      if (doc?.kind==='soul-commissions') {
+        if (mode==='legacy') delete doc.history.at(-1).instanceId;
+        if (mode==='session') doc.sessionId='other';
+        if (mode==='error') throw Error('模拟本地读取失败');
+      }
+      return doc;
+    };
+    await open(b,'a',a);
+    assert.equal(canWear(),false);
+    assert.deepEqual(b.cardState().xeno.protagonist.livingMount.layers,[]);
+    assert.throws(()=>act('equipItem',{itemId}),/购买/);
+    b.apps.get = get;
+    await open(b,'a',a);
+    assert.equal(canWear(),true);
+  }
+});
+
+test('委托账本不跟随改名副本，也不以同名本机剧情快照代替原文件标识', async()=>{
+  const {b,a,canWear} = await wearFixture();
+  const other = storage('copy'), blank = storage('a');
+  await other.write(a.saved());
+  for (const [key,file] of [['a',blank],['copy',other],['a',blank],['copy',other]]) {
+    await open(b,key,file);
+    assert.equal(canWear(),false);
+    await assert.rejects(async()=>openSoulCommissions(b).accept(commission),/不一致/);
+  }
+  assert.equal((await b.apps.list('soul-commissions')).length,1);
+  await open(b,'a',a);
+  assert.equal(canWear(),true);
+  const board = openSoulCommissions(b);
+  assert.equal((await board.read()).balance,2);
+  assert.equal((await board.confirmAndClaim(commission.id)).applied,false);
+});
+
+test('备份不带账本或实例，重复恢复旧设置前保护其他聊天的已兑换商品，仍可单独恢复其他项', async()=>{
+  const {b,a,api,item,instanceId,canWear} = await wearFixture();
+  let writes = 0;
+  b.library.exportRows = async()=>({});
+  b.library.importRows = async()=>{writes++;return {notes:1};};
+  const {blob} = await api.exportBackup(['settings']);
+  assert.doesNotMatch(await blob.text(),new RegExp(instanceId+'|soul-commissions'));
+  const file = await writeBackup({settings:freshState(),library:{notes:[{id:'n',text:'旧记录'}]}});
+  await open(b,'b',storage('b'));
+  for (const replace of [false,true])
+    await assert.rejects(api.importBackup(file,{parts:['settings','notes'],replace}),/已兑换皮躯/);
+  assert.equal(writes,0);
+  await api.importBackup(file,{parts:['notes']});
+  assert.equal(writes,1);
+  await open(b,'a',a);
+  assert.equal(item().instanceId,instanceId);
+  assert.equal(canWear(),true);
+  assert.equal((await openSoulCommissions(b).read()).balance,2);
+});
+
+test('恢复设置期间不能用旧报价兑换，中断恢复后可正常重试', async()=>{
+  const {b,api,itemId,instanceId} = await offerFixture();
+  const quote = await api.quoteSoulRedemption(itemId,instanceId);
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  b.library.importRows = async()=>{started.resolve();await finish.promise;throw Error('中断恢复');};
+  const file = await writeBackup({settings:freshState(),library:{notes:[{id:'n',text:'旧记录'}]}});
+  const pending = api.importBackup(file,{parts:['settings','notes']});
+  await started.promise;
+  await assert.rejects(quote.confirm(),/正在恢复/);
+  finish.resolve();
+  await assert.rejects(pending,/中断恢复/);
+  assert.equal((await openSoulCommissions(b).read()).balance,7);
+  assert.equal((await (await api.quoteSoulRedemption(itemId,instanceId)).confirm()).balance,2);
 });

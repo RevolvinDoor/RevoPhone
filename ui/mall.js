@@ -55,7 +55,81 @@ export function mallApp(ctx) {
 
   const xenoState = () => api.getState().xeno;
   const walletState = () => api.wallet?.() || {balance: 0};
+  let board, points, checkout;
+  async function readPoints() {
+    board = null;
+    points = undefined;
+    let source;
+    try {
+      if (!api.quoteSoulRedemption || api.characterStorage?.().database) return;
+      source = board = api.openSoulCommissions();
+      const data = await source.read();
+      if (!v.disposed && board === source && source.current()) points = data.balance;
+    } catch {
+      if (board === source) board = null;
+    }
+    if (!v.disposed && (!board || board === source)) v.refresh();
+  }
+
+  function redemptionButton(item, local) {
+    if (item.category !== 'skin_suit' || item.owned || local || !item.price || !board?.current()) return '';
+    return `<button type="button" class="xeno-mini-btn" data-action="redeem-skin" data-id="${esc(item.id)}"
+      data-instance="${esc(item.instanceId || '')}" data-visit="${esc(api.statusVisit())}">
+      ${item.price} 点兑换 · 仅本聊天</button>`;
+  }
+
+  async function redeem(el) {
+    const source = board;
+    if (checkout || !source?.current() || el.dataset.visit !== api.statusVisit()) return;
+    const task = checkout = {};
+    const active = () => !v.disposed && checkout === task && source.current();
+    try {
+      const d = task.dialog = ctx.dialog('Soul · 兑换皮躯', '<p role="status">正在核对商品和本聊天点数…</p>');
+      d.onClose(value => { if (value !== true && checkout === task) checkout = null; });
+      const quote = await api.quoteSoulRedemption(el.dataset.id, el.dataset.instance || undefined);
+      if (!active() || !d.live) return;
+      const enough = quote.balance >= quote.points;
+      d.body.innerHTML = `
+        <div class="xeno-sheet-form">
+          <strong>${esc(quote.name)}</strong>
+          <p>商品标价 ¥${quote.points} · 兑换需要 ${quote.points} 点</p>
+          <p>本聊天余额 ${quote.balance} 点 · ${enough ? '兑换后剩余 ' + (quote.balance - quote.points) + ' 点' : '还差 ' + (quote.points - quote.balance) + ' 点'}</p>
+          <p class="help-copy" data-keep-hint>仅本机当前浏览器的这段正文聊天可用，兑换凭证不随备份或聊天文件同步。兑换后在衣柜手动穿戴，剧情回退保留兑换结果。不会扣零钱，免单模式只适用于普通购买。</p>
+          <div class="actions">
+            <button type="button" class="secondary" data-redeem-cancel>取消</button>
+            <button type="button" class="primary" data-redeem-confirm ${enough ? '' : 'disabled'}>确认兑换</button>
+          </div>
+        </div>`;
+      const confirmed = await new Promise(resolve => {
+        d.onClose(value => resolve(value === true));
+        d.body.addEventListener('click', e => {
+          if (e.target.closest('[data-redeem-cancel]')) d.close();
+          if (enough && e.target.closest('[data-redeem-confirm]')) d.close(true);
+        });
+      });
+      if (!confirmed || !active()) return;
+      const result = await quote.confirm();
+      if (!active()) return;
+      points = result.balance;
+      v.refresh();
+      ctx.notify(result.applied ? `已兑换「${quote.name}」，可在本聊天衣柜穿戴` : '本聊天已兑换，未重复扣点');
+    } catch (error) {
+      if (active()) {
+        task.dialog?.close();
+        ctx.notify(error.message, {error:true});
+      }
+    } finally {
+      if (checkout === task) checkout = null;
+    }
+  }
+
   const unsubscribe = api.subscribe(e => {
+    if (e?.type === 'soul' && !board?.current()) {
+      checkout?.dialog?.close();
+      checkout = null;
+      readPoints();
+      v.refresh();
+    }
     upload.observe(e);
     // Once delisted, even an identical replacement cannot reuse the old dialog.
     const state = e?.type === 'settings' && e.state?.xeno;
@@ -64,7 +138,7 @@ export function mallApp(ctx) {
     if (e?.type === 'xeno' || e?.type === 'wallet' || e?.type === 'settings') v.refresh();
   });
   const origDispose = v.dispose.bind(v);
-  v.dispose = () => { unsubscribe?.(); origDispose(); };
+  v.dispose = () => { checkout?.dialog?.close(); unsubscribe?.(); origDispose(); };
 
   function ensurePoseEntriesInPreset(preset) {
     for (const def of MALL_POSE_ENTRIES) {
@@ -132,7 +206,7 @@ export function mallApp(ctx) {
 
   function serializeMallItems(items) {
     const cleanList = (Array.isArray(items) ? items : []).map(item => {
-      const {imageData, ...rest} = item;
+      const {imageData, instanceId, ...rest} = item;
       return rest;
     });
     return JSON.stringify({
@@ -193,7 +267,10 @@ export function mallApp(ctx) {
       let plan = catalogImportPlan(xenoState(),list,replaceRestock), changed = false;
       while (true) {
         const removed = plan.removals.map(i=>`${i.name}（${i.id}）`).join('、');
-        const details = plan.summary + ' 保留本地购买记录、配图和绑定。' + (removed ? '\n将移除 ' + removed : '');
+        const replacedSkin = xenoState().items.some(i => i.instanceId && !plan.list.some(n => n.id === i.id && n.instanceId === i.instanceId));
+        const details = plan.summary + ' 保留本地购买记录、配图和绑定。'
+          + (replacedSkin ? '\n若需替换或移除已用 Soul 点数兑换的皮躯，整批导入将停止。' : '')
+          + (removed ? '\n将移除 ' + removed : '');
         if (!await ctx.confirm(changed ? '商品已变化，请重新确认导入' : '确认导入商品？', details) || v.disposed) return;
         if (visit !== api.statusVisit()) throw Error('正文聊天已切换，请重新导入');
         const latest = catalogImportPlan(xenoState(),list,replaceRestock);
@@ -413,6 +490,8 @@ export function mallApp(ctx) {
             <span>${xeno.freeShop ? '尊享免单：已开启' : '免单模式：已关闭'}</span>
           </button>
         </div>
+        ${board?.current() ? `<div class="tb-wallet-row"><span class="tb-wallet-label">Soul · 本聊天点数</span>
+          <strong data-mall-points>${points ?? '读取中…'}</strong></div>` : ''}
         <div class="tb-wearer-row">
           <span>穿戴目标：</span>
           <select class="xeno-select" data-change="select-mall-wearer" aria-label="穿戴目标">
@@ -442,6 +521,7 @@ export function mallApp(ctx) {
         <div class="tb-product-list">
           ${shelfItems.map(item => {
             const isDrawing = drawingIds.has(item.id);
+            const local = !item.owned && api.soulCanWear?.(item.id,item.instanceId);
             return `
               <article class="tb-card ${item.owned ? 'owned' : ''}" data-action="view-mall-item" data-id="${esc(item.id)}">
                 <div class="tb-img-box">
@@ -472,8 +552,9 @@ export function mallApp(ctx) {
                         ? `<span class="tb-price"><i>¥</i>0</span><span class="tb-free-badge">免单价</span><del class="tb-orig-price">¥${item.price}</del>`
                         : `<span class="tb-price"><i>¥</i>${item.price}</span>`}
                     </div>
-                    <span class="tb-stock-tag ${item.owned ? 'owned' : ''}">${item.owned ? '✓ 已在衣柜' : '官方现货'}</span>
+                    <span class="tb-stock-tag ${item.owned ? 'owned' : ''}">${item.owned ? '✓ 已在衣柜' : local ? '本聊天已兑换' : '官方现货'}</span>
                   </div>
+                  ${redemptionButton(item,local)}
                   <div class="tb-bottom-row">
                     <div class="tb-buy-group">
                       ${item.category === 'consumable' ? `
@@ -482,10 +563,11 @@ export function mallApp(ctx) {
                         </button>
                       ` : `
                         <button type="button" class="tb-btn-cart" data-action="buy-only" data-id="${esc(item.id)}" ${item.owned ? 'disabled' : ''}>
-                          ${item.owned ? '已入衣柜' : '加入衣柜'}
+                          ${item.owned ? '已入衣柜' : local ? '按元购买（全局）' : '加入衣柜'}
                         </button>
-                        <button type="button" class="tb-btn-buy" data-action="buy-and-equip" data-id="${esc(item.id)}">
-                          立即穿戴
+                        <button type="button" class="tb-btn-buy" data-action="${local ? 'wear-local' : 'buy-and-equip'}" data-id="${esc(item.id)}"
+                          ${local ? `data-instance="${esc(item.instanceId)}" data-visit="${esc(api.statusVisit())}"` : ''}>
+                          ${local ? '本聊天穿戴' : '立即穿戴'}
                         </button>
                       `}
                     </div>
@@ -648,6 +730,12 @@ export function mallApp(ctx) {
       });
       return;
     }
+    if (act === 'redeem-skin') return redeem(el);
+    if (act === 'wear-local') {
+      await api.xenoAct('equipItem', {targetKey, itemId:el.dataset.id, instanceId:el.dataset.instance, visit:el.dataset.visit});
+      ctx.notify('已在本聊天穿戴');
+      return;
+    }
     if (act === 'buy-only') {
       const item = xeno.items.find(i => i.id === el.dataset.id);
       if (!item) return;
@@ -673,10 +761,12 @@ export function mallApp(ctx) {
       let currentVoice = itemVoiceRef(state.xeno, item);
       const detail = voiceDetail = isLiving ? {id:item.id, targetKey} : null;
       let voiceEdit = isLiving && {scope:'mall', visit:api.statusVisit(), signature:wardrobeVoiceSignature(xeno,item,'mall')};
+      const local = !item.owned && api.soulCanWear?.(item.id,item.instanceId);
       const d = ctx.dialog(item.name, `
         <div class="xeno-sheet-form">
           ${item.imageData ? `<img class="wardrobe-sheet-img" src="${esc(item.imageData)}" alt="">` : ''}
           <p><b>分类：</b>${esc(SLOT_LABELS[item.slot] || item.category)} ｜ <b>售价：</b>¥${esc(String(item.price))}</p>
+          ${local ? '<p>本聊天已兑换，可在衣柜手动穿戴</p>' : redemptionButton(item,local)}
           <p><b>简介：</b>${esc(item.summary)}</p>
           ${isLiving ? `
             <div class="xeno-field-inline">
@@ -708,6 +798,11 @@ export function mallApp(ctx) {
         </div>
       `);
         d.body.addEventListener('click', e => {
+          const button = e.target.closest('[data-action="redeem-skin"]');
+          if (button && d.live) {
+            d.close(null);
+            return redeem(button);
+          }
           if (e.target.closest('[data-sheet-cancel]')) d.close(null);
           if (e.target.closest('[data-sheet-edit]')) {
             d.close(null); openItemEditor(ctx, {item}); return;
@@ -740,9 +835,15 @@ export function mallApp(ctx) {
       const item = xeno.items.find(i => i.id === el.dataset.id);
       const deleteConfirm = {visit:api.statusVisit(), signature:wardrobeDiscardSignature(xeno,item,{permanent:true}),
         imageData:item.imageData || ''};
-      if (await ctx.confirm(`下架删除「${item.name}」？`, '将从商城与衣柜永久移除，同时解除对应穿戴；不退还购买费用。')) {
+      const delistOnly = !!item.instanceId && await api.soulItemRedeemed(item.id, item.instanceId);
+      if (v.disposed || deleteConfirm.visit !== api.statusVisit()) return;
+      const title = delistOnly ? `仅下架「${item.name}」？` : `下架删除「${item.name}」？`;
+      const detail = delistOnly
+        ? '本机已有 Soul 兑换记录，只能下架。已兑换的聊天仍可在衣柜手动穿戴，现有穿戴和普通购买记录保留。'
+        : '将从商城与衣柜永久移除，同时解除对应穿戴；不退还购买费用。';
+      if (await ctx.confirm(title, detail)) {
         if (v.disposed) return;
-        await api.xenoAct('deleteItem', {itemId: item.id, deleteConfirm});
+        await api.xenoAct('deleteItem', {itemId: item.id, deleteConfirm, delistOnly});
       }
     }
   });
@@ -788,6 +889,7 @@ export function mallApp(ctx) {
     if (act === 'mall-item-file') return upload.change(el);
   });
 
+  readPoints();
   v.refresh();
   return v;
 }

@@ -6,6 +6,7 @@ import {join, resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {packItems, checkBundle, extractRules} from '../skills/revophone-mall-restock/scripts/mall-pack.mjs';
 import {TTSBackend} from '../core/backend.js';
+import {MemoryStore} from './helpers.mjs';
 import {freshState} from '../core/state.js';
 import {normalizeXeno, normalizeCatalogItem} from '../core/xeno.js';
 
@@ -37,17 +38,18 @@ test('批量技能打包四分类并通过商城真实归一化，去掉拥有�
   assert.deepEqual(packItems(bundle).bundle.items, bundle.items);
 });
 
-test('商品包实际增量导入和重导不增加副本，不清空已购买状态、图片及永久音色', () => {
+test('商品包实际增量导入和重导不增加副本，不清空已购买状态、图片及永久音色', async () => {
   const b = Object.create(TTSBackend.prototype);
+  b.apps = new MemoryStore();
   b.settings = freshState(); b.cardKey = () => ''; b.routesHere = () => [];
   b.saveXeno = update => {b.settings.xeno = normalizeXeno(update(structuredClone(b.settings.xeno))); return b.settings.xeno;};
   const bundle = packItems(fixtures).bundle;
-  b.xenoAct('importItems', {items: bundle.items, replaceRestock: false});
+  await b.xenoAct('importItems', {items: bundle.items, replaceRestock: false});
   const target = b.settings.xeno.items.find(row => row.id === bundle.items[1].id), count = b.settings.xeno.items.length;
   assert.equal(target.owned, false); assert.equal(target.abilities, '夜视');
   Object.assign(target, {owned: true, imageData: 'local-image', voiceRole: 'bound-local-voice'});
   const update = structuredClone(bundle); update.items[1].price = 1700;
-  b.xenoAct('importItems', {items: checkBundle(update).bundle.items, replaceRestock: false});
+  await b.xenoAct('importItems', {items: checkBundle(update).bundle.items, replaceRestock: false});
   const restored = b.settings.xeno.items.find(row => row.id === target.id);
   assert.equal(b.settings.xeno.items.length, count); assert.equal(restored.owned, true);
   assert.equal(restored.imageData, 'local-image'); assert.equal(restored.voiceRole, 'bound-local-voice');

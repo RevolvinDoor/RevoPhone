@@ -421,6 +421,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
 
       const newItem = normalizeCatalogItem({
         id: 'restock_' + crypto.randomUUID(),
+        instanceId: crypto.randomUUID(),
         name,
         shortName,
         category,

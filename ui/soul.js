@@ -1,11 +1,12 @@
 import {esc} from './common.js';
+import {commissionSheet} from './soul-commissions.js';
 import {icon} from './icons.js';
 import {SOUL_PROFILE_FIELDS, SOUL_FILTER_GROUPS, soulFilters, soulIdentity} from '../core/soul.js';
 
 // A panel inside the existing chat view. The chat store and conversation UI remain shared.
 export function soulPanel(ctx, {v, frame, render, open}) {
   const {api} = ctx, urls = new Map();
-  let section = 'batch', query = null, filters = null, disposed = false, ticket = 0;
+  let commissions, section = 'batch', query = null, filters = null, disposed = false, ticket = 0;
   const state = () => api.getSoul();
   const busy = () => !!api.soulBusy?.();
   const photoUrl = async id => {
@@ -55,6 +56,7 @@ export function soulPanel(ctx, {v, frame, render, open}) {
     </article>`;
   }
   function draw() {
+    commissions?.check();
     const soul = state(), working = busy(), current = ++ticket;
     if (query === null) query = soul.query;
     if (filters === null) filters = soulFilters(soul.filters);
@@ -62,7 +64,8 @@ export function soulPanel(ctx, {v, frame, render, open}) {
     const rows = section === 'incoming' ? incoming : section === 'history' ? soul.candidates
       : soul.batch.map(id => soul.candidates.find(c => c.id === id)).filter(c => c && !c.ignored);
     v.draw(frame(`<header class="soul-heading"><div><p>MEET SOMEONE NEW</p><h1>Soul · 发现</h1></div>
-      <button type="button" class="round-button" data-soul="profile" aria-label="编辑我的公开主页">${icon('person')}</button></header>
+      <div class="soul-control-row"><button type="button" class="secondary" data-soul="commissions">委托</button>
+      <button type="button" class="round-button" data-soul="profile" aria-label="编辑我的公开主页">${icon('person')}</button></div></header>
       <section class="soul-discover-controls">
         <div class="soul-filter-title"><strong>发现偏好</strong>${filters.length ? `<button type="button" class="text-button" data-soul="reset-filters" ${working ? 'disabled' : ''}>清空标签</button>` : ''}</div>
         ${Object.entries(SOUL_FILTER_GROUPS).map(([name, tags]) => `<fieldset class="soul-filter-group"><legend>${esc(name)}</legend>${tags.map(tag => `<button type="button" data-soul="filter" data-tag="${esc(tag)}" aria-pressed="${filters.includes(tag)}" ${working ? 'disabled' : ''}>${esc(tag)}</button>`).join('')}</fieldset>`).join('')}
@@ -156,6 +159,7 @@ export function soulPanel(ctx, {v, frame, render, open}) {
     const action = el.dataset.soul;
     try {
       if (action === 'section') {section = el.dataset.section; return render();}
+      if (action === 'commissions') { commissions = commissionSheet(ctx); return; }
       if (action === 'profile') return await profileDialog();
       if (busy()) return;
       if (action === 'filter') {
@@ -182,7 +186,8 @@ export function soulPanel(ctx, {v, frame, render, open}) {
       render();
     } catch (error) {ctx.notify(error.message, {error: true}); render();}
   });
-  return {render: draw, profile: profileDialog, reset() {query = null; filters = null; section = 'batch';}, dispose() {
+  return {render: draw, profile: profileDialog, reset() {commissions?.close(); query = null; filters = null; section = 'batch';}, dispose() {
+    commissions?.close();
     disposed = true; ++ticket;
     for (const url of urls.values()) if (url) ctx.win.URL.revokeObjectURL(url);
     urls.clear();

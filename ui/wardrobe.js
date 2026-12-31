@@ -92,12 +92,12 @@ export function wardrobeApp(ctx) {
                 <strong>${esc(item.name)}</strong><button type="button" class="xeno-mini-btn danger" data-action="unequip-slot" data-id="${id}">${layer.index === layers.length - 1 ? '脱下' : '脱至此层（含外层）'}</button></div>
               <p class="slot-desc">${esc(item.summary || item.bodyBuild)}</p>
               <p class="xeno-hint">绑定音色：${esc(formatVoiceRoleLabel(voice, voicePool) || '未绑定，成为有效头部时使用本体音色')}</p>
-              <div class="xeno-row-controls">
+              ${item.owned ? `<div class="xeno-row-controls">
                 <button type="button" class="xeno-mini-btn" data-action="view-design" data-id="${id}">编辑设定与能力</button>
                 <button type="button" class="xeno-mini-btn" data-action="pick-item-list-voice" data-id="${id}">从列表选</button>
                 <button type="button" class="xeno-mini-btn" data-action="pick-item-fav-voice" data-id="${id}">♡ 从收藏夹选</button>
               </div>
-              <p class="xeno-hint">音色随这件装备永久保存，换聊天或移除收藏后仍保留。</p>
+              <p class="xeno-hint">音色随这件装备永久保存，换聊天或移除收藏后仍保留。</p>` : '<p class="xeno-hint">Soul · 仅本聊天可用</p>'}
               ${!isSkin ? `<div class="xeno-row-controls">${[['idle','静息'],['forward','前方延展'],['backward','后方延展']].map(([mode,label]) => `<button type="button" class="xeno-mini-btn ${(mode === 'idle' ? layer.extendMode === 'idle' : extensionEnabled(layer.extendMode, mode)) ? 'primary' : ''}" aria-pressed="${mode === 'idle' ? layer.extendMode === 'idle' : extensionEnabled(layer.extendMode, mode)}" data-action="ring-mode" data-id="${id}" data-mode="${mode}">${label}</button>`).join('')}</div><p class="xeno-hint">前、后方延展可同时开启；再次点击只关闭对应方向，静息会收起两个方向。</p>` : ''}
               <div class="xeno-row-controls">
                 ${[['full','全脸覆面'],['neck','收起本层头部']].map(([mode,label]) => `<button type="button" class="xeno-mini-btn ${layer.faceMode === mode ? 'primary' : ''}" data-action="${isSkin ? 'skin-face' : 'ring-face'}" data-id="${id}" data-mode="${mode}">${label}</button>`).join('')}
@@ -131,7 +131,7 @@ export function wardrobeApp(ctx) {
   }
 
   function renderLibrary(xeno, entity) {
-    const category = (xeno.items || []).filter(i => i.owned && i.category === activeTab);
+    const category = (xeno.items || []).filter(i => i.category === activeTab && (i.owned || api.soulCanWear?.(i.id,i.instanceId)));
     const labels = [...new Set(category.flatMap(item=>item.wardrobeTags || []))].sort();
     const query = search.trim().toLowerCase();
     const owned = category.filter(item =>
@@ -163,6 +163,16 @@ export function wardrobeApp(ctx) {
           <div class="tb-product-list">
             ${owned.map(item => {
               const occupied = itemOccupant(xeno, item.id);
+              if (!item.owned) return `<article class="tb-card">
+                <div class="tb-info">
+                  <strong class="tb-title">${esc(item.name)}</strong>
+                  <p class="tb-desc">${esc(item.summary)}</p>
+                  <p class="tb-spec">Soul · 仅本聊天可用</p>
+                  <button type="button" class="tb-btn-buy" data-action="equip-item" data-id="${esc(item.id)}"
+                    data-instance="${esc(item.instanceId)}" data-visit="${esc(api.statusVisit())}" ${occupied ? 'disabled' : ''}>
+                    ${occupied ? '使用中，请先脱下' : '立即穿戴'}</button>
+                </div>
+              </article>`;
               const isEquipped = occupied?.entity.name === entity.name;
               const layer = item.category === 'skin_suit' && skinOwner(xeno, item.id).layer;
               const current = currentSkin(item, layer);
@@ -454,7 +464,7 @@ export function wardrobeApp(ctx) {
       return;
     }
     if (act === 'equip-item') {
-      await api.xenoAct('equipItem', {targetKey, itemId: el.dataset.id, mode: el.dataset.mode || '', replace: el.dataset.replace === 'true'});
+      await api.xenoAct('equipItem', {targetKey, itemId: el.dataset.id, instanceId:el.dataset.instance, visit:el.dataset.visit, mode: el.dataset.mode || '', replace: el.dataset.replace === 'true'});
       ctx.notify(`已为「${entity.name}」穿戴单品`);
       return;
     }

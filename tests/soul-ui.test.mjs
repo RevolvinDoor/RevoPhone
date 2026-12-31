@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {TTSBackend} from '../core/backend.js';
+import {MemoryStore} from './helpers.mjs';
 import {soulPanel} from '../ui/soul.js';
 import {freshState} from '../core/state.js';
 import {newSoulSession, normalizeSoulCandidate, SOUL_PROFILE_FIELDS} from '../core/soul.js';
 
-function fixture() {
+function fixture(extra = {}) {
   const settings = freshState(), handlers = new Map(), calls = [], dialogs = [], errors = [];
   let state = newSoulSession('story:a', settings.soul), opened;
   const person = normalizeSoulCandidate({id: 'one', name: '林', nickname: '"><script>alert(1)</script>', age: 25, gender: '女',
@@ -31,6 +33,7 @@ function fixture() {
         close() {d.closed = true;}, listeners};
       dialogs.push(d); return d;
     }};
+  Object.assign(ctx,extra);
   panel = soulPanel(ctx, {v, frame: html => html, render: () => panel.render(), open: async id => {opened = id;}});
   const click = (action, extra = {}) => handlers.get('click:[data-soul]')({dataset: {soul: action, ...extra}});
   return {panel, v, calls, dialogs, errors, click, handlers, opened: () => opened};
@@ -90,4 +93,83 @@ test('选择标签后可多选、取消和清空，仅点击发现或来信时�
   assert.deepEqual(f.calls.at(-1)[1].filters, ['温柔']);
   await f.click('reset-filters'); await f.click('discover');
   assert.deepEqual(f.calls.at(-1)[1].filters, []);
+});
+
+async function commissionFixture(task) {
+  const b = new TTSBackend({settings:freshState()});
+  b.apps = new MemoryStore();
+  b.space = {key:'card:a', name:'世界', members:[]};
+  b.activeChatKey = 'card:a|A';
+  b.xenoChatRecords.set(b.activeChatKey,{sessionId:'session-A'});
+  const api = b.api(), listeners = {}, notices = [];
+  const body = {addEventListener(type,fn) {listeners[type]=fn;}, contains:()=>true, querySelectorAll:()=>[]};
+  const dialog = {body, live:true, close() {this.live=false;}};
+  const board = api.openSoulCommissions();
+  if (task) await board.accept(task);
+  const {panel,click,v} = fixture({api, dialog:()=>dialog, notify:msg=>notices.push(msg)});
+  await panel.render();
+  assert.match(v.html,/data-soul="commissions"/);
+  await click('commissions');
+  await new Promise(resolve=>setImmediate(resolve));
+  const press = (commission,taskId) => {
+    const button = {dataset:{commission}, closest:()=>({dataset:{taskId}})};
+    return listeners.click({target:{closest:()=>button}});
+  };
+  const type = (task,value) => listeners.input({target:{dataset:{task},value}});
+  return {b, board, panel, dialog, body, press, type, notices};
+}
+
+test('委托页手填奖励，接取不发奖，确认前可取消，事务失败可重试，重复点按仅到账一次', async()=>{
+  const {b,board,panel,body,press,type,notices} = await commissionFixture();
+  await press('custom');
+  type('title','交回地图'); type('publisher','图书馆'); type('description','<地图>');
+  for (const amount of ['', '0', '1.5', '9007199254740993']) {
+    type('reward',amount); await press('accept');
+    assert.match(notices.pop(),/正整数/);
+  }
+  type('reward','17');
+  await Promise.all([press('accept'),press('accept')]);
+  const {active,balance} = await board.read(), id = active[0].id;
+  assert.deepEqual([active.length,balance],[1,0]);
+  assert.match(body.innerHTML,/&lt;地图&gt;/);
+  await press('review',id); await press('cancel',id); await press('claim',id);
+  assert.equal((await board.read()).balance,0);
+  await press('review',id);
+  const change = b.apps.change.bind(b.apps);
+  b.apps.change = async()=>{throw Error('事务未提交');};
+  await press('claim',id);
+  assert.equal(notices.pop(),'事务未提交');
+  assert.match(body.innerHTML,/data-balance>0</);
+  const gate = Promise.withResolvers();
+  let attempts = 0;
+  b.apps.change = async(...args)=>{attempts++; await gate.promise; return change(...args);};
+  const pending = press('claim',id);
+  await press('claim',id);
+  assert.equal(attempts,1);
+  assert.deepEqual(notices,['已接取委托']);
+  assert.match(body.innerHTML,/data-balance>0</);
+  gate.resolve(); await pending;
+  assert.match(body.innerHTML,/data-balance>17</);
+  assert.match(body.innerHTML,/已领取 17 点/);
+  assert.equal((await board.read()).history.length,1);
+  panel.dispose();
+});
+
+test('委托页切回同聊天后旧窗口不能领取，已提交的迟到结果不在新窗口报到账', async()=>{
+  for (const committed of [false,true]) {
+    const {b,panel,dialog,press,notices} = await commissionFixture({id:'t',title:'任务',reward:5});
+    await press('review','t');
+    const change = b.apps.change.bind(b.apps), saved = Promise.withResolvers(), gate = Promise.withResolvers();
+    b.apps.change = async(...args)=>{const row = await change(...args); saved.resolve(); await gate.promise; return row;};
+    const pending = committed && press('claim','t');
+    if (committed) await saved.promise;
+    b.xenoChatEpoch = 2;
+    await panel.render();
+    assert.equal(dialog.live,false);
+    await press('claim','t');
+    gate.resolve(); await pending;
+    assert.deepEqual(notices,[]);
+    assert.equal((await b.api().openSoulCommissions().read()).balance,committed ? 5 : 0);
+    panel.dispose();
+  }
 });

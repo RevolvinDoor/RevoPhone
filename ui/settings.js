@@ -101,6 +101,7 @@ export function settingsApp(ctx) {
     const s = api.getState(), n = (value, unit) => value === null || value === undefined ? '读不到' : `${value} ${unit}`;
     const counts = {settings: `${s.routes.length} 个角色 · ${s.presets.length} 个配音预设`, chats: n(threads?.length, '段'), memories: '各段聊天的摘要、阶段总结和长期总览', assistant: n(assistant?.length, '段会话'), moments: n(moments?.length, '条'), notes: n(library?.notes, '条'), photos: n(library?.photos, '张'), favorites: n(library?.favorites, '段'), vibes: library ? `${library.vibes} 个 · ${s.draw.vibe.groups.length} 组` : '读不到', keys: savedKeys() ? `这台浏览器里的 ${savedKeys()} 个密钥` : '这台浏览器里还没有密钥'};
     v.draw(heading('备份', help('手机备份不包含逐聊天的剧情快照、Soul 发现记录、查手机或外部数据库。迁移剧情时请另行保存酒馆聊天文件。\n备份是一个 .json 文件，可以存在电脑、手机或网盘里。\n聊天记录和聊天记忆可以分别选择；助手会话连同各自的记忆一起保存。助手已发送的图片和文字附件随会话保存，生成的图片需同时勾选「相册」。向量检索缓存不备份，恢复后需要时重建。\n密钥默认不放进去；打开「密钥」后会用你设的密码加密，恢复时输入同一个密码才能取出来，没有密码的人拿到文件也看不到密钥。\n语音缓存不备份，需要时会重新生成。相册、收藏和 Vibe 多的话，文件会比较大。'), 'Backup')
+      + '<p class="hint" data-keep-hint>Soul 委托、点数和兑换凭证仅保存在本机浏览器，不包含在手机备份或聊天文件中。</p>'
       + `<div class="group">${Object.entries(api.backupParts()).map(([key, label]) => key === 'keys' && !savedKeys() ? `<div class="setting-row"><span class="row-text"><strong>${esc(label)}</strong><small>这台浏览器里还没有密钥</small></span></div>` : partRow(key, label, counts[key], backup.parts.has(key))).join('')}</div>`
       + (backup.parts.has('keys') ? keyPasswordFields() : '')
       + `<div class="actions">${btn('make-backup', icon('download') + '生成备份文件', 'primary', canBackup() ? '' : 'disabled')}</div>`);
@@ -121,7 +122,7 @@ export function settingsApp(ctx) {
     const when = info.createdAt ? new Date(info.createdAt).toLocaleString('zh-CN', {hour12: false}) : '未知';
     v.draw(heading('恢复', '', 'Restore')
       + `<div class="group pad"><p class="help-copy">备份时间：${esc(when)}${info.version ? ` · 插件 ${esc(info.version)}` : ''}</p></div>`
-      + `<div class="group pad"><p class="help-copy">手机备份不含剧情快照、Soul 发现、查手机及外部数据库。替换相册会保留仍绑定的立绘。</p>
+      + `<div class="group pad"><p class="help-copy">手机备份不含剧情快照、Soul 发现、委托、点数、兑换凭证、查手机及外部数据库。替换相册会保留仍绑定的立绘。</p>
         ${info.chats?.length ? '<p class="help-copy">聊天分组 · '+esc(info.chats.slice(0,6).join('、'))+(info.chats.length>6?' 等 '+info.chats.length+' 组':'')+'</p>' : ''}
         ${missing.length ? '<p class="help-copy">按当前选项将缺少 '+missing.length+' 张立绘。'+esc(missing.flatMap(p=>p.labels).slice(0,8).join('、'))+'。可选中相册一并恢复，或在恢复后重新选图。</p>' : ''}</div>`
       + groupTitle('要恢复的内容')

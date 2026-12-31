@@ -1,3 +1,4 @@
+import {copySoulWear, soulWearId, validInstance} from './soul-wear.js';
 import {abilityRule, cleanSource, equippedAbilities, sourceOf, terminalState, toggleAbility} from './abilities.js';
 import {normalizeForm, skinRule, readSkinRow} from './skin-form.js';
 import {englishPhotoTags} from './photo-tags.js';
@@ -294,6 +295,7 @@ export function normalizeCatalogItem(raw = {}) {
     cosplayCharacter,
     slot,
     price,
+    ...(category === 'skin_suit' && validInstance(raw?.instanceId) ? {instanceId:raw.instanceId} : {}),
     owned: raw?.owned === true,
     ...(category === 'skin_suit' && raw?.owned && raw.form ? {form:normalizeForm(raw.form)} : {}),
     ...(category === 'skin_suit' && raw?.owned && Array.isArray(raw.formLocks)
@@ -426,11 +428,14 @@ export function normalizeXeno(raw) {
   for (const t of targets) {
     poolMap.set(t.name, t);
   }
+  // An old binding is not an entitlement. Match the receipt for this visit as well as the item.
+  const wearable = (item, layer) => item?.owned ||
+    (!!layer.soulWearId && layer.soulWearId === soulWearId(raw, item));
   const occupied = new Set();
   for (const ent of [protagonist, ...targets]) {
     ent.livingMount.layers = ent.livingMount.layers.filter(layer => {
       const item = byId.get(layer.itemId);
-      if (!item?.owned || item.category !== layer.kind || occupied.has(layer.itemId)) return false;
+      if (!wearable(item, layer) || item.category !== layer.kind || occupied.has(layer.itemId)) return false;
       occupied.add(layer.itemId);
       return true;
     });
@@ -447,7 +452,7 @@ export function normalizeXeno(raw) {
   for (const ent of [protagonist, ...targets, ...poolMap.values(), ...Object.values(cardProtagonists)]) {
     if (!ent?.livingMount) continue;
     for (const source of Object.keys(ent.lowerBodyRecords)) if (!byId.has(source.slice(5))) delete ent.lowerBodyRecords[source];
-    ent.livingMount.layers = ent.livingMount.layers.filter(layer => byId.get(layer.itemId)?.owned);
+    ent.livingMount.layers = ent.livingMount.layers.filter(layer => wearable(byId.get(layer.itemId), layer));
     for (const slot of ['outerwear', 'underwear', 'privacyCover', 'accessories']) {
       if (ent.outfit[slot + 'ItemId'] && !byId.get(ent.outfit[slot + 'ItemId'])?.owned) {
         ent.outfit[slot + 'ItemId'] = '';
@@ -460,11 +465,13 @@ export function normalizeXeno(raw) {
     }
     for (const layer of ent.livingMount.layers) {
       const item = byId.get(layer.itemId);
+      if (item?.owned) delete layer.soulWearId;
       const voice = clip(item?.voiceRoleExplicit ? item.voiceRole
         : item?.voiceRole || itemVoiceBindings[layer.itemId] || layer.voiceRole || item?.sourceTargetName, 4000);
       if (item?.voiceRoleExplicit) layer.voiceRole = voice;
       if (voice) {
         layer.voiceRole = voice;
+        if (layer.soulWearId) continue;
         itemVoiceBindings[layer.itemId] = voice;
         if (item && !item.voiceRole) item.voiceRole = voice;
       }
@@ -488,7 +495,7 @@ export function normalizeXeno(raw) {
   const activePreset = rawPresets.some(p => p.id === raw.activePreset)
     ? raw.activePreset
     : rawPresets[0].id;
-  return {
+  return copySoulWear(raw, {
     enabled: raw.enabled !== false,
     autoUpdateTag: raw.autoUpdateTag !== false,
     compactContext: raw.compactContext === true,
@@ -550,7 +557,7 @@ export function normalizeXeno(raw) {
     items: existingItems.slice(0, 200),
     deletedItemIds,
     itemVoiceBindings,
-  };
+  });
 }
 
 export function parasiteSiteLabel(siteKey) {
@@ -702,8 +709,9 @@ export function xenoMallPosePromptText(xeno) {
 }
 
 /** Extracts per-chat session state (excluding global mall/wardrobe catalog & global preferences) for chat isolation & floor snapshots. */
-export function extractXenoSession(xeno) {
-  const norm = normalizeXeno(xeno);
+export function extractXenoSession(xeno, keepLocalWear = false) {
+  // Manual wear belongs in the chat session only, never the swipe/floor snapshots.
+  const norm = normalizeXeno(keepLocalWear ? xeno : {...xeno});
   const stripEntityImg = ent => {
     if (!ent || typeof ent !== 'object') return ent;
     const copy = structuredClone(ent);
@@ -759,7 +767,7 @@ export function mergeXenoSession(globalXeno, session = null, cardKey = '') {
     : null;
   const mergedPoolMap = new Map();
   for (const t of Array.isArray(s.targetPool) ? s.targetPool : []) if (t?.name) mergedPoolMap.set(t.name, t);
-  return normalizeXeno({
+  return normalizeXeno(copySoulWear(base, {
     ...base,
     cardKey: targetCard,
     cardProtagonists: base.cardProtagonists,
@@ -774,7 +782,7 @@ export function mergeXenoSession(globalXeno, session = null, cardKey = '') {
     possession: s.possession ?? fresh.possession,
     fusion: s.fusion ?? fresh.fusion,
     parasite: s.parasite ?? fresh.parasite
-  });
+  }));
 }
 
 /** Finds or creates a target entity by name. */
@@ -2107,7 +2115,7 @@ export function xenoStockItem(state, raw = {}) {
   const next = normalizeXeno(state), id = clip(input.id, 120) || 'restock_' + crypto.randomUUID();
   if (next.items.some(item => item.id === id)) throw Error('该商品编号已存在，请编辑原商品或使用新编号');
   if (next.items.length >= 200) throw Error('装备目录已满，请先清理单品');
-  const item = normalizeCatalogItem({...input, id, source: 'restock', owned: false, listed: true,
+  const item = normalizeCatalogItem({...input, id, instanceId:crypto.randomUUID(), source: 'restock', owned: false, listed: true,
     storyPurchaseId: '', storyCraftId: '', sourceTargetName: '',
     slot: input.category === 'apparel' ? input.slot : input.category,
     gender: GENDERS.includes(input.gender) ? input.gender : '', lowerBodyMode: input.lowerBodyMode === 'preserve' ? 'preserve' : 'replace'});
@@ -2127,7 +2135,7 @@ export function xenoRegisterItem(state, raw = {}) {
   const next = normalizeXeno(state), id = clip(input.id, 120) || 'crafted_' + crypto.randomUUID();
   if (next.items.some(item => item.id === id)) throw Error('该装备编号已存在，请编辑原装备或使用新编号');
   if (next.items.length >= 200) throw Error('装备目录已满，请先清理单品');
-  const item = normalizeCatalogItem({...input, id, source: 'crafted', owned: true, listed: false, price: 0,
+  const item = normalizeCatalogItem({...input, id, instanceId:undefined, source: 'crafted', owned: true, listed: false, price: 0,
     gender: GENDERS.includes(input.gender) ? input.gender : '', lowerBodyMode: input.lowerBodyMode === 'preserve' ? 'preserve' : 'replace'});
   next.items.unshift(item);
   return next;
@@ -2139,13 +2147,15 @@ export function xenoEquipItem(state, {targetKey = '__protagonist__', itemId, mod
   if (!entity) throw Error('找不到指定的穿戴者，请先确认目标角色');
   const item = next.items.find(i => i.id === itemId);
   if (!item) throw Error('找不到该单品');
-  if (!item.owned) throw Error('这件单品还在【购物商城】里，请先购买入库后再穿戴');
+  const local = soulWearId(next, item);
+  if (!item.owned && !local) throw Error('这件单品还在【购物商城】里，请先购买入库后再穿戴');
   const occupant = itemOccupant(next, itemId);
   if (occupant) throw Error(`「${item.name}」已由「${occupant.entity.name || '主角'}」使用${occupant.layer ? `（第 ${occupant.layer} 层）` : ''}，请先脱下`);
 
   if (['skin_suit', 'flesh_ring'].includes(item.category)) {
     if (replace && entity.livingMount.layers.length) entity.livingMount.layers.pop();
     entity.livingMount.layers.push({
+      ...(local && {soulWearId:local}),
       itemId: item.id, kind: item.category, faceMode: mode === 'neck' ? 'neck' : 'full',
       extendMode: ['idle', 'forward', 'backward', 'both'].includes(mode) ? mode : item.category === 'flesh_ring' ? 'forward' : 'idle',
       organOut: true, voiceRole: clip(itemVoiceRef(next, item), 4000)
@@ -2226,7 +2236,7 @@ export function xenoUseConsumable(state, {targetKey = '__protagonist__', itemId}
   const next = normalizeXeno(state);
   const entity = getEntity(next, targetKey) || next.protagonist;
   const item = next.items.find(i => i.id === itemId);
-  if (!item) throw Error('找不到该道具');
+  if (!item?.owned || item.category !== 'consumable') throw Error('请先购买对应的消耗道具');
   if (item.effectKind === 'cognition') {
     entity.cognitionState.rules.unshift({
       id: crypto.randomUUID(),
