@@ -216,6 +216,15 @@ export function rolesApp(ctx) {
       if (!pool.length) { ctx.notify('收藏夹还是空的'); return Promise.resolve(); }
       return saveFile(ctx.doc, new Blob([poolFile(pool)], {type: 'application/json'}), '音色收藏夹.json').then(name => ctx.notify('已下载 ' + name));
     };
+    const exportSelected = ids => {
+      const selected = ids.map(id => pool[id]);
+      const latest = new Set(favorites().map(favoriteSnapshot));
+      if (selected.some(entry => !entry || !latest.has(favoriteSnapshot(entry)))) {
+        ctx.notify('选中的音色已变化，未导出任何收藏，请重新选择', {error: true});
+        return poolSheet();
+      }
+      return exportVoices(selected);
+    };
     const dropVoices = async indexes => {
       const selected = new Set(indexes.map(i => favoriteSnapshot(pool[i])));
       if (!await ctx.confirm(indexes.length > 1 ? `删除这 ${indexes.length} 个音色？` : '删除这个音色？', '只是从收藏夹拿掉，用着它的角色不受影响。') || v.disposed) return;
@@ -246,7 +255,7 @@ export function rolesApp(ctx) {
           else if (key === 'delete') dropVoices([index]).catch(error => ctx.notify(error.message, {error: true}));
         },
         bulk: [{key: 'export', label: '导出', icon: 'download'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}],
-        onBulk: (key, ids) => { const indexes = ids.map(Number); return key === 'export' ? exportVoices(indexes.map(i => (api.getState().voicePool || [])[i]).filter(Boolean)) : dropVoices(indexes); }});
+        onBulk: (key, ids) => key === 'export' ? exportSelected(ids) : dropVoices(ids.map(Number))});
     };
     mount();
     d.onClose(() => swipe?.dispose());

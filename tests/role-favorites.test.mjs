@@ -8,10 +8,12 @@ const pool = normalizePool([
 ]);
 
 // Use the same row and bulk actions as the favorites sheet, with a delayed confirmation.
-function openPool() {
+function openPool(downloads = []) {
   let voices = structuredClone(pool), saves = 0, toolbar, form;
   const notices = [], answer = Promise.withResolvers();
-  const doc = {createElement:node,addEventListener(){},removeEventListener(){}};
+  const doc = {addEventListener(){},removeEventListener(){},body:{append(){}},
+    defaultView:{URL:{createObjectURL:blob=>blob},setTimeout(){}},
+    createElement:tag=>tag==='a'?{click(){downloads.push({name:this.download,blob:this.href});},remove(){}}:node()};
   function node() {
     const clicks = [];
     return {ownerDocument:doc,dataset:{},contains:Boolean,classList:{toggle(){},add(){},remove(){}},
@@ -100,4 +102,37 @@ test('收藏编辑期间目标删除或资料更新，旧保存和取消收藏�
     }
   }
   assert.equal(edit(null,rows=>rows).saves,0);
+});
+
+async function exportSelection(indexes, change) {
+  const downloads = [], sheet = openPool(downloads);
+  for (const i of indexes) sheet.list.click({closest:s=>s==='.sw-row'?{dataset:{swipe:String(i)}}:null},true);
+  sheet.change(change);
+  sheet.toolbar.click({closest:()=>({dataset:{swBulk:'export'}})});
+  await new Promise(resolve=>setImmediate(resolve));
+  const {saves,notices} = sheet.finish();
+  assert.equal(saves,0);
+  return {downloads,notices};
+}
+
+test('收藏导出按原选择顺序核对音色，插入、删除其他项和重排不带出未选资料',async()=>{
+  const extra = normalizePool([{engine:'fish',voice:'X',style:'未选备注'}])[0];
+  for (const ids of [[1],[1,0]]) {
+    const {downloads} = await exportSelection(ids,rows=>[extra,...rows.slice(0,3).reverse()]);
+    assert.equal(downloads.length,1);
+    assert.equal(downloads[0].name,'音色收藏夹.json');
+    assert.deepEqual(JSON.parse(await downloads[0].blob.text()),
+      {type:'st-iphonie-voice-pool',version:1,voices:ids.map(i=>pool[i])});
+  }
+});
+
+test('收藏导出中有一项被删除、修改或无法识别时，不生成部分文件并提示重选',async()=>{
+  for (const change of [rows=>rows.slice(1),rows=>rows.map((r,i)=>i===1?{...r,style:'新备注'}:r)]) {
+    const {downloads,notices} = await exportSelection([0,1],change);
+    assert.deepEqual(downloads,[]);
+    assert.match(notices.at(-1),/重新选择/);
+  }
+  const unknown = await exportSelection([0,99],rows=>rows);
+  assert.deepEqual(unknown.downloads,[]);
+  assert.match(unknown.notices.at(-1),/重新选择/);
 });
