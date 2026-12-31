@@ -44,3 +44,14 @@
 #sttts-floating .float[data-dragging=true] .orb{transition:none;transform:scale(1.06);box-shadow:0 16px 34px -8px var(--glow),0 4px 10px rgba(0,0,0,.2)}
 #sttts-floating .orb:active{transform:scale(.94)}
 @media(prefers-reduced-motion:reduce){#sttts-floating .orb,#sttts-floating .edge-mark,#sttts-floating .spark{transition:none}#sttts-floating .pulse,#sttts-floating .orb svg.wave{animation:none!important}#sttts-floating .wave rect{will-change:auto}}
+
+/* Only the expanded ball exposes these two shortcuts. Leave its hit area and drag anchor unchanged. */
+#sttts-floating .sttts-shortcuts{position:absolute;top:0;display:flex;gap:6px}
+#sttts-floating [data-side=right] .sttts-shortcuts{right:calc(100% + 10px)}
+#sttts-floating [data-side=left] .sttts-shortcuts{left:calc(100% + 10px)}
+#sttts-floating [data-mode=docked] .sttts-shortcuts,#sttts-floating [data-dragging=true] .sttts-shortcuts{display:none}
+#sttts-floating [data-shortcut]{all:unset;box-sizing:border-box;display:grid;place-items:center;gap:1px;width:62px;height:58px;border:2px solid var(--ring);border-radius:17px;cursor:pointer;background:var(--t2);color:white;font:600 12px/1.2 sans-serif;box-shadow:0 3px 10px #0003;--t2:#7665c9;--tac:#ffe49c}
+#sttts-floating [data-shortcut=story-companion]{--t2:#ad466a}
+#sttts-floating [data-shortcut]:focus-visible{outline:2px solid #1f74cc;outline-offset:2px}
+#sttts-floating [data-shortcut] :is(svg,img){width:32px;height:32px;border-radius:50%;object-fit:cover;pointer-events:none}
+#sttts-floating [data-shortcut] img+svg{display:none}

@@ -1,5 +1,7 @@
 // ST-iPhonie floating ball. Plain DOM (no shadow root) so that dock/organizer scripts can clone its look
 // and forward clicks to it; every rule in floating.css is scoped under #sttts-floating.
+import {glyph} from '../ui/icons.js';
+
 const SPARK = '<svg class="spark" viewBox="-10 -10 20 20" fill="currentColor" aria-hidden="true"><path d="M0-10C1-2 2-1 10 0 2 1 1 2 0 10-1 2-2 1-10 0-2-1-1-2 0-10z"/></svg>';
 const WAVE = '<svg class="wave" viewBox="0 0 32 32" aria-hidden="true"><g class="wave"><rect x="4" y="11" width="3" height="10" rx="1.5"/><rect x="9.25" y="6.5" width="3" height="19" rx="1.5"/><rect x="14.5" y="3" width="3" height="26" rx="1.5"/><rect x="19.75" y="8" width="3" height="16" rx="1.5"/><rect x="25" y="12" width="3" height="8" rx="1.5"/></g></svg>';
 const STYLE_ID = 'sttts-floating-style';
@@ -14,7 +16,7 @@ function ensureStyle() {
 }
 
 export class FloatingPlayer {
-  constructor({openSettings, position, savePosition, levels, theme, motion}) {
+  constructor({openSettings, openShortcut, position, savePosition, levels, theme, motion}) {
     Object.assign(this, {openSettings, savePosition, levels, theme, motion});
     this.side = position?.side === 'left' ? 'left' : 'right';
     this.y = Number.isFinite(position?.y) ? Math.max(0, Math.min(1, position.y)) : .58;
@@ -31,6 +33,22 @@ export class FloatingPlayer {
     this.bars = [...this.root.querySelectorAll('.wave rect')];
     this.abort = new AbortController();
     const opts = {signal: this.abort.signal};
+    if (openShortcut) {
+      const shortcuts = document.createElement('div');
+      shortcuts.className = 'sttts-shortcuts';
+      shortcuts.innerHTML = `<button type="button" data-shortcut="assistant">${glyph('assistant')}助手</button>
+        <button type="button" data-shortcut="story-companion">${glyph('story-companion')}剧情伴侣</button>`;
+      this.box.append(shortcuts);
+      this.companion = shortcuts.querySelector('[data-shortcut="story-companion"]');
+      shortcuts.addEventListener('click', event => {
+        const button = event.target.closest('[data-shortcut]');
+        if (!button || this.mode !== 'rest' || this.drag) return;
+        event.stopPropagation();
+        openShortcut(button.dataset.shortcut);
+      }, opts);
+      shortcuts.addEventListener('pointerdown', () => this.arm(), opts);
+      shortcuts.addEventListener('focusout', () => this.arm(), opts);
+    }
     document.body.append(this.root);
     this.reduced = matchMedia('(prefers-reduced-motion: reduce)');
     this.colorScheme = matchMedia('(prefers-color-scheme: dark)');
@@ -64,6 +82,19 @@ export class FloatingPlayer {
     // The first tuck waits longer: dock scripts copy the ball's look a few seconds after the page loads.
     this.arm(8000);
   }
+  setCompanionAvatar(blob) {
+    if (!this.companion || this.abort.signal.aborted) return;
+    const previous = this.avatarURL;
+    this.avatarURL = blob ? URL.createObjectURL(blob) : '';
+    this.companion.querySelector('img')?.remove();
+    if (previous) URL.revokeObjectURL(previous);
+    if (this.avatarURL) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = this.avatarURL;
+      this.companion.prepend(img);
+    }
+  }
   applyTheme() {
     const theme = this.theme();
     this.box.dataset.theme = theme === 'dark' || theme === 'system' && this.colorScheme.matches ? 'dark' : 'light';
@@ -78,7 +109,7 @@ export class FloatingPlayer {
   }
   arm(delay = 3200) {
     clearTimeout(this.timer);
-    if (this.mode === 'rest' && !this.hidden) this.timer = setTimeout(() => { if (this.mode === 'rest' && !this.hidden && !this.drag && !this.orb.matches(':focus-visible')) this.setMode('docked'); }, delay);
+    if (this.mode === 'rest' && !this.hidden) this.timer = setTimeout(() => { if (this.mode === 'rest' && !this.hidden && !this.drag && !this.box.querySelector(':focus-visible')) this.setMode('docked'); }, delay);
   }
   /** A tap on the docked pill expands it first; a click forwarded while the ball is hidden opens the phone at once. */
   activate() {
@@ -157,5 +188,5 @@ export class FloatingPlayer {
     };
     this.raf = requestAnimationFrame(draw);
   }
-  destroy() { this.abort.abort(); this.observer?.disconnect(); clearTimeout(this.timer); cancelAnimationFrame(this.raf); this.root.remove(); }
+  destroy() { if (this.avatarURL) URL.revokeObjectURL(this.avatarURL); this.abort.abort(); this.observer?.disconnect(); clearTimeout(this.timer); cancelAnimationFrame(this.raf); this.root.remove(); }
 }

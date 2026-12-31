@@ -275,7 +275,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
 
   const routeFor = name => findRoute(api.getState().routes, name);
   const engineOf = name => { const r = routeFor(name); return r?.voice ? r.engine : 'none'; };
-  let pendingStatus;
+  let pendingStatus, shortcutAfterUnlock;
   let companionURL = '', companionLoaded = false;
   function setCompanionAvatar(blob) {
     if (disposed) return;
@@ -325,6 +325,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   function open(name, roleId, from = null) {
     if (!FACTORIES[name]) return;
     sheet?.close(null);
+    shortcutAfterUnlock = null;
     unlock();
     const source = from || (!active && !home.hidden ? iconOf(name) : null);
     const was = stopCarry();
@@ -430,6 +431,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     locked = false;
     lockscreen.hidden = true;
     syncInert();
+    if (shortcutAfterUnlock) { open(shortcutAfterUnlock); return; }
     if (!active) homeIn();
     if (active && panelVisible && !doc.hidden) run(() => views.get(active)?.resume?.());
     if (active) $('.app-nav [data-system=back]').focus({preventScroll: true});
@@ -953,6 +955,18 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     return true;
   }
   function takeApp() { return openPart(api.takeApp?.()); }
+  // Wait for the lock preference before consuming an external profile or assistant shortcut.
+  let shortcutsReady = false;
+  function takeShortcut() {
+    if (!shortcutsReady || disposed || !panelVisible) return false;
+    const name = api.takeShortcut?.();
+    if (name !== 'assistant' && name !== 'story-companion') return false;
+    if (locked || preferences.lockOnOpen) {
+      shortcutAfterUnlock = name;
+      lock();
+    } else open(name);
+    return true;
+  }
   win.stTtsOpenApp = name => run(() => name && openPart(name) || takeApp());
   function takeDraw() {
     const request = api.takeDraw?.();
@@ -986,7 +1000,8 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     const reopening = visible && !panelVisible;
     panelVisible = visible;
     if (visible) { callState(); run(refreshAvatars); floatingBar(); refreshOperationButton(); }
-    if (!visible) { sheet?.close(null); if (active) views.get(active)?.leave?.(); }
+    if (!visible) { shortcutAfterUnlock = null; sheet?.close(null); if (active) views.get(active)?.leave?.(); }
+    else if (takeShortcut()) { /* floating shortcut */ }
     else if (takeDraw()) { /* opened from a chat picture */ }
     else if (takeThread()) { /* opened from a message card */ }
     else if (takeApp()) { /* opened from the music island */ }
@@ -1046,6 +1061,8 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     theme();
     await appearance(p);
     if (disposed) return;
+    shortcutsReady = true;
+    if (takeShortcut()) return;
     const pending = api.pendingRole();
     if (pending) openPendingRole(pending);
     else if (takeDraw()) { /* opened from a chat picture */ }
@@ -1056,7 +1073,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     notify(error.message, {error: true});
     return appearance(fallback);
   });
-  return {ready, open, home: showHome, back, lock, unlock, dispose, views, get active() { return active; }, get locked() { return locked; }};
+  return {ready, open, takeShortcut, home: showHome, back, lock, unlock, dispose, views, get active() { return active; }, get locked() { return locked; }};
 }
 
 if (typeof window !== 'undefined' && window.document.getElementById('root')) {
