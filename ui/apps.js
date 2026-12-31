@@ -25,6 +25,8 @@ export const APPS = {
   assistant: {name: '助手', eyebrow: 'Assistant', colors: ['#c1b9ff', '#7869d7', '#ffe7a4']}
 };
 
+// Display order and allowlist for both sides of the floating shortcut bridge.
+export const FLOATING_SHORTCUTS = Object.freeze(['xeno', 'wardrobe', 'story-companion']);
 export const SLOT = null;
 
 // Home screen: page 1 sits under the clock and widgets; later pages hold apps to come. Reserved places (SLOT) are not

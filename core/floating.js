@@ -1,6 +1,7 @@
 // ST-iPhonie floating ball. Plain DOM (no shadow root) so that dock/organizer scripts can clone its look
 // and forward clicks to it; every rule in floating.css is scoped under #sttts-floating.
 import {glyph} from '../ui/icons.js';
+import {appName, FLOATING_SHORTCUTS} from '../ui/apps.js';
 
 const SPARK = '<svg class="spark" viewBox="-10 -10 20 20" fill="currentColor" aria-hidden="true"><path d="M0-10C1-2 2-1 10 0 2 1 1 2 0 10-1 2-2 1-10 0-2-1-1-2 0-10z"/></svg>';
 const WAVE = '<svg class="wave" viewBox="0 0 32 32" aria-hidden="true"><g class="wave"><rect x="4" y="11" width="3" height="10" rx="1.5"/><rect x="9.25" y="6.5" width="3" height="19" rx="1.5"/><rect x="14.5" y="3" width="3" height="26" rx="1.5"/><rect x="19.75" y="8" width="3" height="16" rx="1.5"/><rect x="25" y="12" width="3" height="8" rx="1.5"/></g></svg>';
@@ -36,8 +37,9 @@ export class FloatingPlayer {
     if (openShortcut) {
       const shortcuts = document.createElement('div');
       shortcuts.className = 'sttts-shortcuts';
-      shortcuts.innerHTML = `<button type="button" data-shortcut="assistant">${glyph('assistant')}助手</button>
-        <button type="button" data-shortcut="story-companion">${glyph('story-companion')}剧情伴侣</button>`;
+      shortcuts.innerHTML = FLOATING_SHORTCUTS.map(id =>
+        `<button type="button" data-shortcut="${id}">${glyph(id)}${id === 'story-companion' ? '伴侣' : appName(id)}</button>`
+      ).join('');
       this.box.append(shortcuts);
       this.companion = shortcuts.querySelector('[data-shortcut="story-companion"]');
       shortcuts.addEventListener('click', event => {

@@ -7,7 +7,7 @@ import {findRoute} from '../core/routes.js';
 import {connectBackend} from './backend-client.js';
 import {glyph, icon, spark, wave} from './icons.js';
 import {esc, avatar, plate, setAvatarPictures} from './common.js';
-import {APPS, HOME, SLOT} from './apps.js';
+import {APPS, FLOATING_SHORTCUTS, HOME, SLOT} from './apps.js';
 import {wallpaperLook, motionLayer} from './wallpapers.js';
 import {rolesApp} from './roles.js';
 import {enginesApp} from './engines.js';
@@ -955,12 +955,12 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     return true;
   }
   function takeApp() { return openPart(api.takeApp?.()); }
-  // Wait for the lock preference before consuming an external profile or assistant shortcut.
+  // Wait for the lock preference before consuming a floating shortcut.
   let shortcutsReady = false;
   function takeShortcut() {
     if (!shortcutsReady || disposed || !panelVisible) return false;
     const name = api.takeShortcut?.();
-    if (name !== 'assistant' && name !== 'story-companion') return false;
+    if (!FLOATING_SHORTCUTS.includes(name)) return false;
     if (locked || preferences.lockOnOpen) {
       shortcutAfterUnlock = name;
       lock();

@@ -11,6 +11,7 @@ import { TTSBackend } from './core/backend.js';
 import { normalizeSettings,validateSettings,modelRules,NAMESPACE } from './core/state.js';
 import { DEFAULT_FORMAT,parseDialogue,renderDialogue,plainDialogue,promptPlan,validatePreset,isPlaceholderRole,DEFAULT_PROMPT,knownFormats,dialogueProblems,escapeHTML,unwaveFramed,markDialogue,waveMarks,unmark,KEEP_REPLY } from './core/protocol.js';
 import { FloatingPlayer } from './core/floating.js';
+import {FLOATING_SHORTCUTS} from './ui/apps.js';
 import { renderPictures, drawPromptPlan } from './core/draw.js';
 import { outgoingChat, storyReply } from './core/outgoing.js';
 import { createPictureHost } from './host-pictures.js';
@@ -759,7 +760,7 @@ async function togglePower() {
 function mountWand(tries=0){if(!active||document.querySelector('#sttts-wand-entry'))return;const menu=document.querySelector('#extensionsMenu');if(!menu){if(tries<40)setTimeout(()=>mountWand(tries+1),500);return;}const item=document.createElement('div');item.id='sttts-wand-entry';item.className='list-group-item flex-container flexGap5';item.title='打开 ST-iPhonie 小手机';item.innerHTML='<div class="fa-solid fa-mobile-screen-button extensionsMenuExtensionButton"></div><span>小手机</span>';item.addEventListener('click',()=>openPanel());menu.append(item);}
 let pendingShortcut=null;
 function openFloatingShortcut(name) {
- if (!active || !['assistant','story-companion'].includes(name)) return;
+ if (!active || !FLOATING_SHORTCUTS.includes(name)) return;
  pendingShortcut=name;
  openPanel(undefined,true);
  if (pendingShortcut) frame?.contentWindow?.stTtsPhone?.takeShortcut?.();
