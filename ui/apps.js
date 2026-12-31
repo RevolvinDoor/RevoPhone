@@ -21,6 +21,7 @@ export const APPS = {
   forum: {name: '论坛', eyebrow: 'Forum', colors: ['#b8f0d0', '#38b07a', '#ffd36a']},
   peek: {name: '查手机', eyebrow: 'Peek', colors: ['#ffc6e0', '#c85a9a', '#9fe0ff']},
   sounds: {name: '音效', eyebrow: 'Ambience', colors: ['#a8e6e0', '#2f9e95', '#ffe08a']},
+  'story-companion': {name: '剧情伴侣', eyebrow: 'Story Companion', colors: ['#ffc1ab', '#bc5276', '#ffe49c']},
   assistant: {name: '助手', eyebrow: 'Assistant', colors: ['#c1b9ff', '#7869d7', '#ffe7a4']}
 };
 
@@ -31,7 +32,7 @@ export const SLOT = null;
 export const HOME = {
   pages: [
     ['character-status', 'xeno', 'wardrobe', 'mall', 'roles', 'engines', 'presets', 'forum'],
-    ['peek', 'library', 'gallery', 'notes', 'sounds', 'assistant', 'logs', 'vn']
+    ['peek', 'library', 'gallery', 'notes', 'sounds', 'assistant', 'story-companion', 'logs', 'vn']
   ],
   dock: ['chat', 'draw', 'listen', 'settings']
 };

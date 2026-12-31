@@ -16,6 +16,7 @@ import {momentActions} from './backend-moments.js';
 import {inMomentChat} from './moment-audience.js';
 import { MomentStore } from './moments-store.js';
 import { AppStore } from './app-store.js';
+import {readCompanion, saveCompanion} from './story-companion.js';
 import { ASSISTANT_LIMITS, normalizeAssistant, validateAssistantPatch, assistantId, assistantMessage, assertAssistantThread, assistantSummary } from './assistant.js';
 import {assistantOperations} from './assistant-tools.js';
 import { FORUM_LIMITS, buildForumRequest, cleanPost as cleanForumPost, cleanReply as cleanForumReply, startingHeat } from './forum.js';
@@ -194,6 +195,8 @@ export class TTSBackend {
         this.moments = new MomentStore(this.settings.scope, { indexedDB });
         // 论坛 and 查手机 (core/forum.js, core/peek.js).
         this.apps = new AppStore(this.settings.scope, { indexedDB });
+        // Separate from assistant exports, generic app IDs, gallery cleanup and story snapshots.
+        this.companionStore = new AppStore(this.settings.scope, { indexedDB, database: 'revophone-story-companion-v1' });
         // 记忆 (core/memory.js): one book per chat, and the vectors of its older messages. A database of its own: big.
         this.memoryStore = new AppStore(this.settings.scope, { indexedDB, database: 'st-iphonie-memory-v1' });
         // 音效 (core/sounds.js): the sound library and the names the story asked for that it has none of. Its own database: big.
@@ -3639,6 +3642,10 @@ export class TTSBackend {
             getPhone: () => this.getPhone(), savePhone: patch => this.savePhone(patch), libraryStats: () => this.library.stats(), storageBudget: () => this.budget.read(),
             generatedPhotos: () => this.generatedPhotos().then(({ count, bytes, sources }) => ({ count, bytes, sources: Object.fromEntries(Object.entries(sources).map(([k, { ids, ...rest }]) => [k, rest])) })), deleteGeneratedPhotos: sources => this.deleteGeneratedPhotos(sources),
             saveMoments: patch => this.saveMoments(clone(patch)), saveCalls: patch => this.saveCalls(clone(patch)),
+            storyCompanionAvatar: async () => (await readCompanion(this.companionStore))?.avatar || null,
+            storyCompanionProfile: () => readCompanion(this.companionStore),
+            storyCompanionVoices: () => clone(this.settings.voicePool),
+            saveStoryCompanion: (draft, revision) => saveCompanion(this.companionStore, draft, revision),
             saveAssistant: patch => this.saveAssistant(patch), assistantThreads: () => this.assistantThreads(), assistantThread: id => this.assistantThread(id),
             assistantOperations: async id => (await this.apps.list('assistant-task')).filter(task => task.threadId === id).map(task => ({turnId: task.turnId, operations: assistantOperations(task.calls)})),
             newAssistantThread: () => this.newAssistantThread(), appendAssistantMessage: (id, value, expectedLastId, expectedRevision) => this.appendAssistantMessage(id, value, expectedLastId, expectedRevision),
@@ -3740,6 +3747,7 @@ export class TTSBackend {
         clearTimeout(this.syncTimer);
         this.moments.close();
         this.apps.close();
+        this.companionStore.close();
         this.memoryStore.close();
         this.sounds.close();
         this.drawQueue.cancelAll();

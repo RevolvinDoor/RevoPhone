@@ -20,6 +20,7 @@ import {peekApp} from './peek.js';
 import {chatApp} from './chat.js';
 import {soundsApp} from './sounds.js';
 import {assistantApp} from './assistant.js';
+import {storyCompanionApp} from './story-companion.js';
 import {logsApp} from './logs.js';
 import {xenoApp} from './xeno.js';
 import {characterStatusApp} from './character-status.js';
@@ -33,7 +34,7 @@ import {grow, launch, nudge, within, visible, islandIn, moving} from './carry.js
 import {todayPage} from './today.js';
 
 // App factories, keyed by the ids in apps.js.
-const FACTORIES = {vn:visualNovelApp,'character-status': characterStatusApp, xeno: xenoApp, wardrobe: wardrobeApp, mall: mallApp, roles: rolesApp, engines: enginesApp, presets: presetsApp, library: libraryApp, gallery: galleryApp, notes: notesApp, listen: listenApp, settings: settingsApp, draw: drawApp, chat: chatApp, forum: forumApp, peek: peekApp, sounds: soundsApp, assistant: assistantApp, logs: logsApp};
+const FACTORIES = {vn:visualNovelApp,'character-status': characterStatusApp, xeno: xenoApp, wardrobe: wardrobeApp, mall: mallApp, roles: rolesApp, engines: enginesApp, presets: presetsApp, library: libraryApp, gallery: galleryApp, notes: notesApp, listen: listenApp, settings: settingsApp, draw: drawApp, chat: chatApp, forum: forumApp, peek: peekApp, sounds: soundsApp, assistant: assistantApp, 'story-companion': storyCompanionApp, logs: logsApp};
 const ACTIVE_PHASES = ['playing', 'paused', 'generating', 'waiting'];
 
 // Network and battery in the status bar come from the user's own device (where the browser tells them).
@@ -275,7 +276,17 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   const routeFor = name => findRoute(api.getState().routes, name);
   const engineOf = name => { const r = routeFor(name); return r?.voice ? r.engine : 'none'; };
   let pendingStatus;
-  const ctx = {api, doc, win, notify, dialog, confirm, help, lock, open,
+  let companionURL = '', companionLoaded = false;
+  function setCompanionAvatar(blob) {
+    if (disposed) return;
+    companionLoaded = true;
+    if (!blob && !companionURL) return;
+    const previous = companionURL;
+    companionURL = blob ? win.URL.createObjectURL(blob) : '';
+    if (previous) win.URL.revokeObjectURL(previous);
+    renderHome();
+  }
+  const ctx = {api, doc, win, notify, dialog, confirm, help, lock, open, setCompanionAvatar,
     focusStatus(id) { pendingStatus = {id, chat: api.statusChatKey?.()}; }, routeFor, engineOf, openPendingRole: name => openPendingRole(name), visible: name => active === name && !locked,
     editEngine: id => views.get('engines')?.edit?.(id), showPresetKind: kind => views.get('presets')?.showKind?.(kind), openDraw: request => { open('draw'); views.get('draw')?.load?.(request); }, momentsSeen: () => { if (fresh) { fresh = 0; renderHome(); } }};
   installMotion(win, mount, signal);
@@ -456,7 +467,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   function appIcon(id) {
     if (id === SLOT) return `<button class="app-icon slot" data-slot aria-label="预留位置"><span class="icon-tile">${icon('add')}</span><span class="app-label">预留</span></button>`;
     const meta = APPS[id], custom = preferences?.icons?.[id], [t1, t2, tac] = meta.colors;
-    const image = custom?.kind === 'photo' ? assets.get(custom.photoId) : null;
+    const image = custom?.kind === 'photo' ? assets.get(custom.photoId) : !custom && id === 'story-companion' ? companionURL : null;
     const art = image ? `<img src="${esc(image)}" alt="">` : glyph(custom?.kind === 'glyph' && custom.key !== 'default' ? custom.key : id);
     // The chat icon: unread messages as a number; new 动态 alone as a dot.
     const count = id === 'chat' ? unread : 0, dot = id === 'chat' && !unread && fresh;
@@ -995,6 +1006,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     calls.dispose();
     for (const url of avatarURLs.values()) if (url) win.URL.revokeObjectURL(url);
     setAvatarPictures({});
+    if (companionURL) win.URL.revokeObjectURL(companionURL);
     for (const url of assets.values()) win.URL.revokeObjectURL(url);
     assets.clear();
     win.clearInterval(clockTimer); win.clearTimeout(todayTimer);
@@ -1015,6 +1027,8 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     openThread: (id, from) => { open('chat', undefined, from); views.get('chat')?.openThread?.(id); }});
   applyThemeMode();
   renderHome();
+  // A profile opened or saved while the home icon loads takes priority.
+  api.storyCompanionAvatar?.().then(blob => { if (!companionLoaded) setCompanionAvatar(blob); }).catch(() => {});
   run(() => today.refresh());
   const clockTimer = win.setInterval(clock, 15000);
   paintDevice();

@@ -2959,3 +2959,11 @@ summary:has(.fold-note):after{margin-left:8px;flex-shrink:0}
 .role-type-chip[data-role-type="normal"]{background:rgba(224,79,139,.13);color:#e04f8b;border-color:rgba(224,79,139,.28)}
 
 [data-outfit-preview] { white-space: pre-line; overflow-wrap: anywhere; padding-block: .65rem; }
+
+/* 手动维护的剧情伴侣档案 */
+.companion-form{min-width:0;border:0;margin:0;padding:0}
+.companion-images{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.companion-picture{display:flex;flex-direction:column;align-items:center;gap:8px;padding-top:10px}
+.companion-picture img{width:100%;height:118px;object-fit:contain;border-radius:16px;background:var(--card2)}
+.companion-picture img[data-preview=avatar]{width:104px;height:104px;object-fit:cover;border-radius:50%;margin:7px 0}
+.companion-form:disabled{pointer-events:none}

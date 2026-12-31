@@ -8,6 +8,7 @@ const gear = (() => {
 })();
 
 const GLYPHS = {
+  'story-companion': '<path d="M32 55C22 47 6 37 6 22a14 14 0 0 1 26-7 14 14 0 0 1 26 7c0 15-16 25-26 33Z"/><path d="m32 18 4 10 10 4-10 4-4 10-4-10-10-4 10-4Z" fill="var(--t2)"/><circle cx="52" cy="46" r="5" fill="var(--tac)"/>',
   vn: '<rect x="7" y="12" width="50" height="36" rx="7"/><path d="m27 21 14 9-14 9z" fill="var(--t2)"/><path d="M23 54h18" stroke="var(--tac)" stroke-width="4" stroke-linecap="round"/>',
   'character-status': '<rect x="10" y="7" width="44" height="50" rx="9"/><circle cx="28" cy="24" r="8" fill="var(--t2)"/><path d="M16 44c0-14 24-14 24 0z" fill="var(--t2)"/><path d="m37 45 5 5 10-14" fill="none" stroke="var(--tac)" stroke-width="4" stroke-linecap="round"/>',
   xeno: '<circle cx="32" cy="32" r="22" fill="var(--t2)"/><path d="M32 10c7 8 11 15 11 22s-4 14-11 22c-7-8-11-15-11-22s4-14 11-22z" fill="currentColor"/><circle cx="32" cy="32" r="6.5" fill="var(--tac)"/><path d="M13 32h9M42 32h9" stroke="var(--tac)" stroke-width="3.5" stroke-linecap="round"/>',
