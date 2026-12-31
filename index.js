@@ -36,6 +36,7 @@ import { TIER_NAMES } from './core/novelai.js';
 import { stripXenoUpdate, applyXenoUpdateFromText, resolveLineRoute } from './core/xeno.js';
 import {storyBlocks} from './core/story-context.js';
 import {companionSession} from './host-companion.js';
+import {companionImageDraft} from './host-companion-image.js';
 import { createXenoHost } from './host-xeno.js';
 import {generateSoulCommission, soulCatalog} from './host-soul-commissions.js';
 import {createSoulHost} from './host-soul.js';
@@ -514,6 +515,13 @@ function connect(source){
  const check=()=>{if(!active||backend!==owner||owner.closed||source!==frame?.contentWindow)throw Error('设置页面已失效，请重新打开');};
  return Object.freeze({...api,
   save:(next,revision)=>{check();return api.save({...next,floating:settings.floating},revision);},
+  companionImageDraft:revision=>{
+   check();
+   return companionImageDraft(owner,context,revision,()=>chats.seesPictures(),()=>{
+    check();
+    if (!panel?.open) throw Error('伴侣档案已关闭');
+   });
+  },
   openCompanionChat:profileRevision=>{
    check();
    return companionSession(owner,profileRevision,context,visibleFloorText,()=>{

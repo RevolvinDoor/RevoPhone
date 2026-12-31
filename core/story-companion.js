@@ -25,7 +25,7 @@ export const COMPANION_GROUPS = [
   ]]
 ];
 
-function picture(blob) {
+export function companionPicture(blob) {
   if (blob === null) return null;
   if (!COMPANION_IMAGES.includes(blob?.type) || !blob.size || blob.size > LIBRARY_LIMITS.photo)
     throw Error('请选择不超过 12 MB 的 PNG、JPEG、WebP 或 AVIF 图片');
@@ -51,7 +51,7 @@ function profile(value) {
   const voice = voiceDescriptor(value.voice);
   if (value.voice !== null && (!voice || voice.voice !== value.voice.voice || voice.model !== value.voice.model))
     throw Error('请核对音色引擎、音色 ID（最多 2000 字符）和模型（最多 120 字符）');
-  return {fields, custom, voice, avatar:picture(value.avatar), portrait:picture(value.portrait)};
+  return {fields, custom, voice, avatar:companionPicture(value.avatar), portrait:companionPicture(value.portrait)};
 }
 
 function checkRecord(row) {
