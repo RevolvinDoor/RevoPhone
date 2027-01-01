@@ -1,5 +1,6 @@
 import {englishPhotoTags} from './photo-tags.js';
 import {resolveWear} from './xeno-wear.js';
+import {rolePairs} from './possession-groups.js';
 
 export const modules = {
   possession:'附身', fusion:'融合', parasite:'寄生', vore:'丸吞',
@@ -59,7 +60,7 @@ export function terminalState(state, e, abilities) {
     lines.push(source ? label + '（来源：' + source.itemName + ' · ' + source.name + '）' : label);
     if (source) sources.add(keyOf(source));
   };
-  const pair = state.possession?.pair;
+  const pair = rolePairs(state.possession).find(p => p.actor.id === e.id || p.target.id === e.id);
   if (pair && e.id === pair.actor.id && e.name === pair.actor.name)
     add('附身 · '+pair.target.name+' · '+pair.mode,pair.abilitySource);
   if (pair && e.id === pair.target.id && e.name === pair.target.name)

@@ -10,6 +10,8 @@ import {activeChatPreset, cleanTagged} from './core/chat.js';
 import {cardRoutes, findRoute, roleTypeOf} from './core/routes.js';
 import {possessionRoster, planRoleBuild, applyRoleBuild, planRoleRule, addRoleRule, planRolePossession, startRolePossession, releaseRolePossession, ensureTarget, writeStoryBody, conflictsWithPair, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
 import {storyVisit, checkVisit} from './core/story-scope.js';
+import {multiplePossessions} from './core/possession-groups.js';
+import {preparePossessionChange} from './core/possession-change.js';
 import {openWornReview} from './core/wardrobe-recognition.js';
 import {saveWornLink} from './core/wardrobe-binding.js';
 import {NAMESPACE} from './core/state.js';
@@ -70,6 +72,8 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     const apply = body ? applyRoleBuild : cognition ? addRoleRule : startRolePossession;
     const current = localPlanReader(checkPanel,'正文、角色或装备状态已变化，请重新选择发动者和目标');
     const initial = current();
+    if (module === 'possession' && (initial.xeno.possession.active || multiplePossessions(initial.xeno.possession)))
+      throw Error('当前附身关系不能通过单组入口修改');
     const activeId = initial.xeno.possession.pair?.id;
     if (module === 'possession' && activeId) return {activeId, release(fakeMemory) {
       current();
@@ -388,7 +392,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
       let count = 0;
       valid();
       const next = await backend.saveXeno((xeno, nextState, cardKey) => {
-        if (cur.possession.pair?.id !== xeno.possession.pair?.id) throw Error('附身状态已变化，请重新同步');
+        if (JSON.stringify(cur.possession) !== JSON.stringify(xeno.possession)) throw Error('附身状态已变化，请重新同步');
         const scopedRoutes = cardRoutes(nextState?.routes || [], cardKey);
         for (const line of lines) {
           const parts = line.split(/[｜|]/).map(s => s.trim());
@@ -535,6 +539,10 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
 
   return {
     openRolePlan,
+    // Host only. Do not expose this through the phone bridge or assistant tools
+    // until a group-aware confirmation UI is available.
+    preparePossessionChange: (checkPanel,request) => preparePossessionChange(backend,
+      localPlanReader(checkPanel,'正文、角色或装备状态已变化，请重新确认附身关系'),request),
     openWornReview: (checkPanel, wearerId) => {
       const reader = () => localPlanReader(checkPanel,'正文、角色或穿戴状态已变化，请重新识别');
       const received = item => {

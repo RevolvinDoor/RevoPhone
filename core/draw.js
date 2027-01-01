@@ -915,9 +915,9 @@ function drawingRoute(settings, route, includeEquipment = false) {
   if (!entity) return route;
   const wear = resolveWear(settings.xeno, entity);
   if (!wear.body) {
-    const bodies = possessionBodies(settings.xeno);
+    const bodies = possessionBodies(settings.xeno,entity.id);
     if (bodies?.actor === entity) {
-      const pair = settings.xeno.possession.pair;
+      const pair = bodies.pair;
       const host = settings.routes.find(r => r.name === bodies.target.name && (!pair || r.id === pair.target.routeId));
       route = {...route, appearance: host?.appearance || ''};
     }

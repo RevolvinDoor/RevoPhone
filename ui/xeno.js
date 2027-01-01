@@ -1,4 +1,5 @@
 import {equippedAbilities} from '../core/abilities.js';
+import {multiplePossessions} from '../core/possession-groups.js';
 import {abilityControls, useAbility} from './abilities.js';
 import {chooseRoleAction, releaseRoleDialog} from './xeno-possession.js';
 // App 1: 异构终端 (xeno)
@@ -130,6 +131,7 @@ export function xenoApp(ctx) {
 
   function renderPossessionModule(xeno, curTarget) {
     const p = xeno.possession;
+    if (multiplePossessions(p)) return '<div class="xeno-module-card">当前有多组附身，单组面板暂不支持操作。</div>';
     if (p.pair) {
       const {actor,target,mode,entryWay,abilitySource,id} = p.pair;
       return `<div class="xeno-module-card">

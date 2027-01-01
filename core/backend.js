@@ -1,4 +1,5 @@
 import {toggleAbility} from './abilities.js';
+import {indexPossessions, multiplePossessions, rolePairs} from './possession-groups.js';
 import {changeSkin} from './skin-form.js';
 import {findVnPortrait, normalizeVnPortrait, vnGenerationSnapshot, vnPhotoBindings} from './vn-portraits.js';
 import {databaseOn, databaseView, switchCharacterDatabase, changeCharacterDatabase, queueCharacterChange, stripCurrentCharacterFacts} from './character-database.js';
@@ -72,7 +73,7 @@ import {
     normalizeXeno, normalizeCatalogItem, ensureTarget, syncXenoWithRoutes, extractXenoSession, mergeXenoSession,
     applyXenoUpdateFromText,
     defaultXenoPreset, normalizeXenoPreset, activeXenoPreset,
-    possessionBodies, xenoStartPossession, xenoSetPossessionMode, xenoToggleOrganSync, xenoReleasePossession, xenoBodySwap,
+    xenoStartPossession, xenoSetPossessionMode, xenoToggleOrganSync, xenoReleasePossession, xenoBodySwap,
     xenoStartFusion, xenoSetFusionMode, xenoToggleFusionController, xenoReleaseFusion, xenoRestoreFromLivingItem, livingRestoreSignature,
     xenoStartParasite, xenoUpdateParasite, xenoReleaseParasite,
     xenoStartVore, xenoUpdateVore, xenoRemoveVore,
@@ -1219,10 +1220,12 @@ export class TTSBackend {
         const source = extractXenoSession(global, true);
         if (session) {
             const prior = [session.protagonist,...(session.targets || [])].filter(Boolean);
-            const bodies = source.possession.pair && possessionBodies(source);
+            const groups = source.possession.pair && indexPossessions(source);
             for (const entity of [source.protagonist,...source.targets]) {
-                const shared = bodies && (entity === bodies.actor || entity === bodies.target);
-                const old = prior.find(e=>e.id===entity.id) || (!shared && prior.find(e=>e.name && e.name===entity.name));
+                const bodies = groups && groups.byMember.get(entity.id);
+                const matches = bodies ? prior.filter(e=>e.id===entity.id) : null;
+                const old = bodies ? (matches.length===1 && matches[0]) :
+                    prior.find(e=>e.id===entity.id) || prior.find(e=>e.name && e.name===entity.name);
                 if (!old) continue;
                 const transformed = entity.baseSnapshot || old.baseSnapshot ||
                     entity.databaseHomeBody!==old.databaseHomeBody || entity.currentBody!==old.currentBody;
@@ -1231,7 +1234,7 @@ export class TTSBackend {
                 for (const key of fields) {
                     // A swipe can rewind the host's appearance, never the actor's
                     // return snapshot or the manually selected possession.
-                    const borrowed = bodies && entity === bodies.target && ['gender','appearance','bodyBuild','physiology'].includes(key);
+                    const borrowed = bodies?.pair && entity === bodies.target && ['gender','appearance','bodyBuild','physiology'].includes(key);
                     if (borrowed && bodies.actor.statusLocks[key]) continue;
                     if (old[key]!==undefined) entity[key] = clone(old[key]);
                     if (borrowed) bodies.actor[key] = entity[key];
@@ -1360,6 +1363,9 @@ export class TTSBackend {
         return statusHistory(this.settings.xeno,this.getChatFloors(),id,visible,chat).map(row=>({...row,visit}));
     }
     xenoAct(action, payload = {}) {
+        if (multiplePossessions(this.settings.xeno.possession) &&
+            ['startPossession','releasePossession','setPossessionMode','toggleOrganSync','bodySwap','resetProtagonist'].includes(action))
+            throw Error('多组附身需要按关系选择，本入口暂不支持');
         const p = payload && typeof payload === 'object' ? clone(payload) : {};
         if (p.abilityKey && p.chatKey !== (this.activeChatKey || '')) throw Error('聊天已切换，请重新选择能力');
         if (action==='undoStatus' && (databaseOn(this) || !sameVisit(this,p.visit))) throw Error('请在原本地聊天中重新打开历史记录');
@@ -1374,7 +1380,7 @@ export class TTSBackend {
                     if (p.chatKey !== undefined && p.chatKey !== (this.activeChatKey || '')) throw Error('聊天已切换，请重新打开编辑');
                     const entity = getEntity(xeno, p.targetKey || '__protagonist__');
                     if (!entity) throw Error('该角色已不存在');
-                    if (p.locked && xeno.possession.pair?.actor.id === entity.id && ['appearance','bodyBuild'].includes(p.field))
+                    if (p.locked && rolePairs(xeno.possession).some(pair=>pair.actor.id===entity.id) && ['appearance','bodyBuild'].includes(p.field))
                         throw Error('附身期间请在目标角色上锁定当前身体的外貌或体型');
                     editCharacterStatus(entity, p, effectiveEntityView(xeno, entity));
                     if (typeof p.locked !== 'boolean' && ['appearance','bodyBuild'].includes(p.field)) {
@@ -1538,8 +1544,8 @@ export class TTSBackend {
                 }
                 case 'deleteTarget': {
                     const targetName = String(p.name || '').trim();
-                    const pair = xeno.possession.pair;
-                    if (pair && [pair.actor.name,pair.target.name].includes(targetName))
+                    if (rolePairs(xeno.possession).some(pair=>[pair.actor.name,pair.target.name].includes(targetName)) ||
+                        (xeno.possession.active && xeno.possession.targetName===targetName))
                         throw Error('请先解除附身，再删除角色');
                     if (targetName && nextState?.routes) {
                         nextState.routes = nextState.routes.filter(r => !(routeForCard(r, cardKey) && r.name === targetName && roleTypeOf(r) === 'normal'));

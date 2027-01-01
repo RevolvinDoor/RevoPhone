@@ -1,6 +1,19 @@
+// Keep the original slot for a single ordinary pair. Never store the first
+// relationship twice or give a promoted pair a new identity.
+export function rolePairs(p) {
+  return p?.pair ? [p.pair,...(p.extraPairs || [])] : [];
+}
+
+export function setRolePairs(p, pairs) {
+  p.pair = pairs[0] || null;
+  if (pairs.length > 1) p.extraPairs = pairs.slice(1);
+  else delete p.extraPairs;
+}
+
+export const multiplePossessions = p => !!(p?.pair && (p.active || p.extraPairs?.length));
+
 // Build a temporary index over one chat's live entities. Never serialize the
-// maps or copy a body into a second store. Additional pairs are for preflight
-// only while the host, snapshots and controls still support a single group.
+// maps or copy a body into a second store. Additional pairs are for preflight.
 export function indexPossessions(xeno, additionalPairs = []) {
   const {protagonist, targets = [], possession: p} = xeno;
   const people = [protagonist, ...targets].filter(Boolean);
@@ -45,7 +58,7 @@ export function indexPossessions(xeno, additionalPairs = []) {
     }
     add(pair.id,actor,target,pair);
   }
-  if (p?.pair) addPair(p.pair);
+  for (const pair of rolePairs(p)) addPair(pair);
   for (const pair of additionalPairs) addPair(pair);
   return {byId,byMember};
 }

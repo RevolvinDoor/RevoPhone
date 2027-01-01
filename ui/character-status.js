@@ -83,10 +83,9 @@ export function characterStatusApp(ctx) {
     const chatKey = api.statusChatKey();
     // An unchanged build can now belong to a different body or be shared with another role.
     const buildSource = (state, person, effective) => {
-      const bodies = possessionBodies(state);
-      const shared = bodies && (person === bodies.target || person === bodies.actor);
+      const bodies = possessionBodies(state,person.id);
       return JSON.stringify([api.statusVisit?.(), person.databaseCurrentBody, effective.currentBody,
-        resolveWear(state,person).body?.itemId, shared ? state.possession.pair?.id || bodies.target.id : null]);
+        resolveWear(state,person).body?.itemId, bodies?.id || null]);
     };
     const sharedLook = ['appearance','bodyBuild'].includes(field);
     const originalBody = sharedLook && buildSource(xeno,entity,view);

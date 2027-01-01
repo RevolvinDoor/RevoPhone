@@ -1,4 +1,5 @@
 import {equippedAbilities} from './abilities.js';
+import {rolePairs} from './possession-groups.js';
 import {STATUS_FIELDS, STATUS_OUTFIT_FIELDS} from './character-status.js';
 import {ORIFICE_SLOTS, VENOM_TYPES, parasiteSiteLabel, getEntity, possessionRoster} from './xeno.js';
 import {parseBoundVoiceRef} from './xeno-voice.js';
@@ -38,8 +39,7 @@ function facts(state, action, payload) {
   };
   const p = state.possession, f = state.fusion;
   if (p.active) put('possession',null,'',{name:p.targetName,mode:p.mode,way:p.entryWay,sync:p.organSync});
-  if (p.pair) {
-    const {actor,target,mode,entryWay} = p.pair;
+  for (const {actor,target,mode,entryWay} of rolePairs(p)) {
     const owner = state.targets.find(e => e.id === actor.id && e.name === actor.name);
     if (owner) put('rolePossession',owner,target.id,{name:target.name,mode,way:entryWay,sync:false,
       actorRoute:actor.routeId,targetRoute:target.routeId});
@@ -247,7 +247,7 @@ function describe(row,state,roster) {
       if (!actor || !target || actor === target || actor.name !== row.who || target.name !== v.name) return null;
       if (roster && (!roster.some(r => r.id === actor.id && r.routeId === v.actorRoute) ||
           !roster.some(r => r.id === target.id && r.routeId === v.targetRoute))) return null;
-      const pair = state.possession.pair;
+      const pair = rolePairs(state.possession).find(p => p.actor.id === actor.id);
       if (b && (pair?.actor.id !== actor.id || pair.target.id !== target.id ||
           pair.actor.routeId !== b.actorRoute || pair.target.routeId !== b.targetRoute)) return null;
       title = '附身';
