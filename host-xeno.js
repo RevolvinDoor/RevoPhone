@@ -10,6 +10,7 @@ import {activeChatPreset, cleanTagged} from './core/chat.js';
 import {cardRoutes, findRoute, roleTypeOf} from './core/routes.js';
 import {possessionRoster, planRoleBuild, applyRoleBuild, planRoleRule, addRoleRule, planRolePossession, startRolePossession, releaseRolePossession, ensureTarget, writeStoryBody, conflictsWithPair, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
 import {storyVisit, checkVisit} from './core/story-scope.js';
+import {openWornReview} from './core/wardrobe-recognition.js';
 import {possessionWords, roleRuleWords, roleBuildWords} from './core/operation-draft.js';
 import {getActiveChatKey, searchStoryMessages} from './host-tt.js';
 import {buildMallRestockRequest, parseSkinSuitApparel, readEquipmentDrafts} from './core/xeno-restock.js';
@@ -35,6 +36,28 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     return p;
   }
 
+  function localPlanReader(checkPanel, staleMessage) {
+    const visit = storyVisit(backend), revision = backend.revision, swipe = backend.xenoSwipeEpoch;
+    const chatKey = backend.activeChatKey, card = backend.cardKey();
+    const session = backend.xenoChatRecords.get(chatKey)?.sessionId;
+    const chat = context()?.chat;
+    if (!card || !chatKey || chatKey === card+'|default' || !session || !Array.isArray(chat))
+      throw Error('请先打开可识别的正文聊天');
+    const last = chat.at(-1), lastSwipe = last?.swipe_id, length = chat.length;
+    return function current() {
+      checkPanel();
+      checkVisit(backend,visit);
+      const live = context()?.chat;
+      if (databaseOn(backend)) throw Error('此操作仅支持本地角色状态');
+      if (getActiveChatKey(context,card) !== chatKey ||
+          backend.xenoChatRecords.get(chatKey)?.sessionId !== session ||
+          backend.xenoSwipeEpoch !== swipe || live?.length !== length ||
+          live.at(-1) !== last || last?.swipe_id !== lastSwipe || backend.revision !== revision)
+        throw Error(staleMessage);
+      return settings();
+    };
+  }
+
   // Only the phone confirmation holds this closure. Do not expose new write
   // actions to assistant tools or accept projected bodies from the client.
   function openRolePlan(checkPanel, module = 'possession') {
@@ -43,25 +66,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     const body = module === 'body_mod';
     const project = body ? planRoleBuild : cognition ? planRoleRule : planRolePossession;
     const apply = body ? applyRoleBuild : cognition ? addRoleRule : startRolePossession;
-    const visit = storyVisit(backend), revision = backend.revision, swipe = backend.xenoSwipeEpoch;
-    const chatKey = backend.activeChatKey, card = backend.cardKey();
-    const session = backend.xenoChatRecords.get(chatKey)?.sessionId;
-    const chat = context()?.chat;
-    if (!card || !chatKey || chatKey === card+'|default' || !session || !Array.isArray(chat))
-      throw Error('请先打开可识别的正文聊天');
-    const last = chat.at(-1), lastSwipe = last?.swipe_id, length = chat.length;
-    function current() {
-      checkPanel();
-      checkVisit(backend,visit);
-      const live = context()?.chat;
-      if (databaseOn(backend)) throw Error('角色间操作仅支持本地角色状态');
-      if (getActiveChatKey(context,card) !== chatKey ||
-          backend.xenoChatRecords.get(chatKey)?.sessionId !== session ||
-          backend.xenoSwipeEpoch !== swipe || live?.length !== length ||
-          live.at(-1) !== last || last?.swipe_id !== lastSwipe || backend.revision !== revision)
-        throw Error('正文、角色或装备状态已变化，请重新选择发动者和目标');
-      return settings();
-    }
+    const current = localPlanReader(checkPanel,'正文、角色或装备状态已变化，请重新选择发动者和目标');
     const initial = current();
     const activeId = initial.xeno.possession.pair?.id;
     if (module === 'possession' && activeId) return {activeId, release(fakeMemory) {
@@ -528,6 +533,8 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
 
   return {
     openRolePlan,
+    openWornReview: (checkPanel, wearerId) =>
+      openWornReview(localPlanReader(checkPanel,'正文、角色或穿戴状态已变化，请重新识别'),wearerId),
     readWornClothes,
     insightRecommend,
     syncFromStory,
