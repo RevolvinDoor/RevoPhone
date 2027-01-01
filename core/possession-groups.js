@@ -62,3 +62,68 @@ export function indexPossessions(xeno, additionalPairs = []) {
   for (const pair of additionalPairs) addPair(pair);
   return {byId,byMember};
 }
+
+// A recomputed swipe describes the live bodies for status history. Keep the
+// original relationship keys separately if recomputation would replace them.
+function possessionOrigin(session) {
+  if (!session?.possession) return null;
+  const person = e => [e.id,e.name,e.originalBody || '',e.currentBody || '',e.databaseCurrentBody || ''];
+  try {
+    return [...indexPossessions(session).byId.values()].map(({id,actor,target,pair}) =>
+      [id,person(actor),person(target),pair?.actor.routeId || '',pair?.target.routeId || '']);
+  } catch {
+    // A malformed legacy record cannot authorize a write to a current group.
+    return null;
+  }
+}
+
+export function replayPossessions(current, snapshot, verified) {
+  const live = possessionOrigin(current);
+  const recorded = snapshot?.possessionOrigin;
+  const prior = recorded ? recorded.groups : possessionOrigin(snapshot);
+  const valid = groups => Array.isArray(groups) && groups.every(g => Array.isArray(g) && g[0] &&
+    [g[1],g[2]].every(p => Array.isArray(p) && p[0]));
+  const known = verified && !recorded?.unknown && valid(prior) && valid(live);
+  const old = valid(prior) ? prior : [];
+  const now = live || [];
+  const ids = new Set(), names = new Set();
+  function protect(id,name) {
+    if (id) ids.add(id);
+    if (name) names.add(name);
+  }
+  function excludeUnresolved(session) {
+    const p = session?.possession;
+    if (p?.active) {
+      protect('__protagonist__',session.protagonist?.name);
+      protect(p.playerLink?.targetId,p.targetName);
+    }
+    for (const pair of [p?.pair,...(Array.isArray(p?.extraPairs) ? p.extraPairs : [])]) {
+      for (const ref of [pair?.actor,pair?.target]) protect(ref?.id,ref?.name);
+    }
+  }
+  if (recorded?.unknown) {
+    if (Array.isArray(recorded.ids)) for (const id of recorded.ids) protect(id);
+    if (Array.isArray(recorded.names)) for (const name of recorded.names) protect(null,name);
+  }
+  if (!valid(prior)) excludeUnresolved(snapshot);
+  if (!live) excludeUnresolved(current);
+  function excludeChanged(groups, others) {
+    const keys = new Set(others.map(row => JSON.stringify(row)));
+    for (const g of groups) {
+      if (known && keys.has(JSON.stringify(g))) continue;
+      for (const [id,name] of [g[1],g[2]]) protect(id,name);
+    }
+  }
+  excludeChanged(old,now);
+  excludeChanged(now,old);
+  // An unverified swipe only records exclusions. Its recomputed relationship
+  // must never authorize a later replay.
+  if (!ids.size && !names.size) return {};
+  for (const entity of [current.protagonist,...current.targets]) {
+    if (ids.has(entity.id) && entity.name) names.add(entity.name);
+  }
+  return {
+    skip: (entity,name) => ids.has(entity?.id) || names.has(entity?.name) || names.has(name) || ids.has(name),
+    origin: known ? {groups:old} : {unknown:true,ids:[...ids],names:[...names]}
+  };
+}

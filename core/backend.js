@@ -1,5 +1,5 @@
 import {toggleAbility} from './abilities.js';
-import {indexPossessions, multiplePossessions, rolePairs} from './possession-groups.js';
+import {indexPossessions, multiplePossessions, replayPossessions, rolePairs} from './possession-groups.js';
 import {changeSkin} from './skin-form.js';
 import {findVnPortrait, normalizeVnPortrait, vnGenerationSnapshot, vnPhotoBindings} from './vn-portraits.js';
 import {databaseOn, databaseView, switchCharacterDatabase, changeCharacterDatabase, queueCharacterChange, stripCurrentCharacterFacts} from './character-database.js';
@@ -1222,7 +1222,7 @@ export class TTSBackend {
         floors[fid] ||= { before: extractXenoSession(databaseOn(this) ? this.cardState().xeno : this.settings.xeno), swipes: {} };
         if (!floors[fid].before) floors[fid].before = extractXenoSession(databaseOn(this) ? this.cardState().xeno : this.settings.xeno);
     }
-    prepareXenoStory(session) {
+    prepareXenoStory(session, skipParticipant) {
         // The story can only rewind fields it can sync. Start from live gear and
         // manual transformations, so old snapshots never equip, trade or undo them.
         const db = databaseOn(this);
@@ -1230,8 +1230,11 @@ export class TTSBackend {
         const source = extractXenoSession(global, true);
         if (session) {
             const prior = [session.protagonist,...(session.targets || [])].filter(Boolean);
-            const groups = source.possession.pair && indexPossessions(source);
+            const skipBaseline = db ? null : replayPossessions(source,session,true).skip;
+            const playerLinked = !db && source.possession.active && !skipBaseline?.(source.protagonist);
+            const groups = (source.possession.pair || playerLinked) && indexPossessions(source);
             for (const entity of [source.protagonist,...source.targets]) {
+                if (skipParticipant?.(entity) || skipBaseline?.(entity)) continue;
                 const bodies = groups && groups.byMember.get(entity.id);
                 const matches = bodies ? prior.filter(e=>e.id===entity.id) : null;
                 const old = bodies ? (matches.length===1 && matches[0]) :
@@ -1244,7 +1247,8 @@ export class TTSBackend {
                 for (const key of fields) {
                     // A swipe can rewind the host's appearance, never the actor's
                     // return snapshot or the manually selected possession.
-                    const borrowed = bodies?.pair && entity === bodies.target && ['gender','appearance','bodyBuild','physiology'].includes(key);
+                    const borrowed = entity === bodies?.target && (['appearance','bodyBuild'].includes(key) ||
+                        (bodies.pair && ['gender','physiology'].includes(key)));
                     if (borrowed && bodies.actor.statusLocks[key]) continue;
                     if (old[key]!==undefined) entity[key] = clone(old[key]);
                     if (borrowed) bodies.actor[key] = entity[key];
@@ -1269,15 +1273,23 @@ export class TTSBackend {
         const fid = String(Number.isInteger(Number(floorId)) ? Number(floorId) : 0);
         const sid = String(Number.isInteger(Number(swipeId)) ? Number(swipeId) : 0);
         const floors = this.getChatFloors();
-        floors[fid] ||= { before: extractXenoSession(databaseOn(this) ? this.cardState().xeno : this.settings.xeno), swipes: {} };
-        if (floors[fid].activeSwipe === sid && floors[fid].texts?.[sid] === messageText) return this.cardState().xeno;
-        if (floors[fid].activeSwipe != null && floors[fid].activeSwipe !== sid) this.#invalidateOperationPreview();
-        const baseSession = floors[fid].before || extractXenoSession(databaseOn(this) ? this.cardState().xeno : this.settings.xeno);
-        const fresh = !databaseOn(this) && !options.replay && floors[fid].activeSwipe == null;
-        const live = fresh ? extractXenoSession(this.settings.xeno) : baseSession;
+        const floor = floors[fid] ||= { before: extractXenoSession(databaseOn(this) ? this.cardState().xeno : this.settings.xeno), swipes: {} };
+        if (!options.replay && !options.following && floor.activeSwipe === sid && floor.texts?.[sid] === messageText) return this.cardState().xeno;
+        if (floor.activeSwipe != null && floor.activeSwipe !== sid) this.#invalidateOperationPreview();
+        const baseSession = floor.before || extractXenoSession(databaseOn(this) ? this.cardState().xeno : this.settings.xeno);
+        const local = !databaseOn(this);
+        const fresh = local && !options.replay && !options.following && floor.activeSwipe == null;
+        // Later floors must build on the preceding replayed result. Their old
+        // snapshots identify the speakers, not the new starting values.
+        const live = fresh || options.following ? extractXenoSession(this.settings.xeno) : baseSession;
         const changed = fresh ? manualChanges(baseSession,live) : new Map();
-        const {xeno:baseXeno} = this.prepareXenoStory(live);
-        const syncOptions = {skipAbilities: !!options.replay, routes: this.routesHere(), protagonistName: options.protagonistName, cardMembers: this.space?.members || []};
+        const prior = floor.swipes?.[sid];
+        const verified = !prior ? fresh : floor.texts?.[sid] === messageText ||
+            (options.edit && floor.activeSwipe === sid);
+        const history = local ? replayPossessions(this.settings.xeno, prior || baseSession, verified) : null;
+        const {xeno:baseXeno} = this.prepareXenoStory(live, history?.skip);
+        const syncOptions = {skipAbilities: !!options.replay, skipParticipant:history?.skip,
+            routes: this.routesHere(), protagonistName: options.protagonistName, cardMembers: this.space?.members || []};
         const syncStatus = databaseOn(this) || (baseXeno.enabled && baseXeno.autoUpdateTag);
         const finalXeno = syncStatus && messageText
             ? applyXenoUpdateFromText(baseXeno, messageText, syncOptions) || baseXeno
@@ -1290,14 +1302,17 @@ export class TTSBackend {
         }
         // Historical gear may differ from the live player choice on replay.
         // Compare against the actual starting loadout, never offer to undo it as a model change.
-        floors[fid].before = fresh ? live : extractXenoSession(baseXeno);
-        const result = this.saveXenoStory(finalXeno, Boolean(floors[fid].activeSwipe != null || options.replay));
+        const before = fresh ? live : extractXenoSession(baseXeno);
+        const result = this.saveXenoStory(finalXeno, Boolean(floor.activeSwipe != null || options.replay));
         const finish = saved => {
-            floors[fid].swipes ||= {};
-            floors[fid].swipes[sid] = extractXenoSession(saved || finalXeno);
-            floors[fid].texts ||= {};
-            floors[fid].texts[sid] = messageText;
-            floors[fid].activeSwipe = sid;
+            floor.before = before;
+            floor.swipes ||= {};
+            const snapshot = extractXenoSession(saved || finalXeno);
+            if (history?.origin) snapshot.possessionOrigin = history.origin;
+            floor.swipes[sid] = snapshot;
+            floor.texts ||= {};
+            floor.texts[sid] = messageText;
+            floor.activeSwipe = sid;
             this.pruneChatFloors(floors);
             this.persistActiveChatXeno().catch(() => {});
         };
@@ -1313,23 +1328,26 @@ export class TTSBackend {
     /** Recomputes Xeno state when a story floor is edited. */
     rollbackXenoOnEdit(floorId, swipeId = 0, messageText = '', options = {}) {
         if (!this.getChatFloors()[String(floorId)]) return null;
-        return this.replayXenoStory(floorId, swipeId, messageText, options);
+        return this.replayXenoStory(floorId, swipeId, messageText, {...options,edit:true});
     }
     replayXenoStory(floorId, swipeId, messageText, options = {}) {
         const floors = this.getChatFloors();
         const entry = floors[String(floorId)];
         if (!entry?.before) return null;
-        entry.activeSwipe = null;
+        const local = !databaseOn(this);
+        if (!local) entry.activeSwipe = null;
         let result = this.applyXenoFloorReply(floorId, swipeId, messageText, {...options,replay:true});
         const chat = options.chat || [];
-        const following = Object.keys(floors).map(Number).filter(key=>key>Number(floorId));
+        // Local replay reads each original swipe in place, including inactive
+        // alternatives. Only the external storage path uses its legacy rebuild.
+        const following = local ? [] : Object.keys(floors).map(Number).filter(key=>key>Number(floorId));
         const clear = () => { for (const key of following) delete floors[key]; };
         if (result?.then) result = result.then(value=>{clear(); return value;}); else clear();
         for (let index = Number(floorId) + 1; index < chat.length; index++) {
             const message = chat[index];
             if (!message || message.is_user || message.is_system) continue;
             const apply = () => this.applyXenoFloorReply(index,message.swipe_id || 0,message.mes || '',
-                options);
+                local ? {...options,following:true,edit:false} : options);
             result = result?.then ? result.then(apply) : apply();
         }
         return result;

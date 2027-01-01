@@ -1,7 +1,7 @@
 import {copySoulWear, soulWearId, validInstance} from './soul-wear.js';
 import {indexPossessions, multiplePossessions, rolePairs, setRolePairs} from './possession-groups.js';
 import {abilityRule, cleanSource, equippedAbilities, sourceOf, terminalState, toggleAbility} from './abilities.js';
-import {normalizeForm, skinRule, readSkinRow} from './skin-form.js';
+import {normalizeForm, skinRule, readSkinRow, skinOwner} from './skin-form.js';
 import {englishPhotoTags} from './photo-tags.js';
 import {normalizeVnPortrait} from './vn-portraits.js';
 // Core state, status-bar engine, wardrobe/mall catalog logic, and SillyTavern prompt injection for RevoPhone's
@@ -2950,6 +2950,7 @@ export function applyXenoUpdateFromText(state, text, options = {}) {
   if (!matches.length && !/<xeno_organs\b/i.test(source)) return null;
   const next = normalizeXeno(state);
   const routes = Array.isArray(options?.routes) ? options.routes : [];
+  const skip = options.skipParticipant;
   const protNameHint = clip(options?.protagonistName, 80);
   const cardMembers = new Set((Array.isArray(options?.cardMembers) ? options.cardMembers : []).map(n => String(n || '').trim()).filter(Boolean));
   let changed = false;
@@ -2959,10 +2960,12 @@ export function applyXenoUpdateFromText(state, text, options = {}) {
       if (/<\/?tts\b|<\/?xeno_update\b|[<>“”"]/i.test(line)) continue;
       const parts = line.split(/[|｜]/).map(s => s.trim());
       if (parts[0] === '能力状态') {
+        if (skip && (skip(parts[1] === '主角' ? next.protagonist : null,parts[1]) || skip(null,parts[5]))) continue;
         if (!options.skipAbilities) changed = applyAbilityRow(next, parts) || changed;
         continue;
       }
       if (parts[0] === '皮躯形态') {
+        if (skip && skip(skinOwner(next,parts[1]).entity)) continue;
         changed = readSkinRow(next, parts) || changed;
         continue;
       }
@@ -3001,6 +3004,7 @@ export function applyXenoUpdateFromText(state, text, options = {}) {
         || (protNameHint && name === protNameHint)
         || name === '主角';
       if (conflictsWithPair(next,name,matchedRoute,isProt,routes)) continue;
+      if (skip && (skip(isProt ? next.protagonist : null,name) || skip(null,matchedRoute?.name))) continue;
       let ent = null;
       if (isProt) {
         ent = next.protagonist;
@@ -3021,6 +3025,7 @@ export function applyXenoUpdateFromText(state, text, options = {}) {
     const isProt = ['主角', '__protagonist__', next.protagonist.name, protNameHint].filter(Boolean).includes(target)
       || (route && roleTypeOf(route) === 'protagonist');
     if (conflictsWithPair(next,target,route,isProt,routes)) return null;
+    if (skip && (skip(isProt ? next.protagonist : null,target) || skip(null,route?.name))) return null;
     if (isProt) return next.protagonist;
     return next.targets.find(entity => entity.id === target || entity.name === (route?.name || target));
   }, entity => effectiveEntityView(next, entity)) || changed;
