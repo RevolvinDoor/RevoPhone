@@ -2,7 +2,7 @@ import {cleanSource} from './abilities.js';
 import {cardRoutes} from './routes.js';
 import {
   POSSESSION_MODES, FUSION_MODES, PARASITE_MODES,
-  possessionRoster, relationPlayer, validatePossessions
+  possessionRoster, relationPlayer, validatePossessions, projectRoleFusion
 } from './xeno.js';
 
 // Only physical participants of this particular result count. For a layered
@@ -23,6 +23,13 @@ export function bodyControlPriority(protagonist, participants, modeControllerId)
     throw Error('主角身份与结果身体记录不一致');
   // Priority in a dispute is separate from the current mode or a voluntary handoff.
   return {modeControllerId, highestControllerId:member ? member.id : modeControllerId};
+}
+
+function fusionControllerId(fusion,actor,target) {
+  if (!FUSION_MODES.includes(fusion.mode) ||
+      !['目标意志主导','暂时授予目标','使用者主导'].includes(fusion.controller))
+    throw Error('无法识别融合控制状态');
+  return fusion.controller === '使用者主导' ? actor.id : target.id;
 }
 
 // Read one already loaded local chat. No normalization, host creation, storage
@@ -74,13 +81,10 @@ export function readControlRelations({xeno,routes}) {
   const fusion = xeno.fusion;
   if (fusion.active) {
     const target = namedHost(fusion.targetName);
-    if (!FUSION_MODES.includes(fusion.mode) ||
-        !['目标意志主导','暂时授予目标','使用者主导'].includes(fusion.controller))
-      throw Error('无法识别融合控制状态');
     // Display key only. A split followed by a new fusion can reuse it.
     const id = 'legacy-fusion:' + JSON.stringify([slot.id,target.id]);
     add('fusion',id,slot,target,fusion,{kind:'fusion',ownerId:null},
-      fusion.controller === '使用者主导' ? slot.id : target.id,true);
+      fusionControllerId(fusion,slot,target),true);
   }
 
   const {bodyHost,scions} = xeno.parasite;
@@ -97,4 +101,36 @@ export function readControlRelations({xeno,routes}) {
       expanded ? target.id : null,true);
   }
   return {protagonist,relations};
+}
+
+// One ID per proposed relationship, reused on revalidation. The host supplies
+// a live chat/session/swipe reader. No caller-provided ID, controller or
+// recovery values can enter the plan. No relationship is installed here.
+export function prepareRoleFusion(read,{actorId,targetId,mode,abilityKey}) {
+  const id = crypto.randomUUID();
+  const project = () => {
+    const state = read();
+    const {protagonist,relations} = readControlRelations(state);
+    if (relations.length) throw Error('已有附身、融合或寄生，暂不预览叠加形态');
+    const plan = projectRoleFusion(state,{actorId,targetId,mode,abilityKey});
+    const actor = plan.actor.ref, target = plan.target.ref;
+    const control = bodyControlPriority(protagonist,[actor,target],fusionControllerId(plan,actor,target));
+    const relation = {id,kind:'fusion',body:{kind:'fusion',ownerId:null},actor,target,mode,...control,
+      controller:plan.controller,resultingGender:plan.resultingGender,
+      abilitySource:cleanSource(plan.ability),ability:plan.ability,
+      recovery:{actor:plan.actor,target:plan.target}};
+    // Different inputs can produce identical fields (e.g. the same resulting
+    // gender). Compare the inputs too, without adding them to the restore set.
+    const inputs = [actor,target].map(ref => {
+      const e = state.xeno.targets.find(t => t.id === ref.id);
+      return [e.gender,e.statusLocks,e.outfit,e.databaseHomeBody,e.databaseCurrentBody];
+    });
+    return {relation,signature:JSON.stringify([relation,inputs])};
+  };
+  const {relation,signature} = project();
+  return {relation, recheck() {
+    const fresh = project();
+    if (fresh.signature !== signature) throw Error('融合双方的身份、身体或能力已变化，请重新预览');
+    return fresh.relation;
+  }};
 }

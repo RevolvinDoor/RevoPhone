@@ -12,6 +12,7 @@ import {validatePossessions, possessionRoster, planRoleBodyLook, applyRoleBodyLo
 import {storyVisit, checkVisit} from './core/story-scope.js';
 import {multiplePossessions} from './core/possession-groups.js';
 import {preparePossessionChange} from './core/possession-change.js';
+import {prepareRoleFusion} from './core/xeno-control.js';
 import {openWornReview} from './core/wardrobe-recognition.js';
 import {saveWornLink} from './core/wardrobe-binding.js';
 import {NAMESPACE} from './core/state.js';
@@ -72,7 +73,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
   // Only the phone confirmation holds this closure. Do not expose new write
   // actions to assistant tools or accept projected bodies from the client.
   function openRolePlan(checkPanel, module = 'possession') {
-    if (!['possession','cognition_mod','body_mod'].includes(module)) throw Error('请重新选择操作');
+    if (!['possession','cognition_mod','body_mod','fusion'].includes(module)) throw Error('请重新选择操作');
     const cognition = module === 'cognition_mod';
     const body = module === 'body_mod';
     const current = module === 'possession' ? possessionReader(checkPanel)
@@ -88,6 +89,24 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     }};
     const roster = possessionRoster(initial);
     const registered = new Map(roster.map(r => [r.id, JSON.stringify(r)]));
+    function checkRoster(actor,target) {
+      if ([actor,target].some(r => registered.get(r.id) !== JSON.stringify(r)))
+        throw Error('可选角色已变化，请重新选择');
+    }
+    // Preview only. Keep the recovery record private and out of the player's
+    // write path, operation draft and public confirmation actions.
+    if (module === 'fusion') return {roster,readOnly:true,preview(request) {
+      const plan = prepareRoleFusion(() => {
+        if (backend.switchingCharacterStorage) throw Error('角色存储正在切换，请重新打开异构终端');
+        return current();
+      },request);
+      const {id,actor,target,ability,mode,controller,modeControllerId,highestControllerId,resultingGender,recovery} = plan.relation;
+      checkRoster(actor,target);
+      const {currentBody,appearance,bodyBuild} = recovery.actor.after;
+      return {readOnly:true,relationId:id,actorRef:{...actor},targetRef:{...target},ability:structuredClone(ability),mode,
+        controller,modeControllerId,highestControllerId,resultingGender,currentBody,appearance,bodyBuild,
+        recheck() { plan.recheck(); }};
+    }};
     function preview({actorId,targetId,mode,entryWay,abilityKey,rule,field,look,relation,fakeMemory}) {
       const mind = cognition && field!==undefined;
       const memory = mind && field==='fakeMemory';
@@ -97,8 +116,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
       const request = {actorId,targetId,mode,entryWay,abilityKey,rule,field,look,relation,fakeMemory};
       const plan = project(current(),request);
       const {actorRef, targetRef, actor, ability} = plan;
-      if ([actorRef,targetRef].some(r => registered.get(r.id) !== JSON.stringify(r)))
-        throw Error('可选角色已变化，请重新选择');
+      checkRoster(actorRef,targetRef);
       const words = body ? roleBodyLookWords(actorRef.name,targetRef.name,plan.field,plan.text,plan.before,plan.body,ability)
         : memory ? roleMemoryWords(actorRef.name,targetRef.name,plan.text,plan.before,ability)
         : mind ? roleRelationWords(actorRef.name,targetRef.name,plan.player,plan.text,plan.before,ability)

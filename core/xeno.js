@@ -1887,6 +1887,40 @@ export function computeFusionGender(g1, g2) {
   return (g1 === '男' || g1 === '扶她' || g2 === '男' || g2 === '扶她') ? '扶她' : '女';
 }
 
+const initialFusionController = mode => mode === '浅层融合' ? '目标意志主导' : '使用者主导';
+
+// A normal split will need both the original values and the exact values the
+// fusion replaced them with. Never roll back a whole person, outfit or memory.
+export function projectRoleFusion(state,request) {
+  const {xeno} = state, {mode} = request;
+  if (!FUSION_MODES.includes(mode)) throw Error('请明确选择融合状态');
+  if (xeno.fusion.active || xeno.possession.active || xeno.possession.pair || xeno.parasite.active)
+    throw Error('已有附身、融合或寄生，暂不预览叠加形态');
+  const {actorRef,targetRef,actor,target,ability} = resolveRoleAction(state,request,'fusion');
+  requireIndependentRoles(xeno,actor,target);
+  const controller = initialFusionController(mode);
+  const resultingGender = computeFusionGender(actor.gender,target.gender);
+  const result = fusionFields({mode,controller,resultingGender},actor,target);
+  function participant(ref,entity,after) {
+    if (!GENDERS.includes(entity.gender) || entity.livingMount.layers.length || entity.bodySourceAbility ||
+        (entity.databaseCurrentBody && entity.databaseCurrentBody !== entity.databaseHomeBody))
+      throw Error('请先核对「'+ref.name+'」的原身资料和当前身体来源');
+    const locks = entity.statusLocks;
+    if (locks.lowerBodyAppearance || locks.lowerBodyState || ['appearance','bodyBuild'].some(field =>
+        locks[field] && (locks[field].value !== result.actor[field] || locks[field].rawValue !== result.actor[field])))
+      throw Error('「'+ref.name+'」的身体状态有锁定，无法确认融合外观');
+    const before = {};
+    for (const field of Object.keys(after)) {
+      const max = field === 'currentBody' ? 160 : ['changeReason','hostingState'].includes(field) ? 200 : 1000;
+      if (cleanField(after[field],max) !== after[field]) throw Error('融合结果无法完整保存，请核对身体描述长度');
+      before[field] = entity[field];
+    }
+    return {ref,originalBody:entity.originalBody,before,after};
+  }
+  return {mode,controller,resultingGender,ability,
+    actor:participant(actorRef,actor,result.actor), target:participant(targetRef,target,result.target)};
+}
+
 export function xenoStartFusion(state, {targetName, abilityKey, mode = '共存融合', releaseBranch = '正常分离'}) {
   const next = normalizeXeno(state);
   checkPairConflict(next);
@@ -1910,7 +1944,7 @@ export function xenoStartFusion(state, {targetName, abilityKey, mode = '共存�
   next.fusion.targetName = target.name;
   next.fusion.mode = chosenMode;
   next.fusion.resultingGender = resultingGender;
-  next.fusion.controller = chosenMode === '浅层融合' ? '目标意志主导' : '使用者主导';
+  next.fusion.controller = initialFusionController(chosenMode);
   next.fusion.releaseBranch = FUSION_BRANCHES.includes(releaseBranch) ? releaseBranch : '正常分离';
 
   syncFusionEntities(next, target);
@@ -1919,27 +1953,36 @@ export function xenoStartFusion(state, {targetName, abilityKey, mode = '共存�
 }
 
 function syncFusionEntities(next, target) {
-  const f = next.fusion;
-  const fusedName = `融合躯体（${next.protagonist.name} × ${target.name}）`;
-  next.protagonist.currentBody = fusedName;
-  next.protagonist.changeReason = `肉体融合（${f.mode} · ${f.controller}）`;
-  next.protagonist.hostingState = `与${target.name}物理合二为一`;
-  next.protagonist.gender = f.resultingGender;
-  next.protagonist.appearance = `【融合外貌】兼具${target.name}与${next.protagonist.name}的最佳特征（${target.appearance}）`;
-  next.protagonist.bodyBuild = `【融合优化体态】${target.bodyBuild}（胸部更加丰满挺拔、腰臀比更突出、曲线更明显）`;
-  next.protagonist.physiology = f.resultingGender === '扶她'
+  const changes = fusionFields(next.fusion,next.protagonist,target);
+  Object.assign(next.protagonist,changes.actor);
+  Object.assign(target,changes.target);
+}
+
+// Keep the two write sets explicit. The preview uses these same values on
+// detached records and never enters the player's start/release actions.
+function fusionFields(f, actor, target) {
+  const actorFields = {}, targetFields = {};
+  const fusedName = `融合躯体（${actor.name} × ${target.name}）`;
+  actorFields.currentBody = fusedName;
+  actorFields.changeReason = `肉体融合（${f.mode} · ${f.controller}）`;
+  actorFields.hostingState = `与${target.name}物理合二为一`;
+  actorFields.gender = f.resultingGender;
+  actorFields.appearance = `【融合外貌】兼具${target.name}与${actor.name}的最佳特征（${target.appearance}）`;
+  actorFields.bodyBuild = `【融合优化体态】${target.bodyBuild}（胸部更加丰满挺拔、腰臀比更突出、曲线更明显）`;
+  actorFields.physiology = f.resultingGender === '扶她'
     ? `【融合扶她构造】同时具备极致敏感的女性腔道与雄伟扶她肉棒（${target.physiology}）`
     : `【融合女性构造】${target.physiology}`;
 
-  target.currentBody = fusedName;
-  target.changeReason = `被肉体融合中（${f.mode} · 控制权：${f.controller}）`;
-  target.hostingState = f.mode === '浅层融合'
+  targetFields.currentBody = fusedName;
+  targetFields.changeReason = `被肉体融合中（${f.mode} · 控制权：${f.controller}）`;
+  targetFields.hostingState = f.mode === '浅层融合'
     ? '自身意志主导行动（对融合毫无察觉）'
     : f.mode === '共存融合'
     ? '意识清醒，感知身体被融合操控，可在脑海精神交流'
     : f.mode === '完全融合'
     ? '意识陷入沉睡（解除后失去期间记忆）'
     : '意识清醒但坚信融合躯体的一切言行皆出于自身本心';
+  return {actor:actorFields,target:targetFields};
 }
 
 export function xenoSetFusionMode(state, mode) {
