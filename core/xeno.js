@@ -1367,6 +1367,15 @@ function resolveRoleAction(state, {actorId,targetId,abilityKey}, module) {
   return {actorRef,targetRef,actor,target,ability};
 }
 
+function requireIndependentRoles(xeno,actor,target) {
+  const {fusion,parasite} = xeno;
+  const {byMember} = indexPossessions(xeno);
+  const hosts = [fusion.active && fusion.targetName, parasite.bodyHost?.targetName];
+  if ([actor,target].some(e => byMember.has(e.id) || hosts.includes(e.name) || e.hostingState === '原意识沉睡或消散' ||
+      (e.currentBody && e.currentBody !== (e.originalBody || e.name+'的肉体'))))
+    throw Error('请先确认双方均处于独立原身');
+}
+
 // Tail-only skills share the body editor but don't grant general appearance or build changes.
 export const canChangeBodyLook = ability => ability.module === 'body_mod' && /肉体改造|身体改造/.test(ability.name);
 
@@ -1375,12 +1384,7 @@ export function planRoleBodyLook(state, request) {
   const {field} = request;
   if (field !== 'appearance' && field !== 'bodyBuild') throw Error('请重新选择改造项目');
   const label = field === 'appearance' ? '外貌' : '体型';
-  const {fusion,parasite} = state.xeno;
-  const {byMember} = indexPossessions(state.xeno);
-  const hosts = [fusion.active && fusion.targetName, parasite.bodyHost?.targetName];
-  if ([actor,target].some(e => byMember.has(e.id) || hosts.includes(e.name) || e.hostingState === '原意识沉睡或消散' ||
-      (e.currentBody && e.currentBody !== (e.originalBody || e.name+'的肉体'))))
-    throw Error('请先确认双方均处于独立原身');
+  requireIndependentRoles(state.xeno,actor,target);
   if (ability && !canChangeBodyLook(ability)) throw Error('请选择发动者的肉体改造能力');
   if (target.statusLocks[field]) throw Error('请先解锁目标的'+label);
   if (resolveWear(state.xeno,target).body || target.bodySourceAbility)
@@ -1422,6 +1426,43 @@ export function addRoleRule(xeno, {targetRef,actorRef,ability,text}) {
   const cog = target.cognitionState;
   cog.rules.unshift({id:crypto.randomUUID(),text,enabled:true,origin:{actor:actorRef.name,ability:cleanSource(ability)}});
   rebuildCognitionSummary(cog);
+  xeno.cogModTarget = target.name;
+  return xeno;
+}
+
+// relationOverride always describes the target's perception of the player.
+// Pin the player slot (and its role when registered) separately from the caster.
+export function relationPlayer(xeno,routes) {
+  const player = xeno.protagonist;
+  const registered = cardRoutes(routes,xeno.cardKey).filter(r => roleTypeOf(r)==='protagonist');
+  const route = registered[0];
+  if (player.id!=='__protagonist__' || xeno.protagonistCleared || registered.length>1 ||
+      (route && (!route.id || route.name!==player.name))) return null;
+  return {name:player.name,routeId:route?.id || ''};
+}
+
+export const canChangeRelation = ability => ability.module==='cognition_mod' && /认知修改|认知改造|认知覆写/.test(ability.name);
+
+export function planRoleRelation(state,request) {
+  const {actorRef,targetRef,actor,target,ability} = resolveRoleAction(state,request,'cognition_mod');
+  requireIndependentRoles(state.xeno,actor,target);
+  const player = relationPlayer(state.xeno,state.routes);
+  if (!player) throw Error('请先核对当前主角身份');
+  if (ability && !canChangeRelation(ability)) throw Error('请选择发动者的认知修改能力');
+  // The existing equipment source is shared with memories and ordinary rules.
+  if (target.cognitionSourceAbility) throw Error('目标已关联装备认知能力，请先核对原有改造');
+  const text = typeof request.relation==='string' ? request.relation.trim() : '';
+  if (!text || text.length>200) throw Error('请输入 1 至 200 字的对主角关系认知');
+  const before = target.cognitionState.relationOverride;
+  if (text===before) throw Error('目标对主角的关系认知没有变化');
+  return {actorRef,targetRef,player,ability,before,text};
+}
+
+export function applyRoleRelation(xeno,{targetRef,before,text}) {
+  const target = xeno.targets.find(e => e.id===targetRef.id && e.name===targetRef.name);
+  if (!target || target.cognitionState.relationOverride!==before) throw Error('目标或原关系已变化，请重新确认');
+  target.cognitionState.relationOverride = text;
+  rebuildCognitionSummary(target.cognitionState);
   xeno.cogModTarget = target.name;
   return xeno;
 }

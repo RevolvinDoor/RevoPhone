@@ -709,7 +709,10 @@ export function xenoApp(ctx) {
             ${personChoices.map(([k, label]) => `<option value="${esc(k)}" ${targetKey === k ? 'selected' : ''}>${esc(label)}</option>`).join('')}
           </select>
         </div>
-        ${!linked && !api.characterStorage?.().database ? '<button type="button" class="xeno-btn secondary full" data-action="role-rule">指定其他角色发动常识改写</button>' : ''}
+        ${!linked && !api.characterStorage?.().database ? `<div class="xeno-row-controls">
+          <button type="button" class="xeno-btn secondary full" data-action="role-rule">指定其他角色发动常识改写</button>
+          <button type="button" class="xeno-btn secondary full" data-action="role-relation">指定其他角色覆写目标对主角的认知</button>
+        </div>` : ''}
         <p class="xeno-hint">当前修改对象：<b>【${esc(personName)}】角色本身</b>（直接作用于该角色的自我意识、对主角关系认知、常识法则与虚假记忆，不受肉体变更影响）</p>
         <div class="xeno-form-block">
           <label class="xeno-field-inline">
@@ -1034,6 +1037,7 @@ export function xenoApp(ctx) {
     if (act === 'role-build') return chooseRoleAction(ctx,'body_mod');
     if (act === 'role-appearance') return chooseRoleAction(ctx,'body_mod',{bodyField:'appearance'});
     if (act === 'role-rule') return chooseRoleAction(ctx,'cognition_mod');
+    if (act === 'role-relation') return chooseRoleAction(ctx,'cognition_mod',{relation:true});
     if (act === 'group-release') return releaseGroupDialog(ctx,xeno,el.dataset);
     if (act === 'group-add') {
       if (linked || el.dataset.visit !== api.statusVisit()) throw Error('请在原聊天中重新选择附身');

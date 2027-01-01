@@ -1,7 +1,7 @@
 import {esc} from './common.js';
 import {indexPossessions} from '../core/possession-groups.js';
 import {equippedAbilities} from '../core/abilities.js';
-import {POSSESSION_MODES, canChangeBodyLook} from '../core/xeno.js';
+import {POSSESSION_MODES, canChangeBodyLook, canChangeRelation} from '../core/xeno.js';
 
 const option = (value,label) => `<option value="${esc(value)}">${esc(label)}</option>`;
 
@@ -62,11 +62,11 @@ async function saveGroup(ctx,d,plan) {
   }
 }
 
-export function chooseRoleAction(ctx, module, {additional = false, bodyField = 'bodyBuild'} = {}) {
+export function chooseRoleAction(ctx, module, {additional = false, bodyField = 'bodyBuild', relation = false} = {}) {
   const cognition = module === 'cognition_mod';
   const body = module === 'body_mod';
   const bodyLabel = bodyField === 'appearance' ? '外貌' : '体型';
-  const label = body ? bodyLabel+'改造' : cognition ? '常识改写' : '附身';
+  const label = body ? bodyLabel+'改造' : relation ? '关系认知覆写' : cognition ? '常识改写' : '附身';
   const group = additional ? openGroupSession(ctx) : null;
   const session = group ? group.session : ctx.api.openRolePlan(module);
   if (session.activeId) throw Error('附身状态已变化，请重新打开');
@@ -92,7 +92,10 @@ export function chooseRoleAction(ctx, module, {additional = false, bodyField = '
       ${body ? `
       <label class="xeno-field-inline"><span>新${bodyLabel}</span>
         <textarea class="xeno-textarea" rows="3" data-look placeholder="填写目标改造后的${bodyLabel}"></textarea></label>
-      <p class="help-copy">仅修改目标独立原身的${bodyLabel}。确认前会显示原${bodyLabel}和能力来源。${bodyField === 'appearance' ? '长期资料与固定绘图 Tag 保持不变。' : ''}</p>` : cognition ? `
+      <p class="help-copy">仅修改目标独立原身的${bodyLabel}。确认前会显示原${bodyLabel}和能力来源。${bodyField === 'appearance' ? '长期资料与固定绘图 Tag 保持不变。' : ''}</p>` : relation ? `
+      <label class="xeno-field-inline"><span>目标对主角的关系认知</span>
+        <textarea class="xeno-textarea" rows="3" data-relation placeholder="例如：相信主角是多年前的旅伴"></textarea></label>
+      <p class="help-copy">发动者只改写目标对主角的认知。确认时将显示原认知和新内容，保留记忆与常识词条。</p>` : cognition ? `
       <label class="xeno-field-inline"><span>新增常识词条</span>
         <textarea class="xeno-textarea" rows="3" data-rule placeholder="只对所选角色本人新增一条规则"></textarea></label>
       <p class="help-copy">只新增本条规则，保留已有词条、对主角的认知和记忆。</p>` : `
@@ -113,7 +116,8 @@ export function chooseRoleAction(ctx, module, {additional = false, bodyField = '
       if (actor.value === target.value) target.value = '';
       for (const o of target.options) o.disabled = o.hasAttribute('data-occupied') || (!!o.value && o.value === actor.value);
       const entity = group && actor.value === state.protagonist.id ? state.protagonist : state.targets.find(e => e.id === actor.value);
-      const abilities = entity ? equippedAbilities(state,entity).filter(a => a.module === module && (!body || canChangeBodyLook(a))) : [];
+      const abilities = entity ? equippedAbilities(state,entity).filter(a => a.module === module &&
+        (!body || canChangeBodyLook(a)) && (!relation || canChangeRelation(a))) : [];
       source.innerHTML = option('terminal','异构终端') + abilities.map(a => option(a.key,a.itemName+' · '+a.name)).join('');
       source.disabled = !entity;
     }
@@ -131,6 +135,7 @@ export function chooseRoleAction(ctx, module, {additional = false, bodyField = '
       const plan = session.preview({action:'start',actorId:actor.value,targetId:target.value,
         entryWay:find('way')?.value,mode:find('mode')?.value,rule:find('rule')?.value,
         ...(body && {field:bodyField,look:find('look').value}),
+        ...(relation && {field:'relationOverride',relation:find('relation').value}),
         abilityKey:source.value === 'terminal' ? null : source.value});
       if (group) {
         const summary = find('summary');
@@ -158,6 +163,7 @@ export function chooseRoleAction(ctx, module, {additional = false, bodyField = '
       if (!await ctx.confirm(plan.actorRef.name+' → '+plan.targetRef.name+' · 确认'+label+'？',details.join('。\n'))) return;
       plan.confirm();
       const result = body ? ' 已改造 '+plan.targetRef.name+' 的'+bodyLabel
+        : relation ? ' 已覆写 '+plan.targetRef.name+' 对主角的关系认知'
         : cognition ? ' 已为 '+plan.targetRef.name+' 添加常识词条' : ' 已附身 '+plan.targetRef.name;
       ctx.notify(plan.actorRef.name+result+'，可在「输出到正文」中预览');
     } catch (error) { ctx.notify(error.message,{error:true}); }

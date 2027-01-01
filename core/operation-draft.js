@@ -1,7 +1,7 @@
 import {equippedAbilities} from './abilities.js';
 import {rolePairs} from './possession-groups.js';
 import {STATUS_FIELDS, STATUS_OUTFIT_FIELDS} from './character-status.js';
-import {ORIFICE_SLOTS, VENOM_TYPES, parasiteSiteLabel, getEntity, possessionRoster} from './xeno.js';
+import {ORIFICE_SLOTS, VENOM_TYPES, parasiteSiteLabel, getEntity, possessionRoster, relationPlayer} from './xeno.js';
 import {parseBoundVoiceRef} from './xeno-voice.js';
 
 // Only player actions can start an entry. Store the first value and the latest value,
@@ -143,6 +143,8 @@ export function mergeOperation(rows,operation,state) {
     }
     if (action==='roleBodyLook' && type==='profile' && field===payload.field && id===payload.id)
       row.bodyOrigin = payload.origin;
+    if (action==='roleRelation' && type==='mind' && field==='关系认知' && id===payload.id)
+      row.relationOrigin = payload.origin;
     if (action==='addRoleRule' && type==='rule' && after && id===payload.targetRef.id) {
       const rule = people.get(id).cognitionState.rules.find(r => r.text === field && r.enabled);
       row.ruleOrigin = {...payload.actorRef,targetRoute:payload.targetRef.routeId,ruleId:rule.id};
@@ -201,22 +203,28 @@ export function roleRuleWords(actor,target,text,ability) {
     more:'来源：'+(ability ? ability.itemName+' · '+ability.name : '异构终端')};
 }
 
+export function roleRelationWords(actor,target,player,text,before,ability) {
+  const who = player.name && player.name!=='主角' ? '主角（'+player.name+'）' : '主角';
+  return {text:actor+'将'+target+'对'+who+'的关系认知改为「'+text+'」',
+    more:join(['原认知：'+(before || '未覆写'),'来源：'+(ability ? ability.itemName+' · '+ability.name : '异构终端')])};
+}
+
 export function roleBodyLookWords(actor,target,field,text,before,body,ability) {
   const label = field === 'appearance' ? '外貌' : '体型';
   return {text:actor+'将'+target+'的'+label+'改为「'+text+'」',
     more:join(['当前身体：'+body,'原'+label+'：'+(before || '未记录'),'来源：'+(ability ? ability.itemName+' · '+ability.name : '异构终端')])};
 }
 
-export const explicitRoleRow = row => row.type === 'rolePossession' || !!row.ruleOrigin || !!row.bodyOrigin;
+export const explicitRoleRow = row => row.type === 'rolePossession' || !!row.ruleOrigin || !!row.bodyOrigin || !!row.relationOrigin;
 
-function describe(row,state,roster) {
+function describe(row,state,roster,routes) {
   const {type,field,before:a,after:b,used} = row;
   const who = row.id===state.protagonist.id ? '我' : state.targets.find(e=>e.id===row.id)?.name || row.who;
   const v = b || a;
   const item = key=>state.items.find(i=>i.id===key);
   const label = names[field] || field;
   let title, text, more = '';
-  const origin = row.ruleOrigin || row.bodyOrigin;
+  const origin = row.ruleOrigin || row.bodyOrigin || row.relationOrigin;
   if (origin) {
     if (!state.targets.some(e => e.id === origin.id && e.name === origin.name)) return null;
     if (roster && (!roster.some(r => r.id === origin.id && r.routeId === origin.routeId) ||
@@ -292,7 +300,19 @@ function describe(row,state,roster) {
       else text = a?.owned ? '我从衣柜移除了'+b.name : '我把'+b.name+'上架到了商城';
       if (b) more = itemDetails(item(field));
       break;
-    case 'mind': title='认知修改'; text=b ? who+'的'+field+'变为「'+b+'」' : who+'的'+field+'修改已解除'; break;
+    case 'mind': {
+      title = '认知修改';
+      if (!row.relationOrigin) {
+        text=b ? who+'的'+field+'变为「'+b+'」' : who+'的'+field+'修改已解除';
+        break;
+      }
+      const player = routes && relationPlayer(state,routes);
+      const target = state.targets.find(e => e.id===row.id && e.name===row.who);
+      if (!player || player.name!==origin.player?.name || player.routeId!==origin.player?.routeId ||
+          field!=='关系认知' || !b || target?.cognitionState.relationOverride!==b) return null;
+      ({text,more} = roleRelationWords(origin.name,who,player,b,a,origin.source));
+      break;
+    }
     case 'rule': {
       title = '认知规则';
       if (!origin) { text=who+(b?'开始遵循':'不再遵循')+'「'+field+'」'; break; }
@@ -332,7 +352,7 @@ export function previewOperations(rows,state,routes) {
   const equipped = new Set(rows.flatMap(row=>row.type==='layers' ? (row.after || []).map(l=>l.id)
     : [row.used?.id,row.type==='outfit' && row.after?.id]));
   return [...rows].sort((a,b)=>Number(acquired(b))-Number(acquired(a))).map(row=>{
-    const line = describe(row,state,roster);
+    const line = describe(row,state,roster,routes);
     if (line && acquired(row) && equipped.has(row.field)) line.detail = line.brief;
     return line;
   }).filter(Boolean);
