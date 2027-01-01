@@ -559,7 +559,9 @@ export function normalizeXeno(raw) {
       targetName: clip(raw.fusion?.targetName, 80),
       mode: FUSION_MODES.includes(raw.fusion?.mode) ? raw.fusion.mode : '共存融合',
       resultingGender: GENDERS.includes(raw.fusion?.resultingGender) ? raw.fusion.resultingGender : '扶她',
-      controller: raw.fusion?.controller === '暂时授予目标' ? '暂时授予目标' : '使用者主导',
+      // Shallow fusion starts under the target's control, but a manual handoff can change it.
+      controller: raw.fusion?.mode === '浅层融合' && raw.fusion.controller === '目标意志主导'
+        ? '目标意志主导' : raw.fusion?.controller === '暂时授予目标' ? '暂时授予目标' : '使用者主导',
       bodyOptimization: clip(raw.fusion?.bodyOptimization, 500) || base.fusion.bodyOptimization,
       releaseBranch: FUSION_BRANCHES.includes(raw.fusion?.releaseBranch) ? raw.fusion.releaseBranch : '正常分离'
     },
