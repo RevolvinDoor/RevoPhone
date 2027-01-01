@@ -1160,7 +1160,7 @@ export class TTSBackend {
         if (!databaseOn(this)) await loadSoulWear(this, next.xeno, record);
         if (this.closed || epoch !== this.xenoChatEpoch || this.deletedXenoChats?.has(nextKey)) return null;
         const restored = sessionToApply && record.chatKey === nextKey && sessionToApply.cardKey === cardKey && !databaseOn(this)
-            ? recoverWornSession(next.xeno, sessionToApply) : sessionToApply;
+            ? recoverWornSession(next.xeno, sessionToApply, next.routes) : sessionToApply;
         next.xeno = syncXenoWithRoutes(mergeXenoSession(next.xeno, restored, cardKey), cardRoutes(next.routes, cardKey), cardKey);
         await this.loadSoulSnapshot(record, nextKey, {hasHistory, current: () => !this.closed && epoch === this.xenoChatEpoch && !this.deletedXenoChats?.has(nextKey)});
         if (this.closed || epoch !== this.xenoChatEpoch || this.deletedXenoChats?.has(nextKey)) return null;
@@ -1174,7 +1174,9 @@ export class TTSBackend {
         }
         this.save(next,undefined,loadingChatSession);
         this.roleInitContext = {key: cardKey, userName, narratorName};
-        if (restored !== sessionToApply) this.notify('部分识别衣物未能核对衣柜单品，已保留原穿戴文字，请重新识别');
+        if (restored !== sessionToApply) this.notify(incomingPair
+            ? '部分单品与衣柜或原栏位不符，已解除失效绑定并保留穿戴文字。融合双方可在正常分离后重新核对穿戴'
+            : '部分识别衣物未能核对衣柜单品，已保留原穿戴文字，请重新识别');
         if (!record) this.initializeCardRoles(userName, narratorName, {force: true});
         await this.persistActiveChatXeno(nextKey);
         this.emit('xeno', { xeno: clone(this.cardState().xeno) });

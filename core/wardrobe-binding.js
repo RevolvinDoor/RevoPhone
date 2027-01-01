@@ -2,6 +2,7 @@ import {STATUS_OUTFIT_FIELDS} from './character-status.js';
 import {extractXenoSession, itemOccupant, resolveWear, xenoRegisterItem} from './xeno.js';
 import {sameVisit, storyVisit} from './story-scope.js';
 import {requireSeparateBody} from './fusion-scope.js';
+import {readControlRelations} from './xeno-control.js';
 
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 const stale = () => Error('穿戴或聊天存档已变化，请重新打开衣柜核对');
@@ -24,25 +25,46 @@ function outfits(xeno, {wearer, slot, text, item}, unlink) {
   return copies.map(e => e.outfit);
 }
 
-// The reserved ID is the recovery marker. The original description stays
-// alongside it in the same IDB transaction. Never mint an item from a chat file.
+// A shared item can change slots in another chat while these two people
+// cannot edit their outfits until separation. Only extend recovery to the
+// exact members of the incoming chat's independent fusion.
+function fusedWearers(session,routes) {
+  const pair = session.fusion?.pair;
+  if (!pair || pair.cardKey !== session.cardKey) return [];
+  try {
+    const {relations} = readControlRelations({xeno:session,routes});
+    const [group] = relations;
+    if (relations.length === 1 && group.kind === 'fusion' && group.id === pair.id)
+      return [group.actor,group.target];
+  } catch { /* No extra recovery on ambiguous identities or bodies. */ }
+  return [];
+}
+
+// Keep the chat's own description, pose and lock. Never move an item to a
+// different slot, mint it from a chat file or change the shared catalog.
 // Run before normalizeXeno, which otherwise erases text for a dangling ID.
-export function recoverWornSession(xeno, session) {
+export function recoverWornSession(xeno, session, routes) {
+  const members = fusedWearers(session,routes);
   let result = session;
   for (const group of ['protagonist','targets','targetPool']) {
     const people = group === 'protagonist' ? [session.protagonist] : session[group];
     if (!Array.isArray(people)) continue;
     for (const [index,e] of people.entries()) {
+      const fused = group !== 'protagonist' && members.some(ref => ref.id === e?.id && ref.name === e.name);
       for (const slot of STATUS_OUTFIT_FIELDS) {
-        const field = slot+'ItemId', id = e?.outfit?.[field];
-        if (typeof id !== 'string' || !registrationId.test(id)) continue;
+        const field = slot+'ItemId', lock = e?.statusLocks?.[slot];
+        // enforceStatusLocks reapplies the locked binding on every load.
+        const id = fused && typeof lock?.value === 'string' ? lock.itemId : e?.outfit?.[field];
+        if (!id || typeof id !== 'string') continue;
+        const registered = registrationId.test(id);
+        if (!registered && !fused) continue;
         const matches = xeno.items.filter(i => i.id === id);
         const item = matches[0];
-        if (matches.length === 1 && item.owned && item.source === 'crafted' &&
+        if (matches.length === 1 && item.owned && (!registered || item.source === 'crafted') &&
             item.category === 'apparel' && item.slot === slot && !xeno.deletedItemIds.includes(id)) continue;
         if (result === session) result = structuredClone(session);
         const copy = group === 'protagonist' ? result.protagonist : result[group][index];
-        copy.outfit[field] = '';
+        if (copy.outfit?.[field] === id) copy.outfit[field] = '';
         if (copy.statusLocks?.[slot]?.itemId === id) copy.statusLocks[slot].itemId = '';
       }
     }
