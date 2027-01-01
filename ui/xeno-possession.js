@@ -1,7 +1,7 @@
 import {esc} from './common.js';
 import {indexPossessions} from '../core/possession-groups.js';
 import {equippedAbilities} from '../core/abilities.js';
-import {POSSESSION_MODES, canChangeBodyLook, canChangeRelation} from '../core/xeno.js';
+import {POSSESSION_MODES, canChangeBodyLook, canChangeCognition} from '../core/xeno.js';
 
 const option = (value,label) => `<option value="${esc(value)}">${esc(label)}</option>`;
 
@@ -62,11 +62,12 @@ async function saveGroup(ctx,d,plan) {
   }
 }
 
-export function chooseRoleAction(ctx, module, {additional = false, bodyField = 'bodyBuild', relation = false} = {}) {
+export function chooseRoleAction(ctx, module, {additional = false, bodyField = 'bodyBuild', mindField} = {}) {
   const cognition = module === 'cognition_mod';
+  const relation = mindField === 'relationOverride', memory = mindField === 'fakeMemory';
   const body = module === 'body_mod';
   const bodyLabel = bodyField === 'appearance' ? '外貌' : '体型';
-  const label = body ? bodyLabel+'改造' : relation ? '关系认知覆写' : cognition ? '常识改写' : '附身';
+  const label = body ? bodyLabel+'改造' : relation ? '关系认知覆写' : memory ? '虚假记忆植入' : cognition ? '常识改写' : '附身';
   const group = additional ? openGroupSession(ctx) : null;
   const session = group ? group.session : ctx.api.openRolePlan(module);
   if (session.activeId) throw Error('附身状态已变化，请重新打开');
@@ -95,7 +96,10 @@ export function chooseRoleAction(ctx, module, {additional = false, bodyField = '
       <p class="help-copy">仅修改目标独立原身的${bodyLabel}。确认前会显示原${bodyLabel}和能力来源。${bodyField === 'appearance' ? '长期资料与固定绘图 Tag 保持不变。' : ''}</p>` : relation ? `
       <label class="xeno-field-inline"><span>目标对主角的关系认知</span>
         <textarea class="xeno-textarea" rows="3" data-relation placeholder="例如：相信主角是多年前的旅伴"></textarea></label>
-      <p class="help-copy">发动者只改写目标对主角的认知。确认时将显示原认知和新内容，保留记忆与常识词条。</p>` : cognition ? `
+      <p class="help-copy">发动者只改写目标对主角的认知。确认时将显示原认知和新内容，保留记忆与常识词条。</p>` : memory ? `
+      <label class="xeno-field-inline"><span>新的虚假记忆</span>
+        <textarea class="xeno-textarea" rows="3" data-memory maxlength="600"></textarea></label>
+      <p class="help-copy">确认后替换目标虚假记忆栏的原内容（可能含旧档记忆）。独立保存的附身脱离记忆、关系认知和常识词条会保留。</p>` : cognition ? `
       <label class="xeno-field-inline"><span>新增常识词条</span>
         <textarea class="xeno-textarea" rows="3" data-rule placeholder="只对所选角色本人新增一条规则"></textarea></label>
       <p class="help-copy">只新增本条规则，保留已有词条、对主角的认知和记忆。</p>` : `
@@ -117,7 +121,7 @@ export function chooseRoleAction(ctx, module, {additional = false, bodyField = '
       for (const o of target.options) o.disabled = o.hasAttribute('data-occupied') || (!!o.value && o.value === actor.value);
       const entity = group && actor.value === state.protagonist.id ? state.protagonist : state.targets.find(e => e.id === actor.value);
       const abilities = entity ? equippedAbilities(state,entity).filter(a => a.module === module &&
-        (!body || canChangeBodyLook(a)) && (!relation || canChangeRelation(a))) : [];
+        (!body || canChangeBodyLook(a)) && (!mindField || canChangeCognition(a,mindField))) : [];
       source.innerHTML = option('terminal','异构终端') + abilities.map(a => option(a.key,a.itemName+' · '+a.name)).join('');
       source.disabled = !entity;
     }
@@ -136,6 +140,7 @@ export function chooseRoleAction(ctx, module, {additional = false, bodyField = '
         entryWay:find('way')?.value,mode:find('mode')?.value,rule:find('rule')?.value,
         ...(body && {field:bodyField,look:find('look').value}),
         ...(relation && {field:'relationOverride',relation:find('relation').value}),
+        ...(memory && {field:'fakeMemory',fakeMemory:find('memory').value}),
         abilityKey:source.value === 'terminal' ? null : source.value});
       if (group) {
         const summary = find('summary');
@@ -163,6 +168,7 @@ export function chooseRoleAction(ctx, module, {additional = false, bodyField = '
       if (!await ctx.confirm(plan.actorRef.name+' → '+plan.targetRef.name+' · 确认'+label+'？',details.join('。\n'))) return;
       plan.confirm();
       const result = body ? ' 已改造 '+plan.targetRef.name+' 的'+bodyLabel
+        : memory ? ' 已为 '+plan.targetRef.name+' 植入虚假记忆'
         : relation ? ' 已覆写 '+plan.targetRef.name+' 对主角的关系认知'
         : cognition ? ' 已为 '+plan.targetRef.name+' 添加常识词条' : ' 已附身 '+plan.targetRef.name;
       ctx.notify(plan.actorRef.name+result+'，可在「输出到正文」中预览');
@@ -179,7 +185,7 @@ export function releaseGroupDialog(ctx,state,{relation,row}) {
       <p>${esc(actorLabel(g.actor))} → ${esc(g.target.name)} · ${esc(g.mode)}</p>
       <p>切入途径：${esc(g.entryWay)} · 能力来源：${esc(sourceLabel(g.abilitySource))}</p>
       <p class="help-copy">${esc(actorLabel(g.actor))} 将回归原身，只对宿主 ${esc(g.target.name)} 结算记忆。其他组保持不变。</p>
-      <label class="xeno-field-inline"><span>写入宿主的虚假记忆（留空使用默认内容）</span>
+      <label class="xeno-field-inline"><span>更新宿主的附身脱离记忆（留空使用默认内容，保留原虚假记忆）</span>
         <textarea class="xeno-textarea" rows="3" maxlength="500"></textarea></label>
       <div class="actions"><button type="button" class="secondary" data-sheet-close>取消</button>
         <button type="button" class="primary" data-release>确认脱离</button></div>

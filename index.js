@@ -655,6 +655,11 @@ function connect(source){
   mallRestock:options=>{check();return xenoHost.mallRestock(options||{});},
   statusHistory:id=>{check();return owner.statusHistory(id,visibleFloorText,context()?.chat);},
   xenoAct:(action,payload)=>{
+   if(action==='applyCognitionMod' && payload?.edit){
+    check();
+    if(!panel?.open || openSpace().key!==owner.cardKey() || getActiveChatKey(context,owner.cardKey())!==owner.activeChatKey)
+     throw Error('聊天已变化，请重新打开认知修改');
+   }
    if(action==='undoStatus' && ['appearance','bodyBuild'].includes(payload?.field)){
     check();
     const {floor,swipe}=payload, message=context()?.chat?.[floor];

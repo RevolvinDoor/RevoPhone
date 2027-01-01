@@ -81,6 +81,7 @@ export function terminalState(state, e, abilities) {
   else if (e.bodySourceAbility) add('肉体改造', e.bodySourceAbility);
   const cog = e.cognitionState;
   if (cog?.relationOverride || cog?.fakeMemory || cog?.rules?.some(r=>r.enabled && !r.origin)) add('认知修改生效中', e.cognitionSourceAbility);
+  if (cog?.possessionMemory) add('附身脱离记忆生效中');
   if (cog?.rules?.some(r=>r.enabled && r.origin)) add('角色间常识改写生效中');
   for (const a of abilities) {
     if (!a.module && a.active) add(a.type + '生效',a);

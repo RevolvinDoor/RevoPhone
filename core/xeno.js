@@ -171,6 +171,9 @@ export function normalizeVoreEntry(raw = {}) {
 }
 
 export function normalizeCognition(raw = {}) {
+  // Existing session and equipment transactions compare snapshots byte for byte.
+  // A character without a settlement must retain the pre-split record shape.
+  const possessionMemory = typeof raw?.possessionMemory==='string' ? clip(raw.possessionMemory,500) : '';
   const rules = Array.isArray(raw?.rules)
     ? raw.rules.slice(0, 30).map(r => ({
         id: clip(r?.id, 80) || crypto.randomUUID(),
@@ -184,7 +187,9 @@ export function normalizeCognition(raw = {}) {
   return {
     relationOverride: clip(raw?.relationOverride, 200),
     rules,
+    // Older saves do not identify who wrote fakeMemory. Never infer its source.
     fakeMemory: clip(raw?.fakeMemory, 600),
+    ...(possessionMemory && {possessionMemory}),
     summary: clip(raw?.summary, 400) || '正常（无修改）'
   };
 }
@@ -918,6 +923,7 @@ export function rebuildCognitionSummary(cog) {
   const activeRules = (cog.rules || []).filter(r => r.enabled && r.text);
   if (activeRules.length) parts.push(`常识改写(${activeRules.length}条)：${activeRules.map(r => r.text).join('；')}`);
   if (cog.fakeMemory) parts.push(`虚假记忆：${cog.fakeMemory}`);
+  if (cog.possessionMemory) parts.push(`附身脱离记忆：${cog.possessionMemory}`);
   cog.summary = parts.length ? parts.join(' ｜ ') : '正常（无修改）';
   return cog.summary;
 }
@@ -1443,27 +1449,37 @@ export function relationPlayer(xeno,routes) {
   return {name:player.name,routeId:route?.id || ''};
 }
 
-export const canChangeRelation = ability => ability.module==='cognition_mod' && /认知修改|认知改造|认知覆写/.test(ability.name);
-
-export function planRoleRelation(state,request) {
-  const {actorRef,targetRef,actor,target,ability} = resolveRoleAction(state,request,'cognition_mod');
-  requireIndependentRoles(state.xeno,actor,target);
-  const player = relationPlayer(state.xeno,state.routes);
-  if (!player) throw Error('请先核对当前主角身份');
-  if (ability && !canChangeRelation(ability)) throw Error('请选择发动者的认知修改能力');
-  // The existing equipment source is shared with memories and ordinary rules.
-  if (target.cognitionSourceAbility) throw Error('目标已关联装备认知能力，请先核对原有改造');
-  const text = typeof request.relation==='string' ? request.relation.trim() : '';
-  if (!text || text.length>200) throw Error('请输入 1 至 200 字的对主角关系认知');
-  const before = target.cognitionState.relationOverride;
-  if (text===before) throw Error('目标对主角的关系认知没有变化');
-  return {actorRef,targetRef,player,ability,before,text};
+export function canChangeCognition(ability,field) {
+  if (ability.module!=='cognition_mod') return false;
+  if (field==='fakeMemory') return /^(认知修改|认知改造|认知覆写)(?:[·・ -]?(?:植入虚假记忆|虚假记忆植入))?$/.test(ability.name);
+  return field==='relationOverride' && /认知修改|认知改造|认知覆写/.test(ability.name);
 }
 
-export function applyRoleRelation(xeno,{targetRef,before,text}) {
+export function planRoleCognition(state,request) {
+  const {actorRef,targetRef,actor,target,ability} = resolveRoleAction(state,request,'cognition_mod');
+  requireIndependentRoles(state.xeno,actor,target);
+  const {field} = request;
+  const memory = field==='fakeMemory';
+  if (!memory && field!=='relationOverride') throw Error('请重新选择认知修改项目');
+  const player = memory ? null : relationPlayer(state.xeno,state.routes);
+  if (!memory && !player) throw Error('请先核对当前主角身份');
+  if (ability && !canChangeCognition(ability,field)) throw Error('请选择发动者的认知修改能力');
+  // The existing equipment source is shared with memories and ordinary rules.
+  if (target.cognitionSourceAbility) throw Error('目标已关联装备认知能力，请先核对原有改造');
+  const input = memory ? request.fakeMemory : request.relation;
+  const text = typeof input==='string' ? input.trim() : '';
+  const limit = memory ? 600 : 200, label = memory ? '虚假记忆' : '对主角的关系认知';
+  if (!text || text.length>limit) throw Error(`请输入 1 至 ${limit} 字的${label}`);
+  const before = target.cognitionState[field];
+  if (text===before) throw Error('目标'+label+'没有变化');
+  return {actorRef,targetRef,player,ability,field,before,text};
+}
+
+export function applyRoleCognition(xeno,{targetRef,field,before,text}) {
   const target = xeno.targets.find(e => e.id===targetRef.id && e.name===targetRef.name);
-  if (!target || target.cognitionState.relationOverride!==before) throw Error('目标或原关系已变化，请重新确认');
-  target.cognitionState.relationOverride = text;
+  if (!target || !['relationOverride','fakeMemory'].includes(field) || target.cognitionState[field]!==before)
+    throw Error('目标或原认知已变化，请重新确认');
+  target.cognitionState[field] = text;
   rebuildCognitionSummary(target.cognitionState);
   xeno.cogModTarget = target.name;
   return xeno;
@@ -1579,8 +1595,7 @@ export function releaseRolePossession(xeno, id, fakeMemory) {
   if (!group?.pair || !group.actor.baseSnapshot)
     throw Error('原附身关系已变化，请重新确认');
   const target = restoreRolePair(xeno,group.pair);
-  target.cognitionState.fakeMemory = possessionMemory(fakeMemory);
-  rebuildCognitionSummary(target.cognitionState);
+  settlePossessionMemory(target, fakeMemory);
   return xeno;
 }
 
@@ -1638,8 +1653,9 @@ export function changePossessionGroup({xeno,routes}, request, newId) {
   return {next,action};
 }
 
-function possessionMemory(text) {
-  return clip(text, 500) || '只觉得刚才是一段自然合理的日常行动或心血来潮，没有任何违和感';
+function settlePossessionMemory(target, text) {
+  target.cognitionState.possessionMemory = clip(text, 500) || '只觉得刚才是一段自然合理的日常行动或心血来潮，没有任何违和感';
+  rebuildCognitionSummary(target.cognitionState);
 }
 
 function endPlayerLink(possession) {
@@ -1773,14 +1789,12 @@ export function xenoReleasePossession(state, fakeMemory = '') {
   if (playerLink && playerLink.actorId !== next.protagonist.id) throw Error('主角身份已变化，请重新确认');
   const present = next.targets.some(t => t.name === targetName && (!playerLink || playerLink.targetId === t.id));
   const target = present ? playerHost(next) : null;
-  const memoryText = possessionMemory(fakeMemory);
 
   if (target) {
     target.changeReason = '正常主导（脱离结算·认知篡改已完成）';
     target.hostingState = '本人意识主导';
     target.physiology = target.physiology.replace(/；【器官同步激活：[^】]*】/g, '');
-    target.cognitionState.fakeMemory = memoryText;
-    rebuildCognitionSummary(target.cognitionState);
+    settlePossessionMemory(target, fakeMemory);
   }
 
   if (next.protagonist.baseSnapshot) {
@@ -2506,12 +2520,29 @@ export function xenoApplyBodyMod(state, {abilityKey, targetKey = '__protagonist_
   return next;
 }
 
-export function xenoApplyCognitionMod(state, {abilityKey, targetKey, relationOverride, fakeMemory, addRule, toggleRuleId, removeRuleId}) {
+export function xenoApplyCognitionMod(state, {abilityKey, targetKey, relationOverride, fakeMemory, possessionMemory, edit, addRule, toggleRuleId, removeRuleId}) {
   const next = normalizeXeno(state);
-  const entity = getEntity(next, targetKey || next.cogModTarget || next.selectedTarget) || next.targets[0] || next.protagonist;
+  const entity = getEntity(next, targetKey || next.cogModTarget || next.selectedTarget);
+  if (!entity) throw Error('认知修改目标已不存在，请重新选择');
+  if (edit) {
+    const ambiguous = targetKey !== '__protagonist__' &&
+      (entity === next.protagonist || next.targets.filter(t => t.name === targetKey).length !== 1);
+    if (ambiguous || entity.id !== edit.id || entity.name !== edit.name || targetKey !== next.cogModTarget ||
+        [next.protagonist,...next.targets].filter(e => e.id === edit.id).length !== 1)
+      throw Error('认知修改目标已变化，请重新选择');
+  }
   const cog = entity.cognitionState;
+  if (edit && (edit.relationOverride !== cog.relationOverride || edit.fakeMemory !== cog.fakeMemory ||
+      edit.possessionMemory !== cog.possessionMemory)) throw Error('认知或记忆已变化，请重新核对');
+  if (possessionMemory !== undefined) {
+    if (!edit || !cog.possessionMemory || typeof possessionMemory !== 'string' || possessionMemory.length > 500)
+      throw Error('请核对原附身脱离记忆，最多 500 字');
+    if (possessionMemory.trim()) cog.possessionMemory = possessionMemory.trim();
+    else delete cog.possessionMemory;
+  }
   const source = sourceOf(next,entity,'cognition_mod',abilityKey);
-  if (!cog.rules.some(r => r.origin && (r.id === toggleRuleId || r.id === removeRuleId)))
+  const settlementOnly = possessionMemory !== undefined && relationOverride === undefined && fakeMemory === undefined;
+  if (!settlementOnly && !cog.rules.some(r => r.origin && (r.id === toggleRuleId || r.id === removeRuleId)))
     entity.cognitionSourceAbility = source;
   if (relationOverride !== undefined) cog.relationOverride = clip(relationOverride, 200);
   if (fakeMemory !== undefined) cog.fakeMemory = clip(fakeMemory, 600);

@@ -9,7 +9,7 @@ function active(entity) {
   const mind = entity.cognitionState;
   return Object.keys(entity.statusLocks || {}).length || entity.livingMount?.layers?.length ||
     STATUS_OUTFIT_FIELDS.some(slot=>entity.outfit?.[slot+'ItemId']) || entity.baseSnapshot || entity.voreStorage?.length ||
-    mind?.fakeMemory || mind?.relationOverride || mind?.rules?.some(r=>r.enabled) ||
+    mind?.fakeMemory || mind?.possessionMemory || mind?.relationOverride || mind?.rules?.some(r=>r.enabled) ||
     (entity.predatorTail && entity.predatorTail!=='none') || ORIFICE_SLOTS.some(([key])=>entity.orificeMods?.[key] && entity.orificeMods[key]!=='常态');
 }
 

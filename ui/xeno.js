@@ -690,6 +690,7 @@ export function xenoApp(ctx) {
     `;
   }
 
+  let cognitionEdit;
   function renderCognitionModModule(xeno) {
     const personChoices = [
       ...xeno.targets.map(t => [t.name, `🧠 角色本身：${t.name}${t.identity ? `（${t.identity}）` : ''}`]),
@@ -700,6 +701,8 @@ export function xenoApp(ctx) {
       : (xeno.selectedTarget || personChoices[0]?.[0] || '__protagonist__');
     const entity = getEntity(xeno, targetKey) || xeno.targets[0] || xeno.protagonist;
     const cog = entity.cognitionState;
+    cognitionEdit = {...api.cognitionEditScope(), id:entity.id, name:entity.name,
+      relationOverride:cog.relationOverride, fakeMemory:cog.fakeMemory, possessionMemory:cog.possessionMemory};
     const personName = entity.name || '当前角色';
     return `
       <div class="xeno-module-card">
@@ -712,6 +715,7 @@ export function xenoApp(ctx) {
         ${!linked && !api.characterStorage?.().database ? `<div class="xeno-row-controls">
           <button type="button" class="xeno-btn secondary full" data-action="role-rule">指定其他角色发动常识改写</button>
           <button type="button" class="xeno-btn secondary full" data-action="role-relation">指定其他角色覆写目标对主角的认知</button>
+          <button type="button" class="xeno-btn secondary full" data-action="role-memory">指定其他角色植入虚假记忆</button>
         </div>` : ''}
         <p class="xeno-hint">当前修改对象：<b>【${esc(personName)}】角色本身</b>（直接作用于该角色的自我意识、对主角关系认知、常识法则与虚假记忆，不受肉体变更影响）</p>
         <div class="xeno-form-block">
@@ -720,11 +724,15 @@ export function xenoApp(ctx) {
             <input type="text" class="xeno-input" id="xeno-cog-relation" value="${esc(cog.relationOverride)}" placeholder="例如：坚信主角是自己绝对服从的唯一主人 / 挚爱丈夫">
           </label>
           <label class="xeno-field-inline">
-            <span>植入虚假记忆</span>
+            <span>虚假记忆（旧档原有记忆保留在此）</span>
             <textarea class="xeno-textarea" id="xeno-cog-memory" rows="2" placeholder="例如：深信自己从小就习惯在主角面前裸露侍奉…">${esc(cog.fakeMemory)}</textarea>
           </label>
+          ${cog.possessionMemory ? `<label class="xeno-field-inline">
+            <span>最近一次附身脱离记忆（独立保存，清空后可移除）</span>
+            <textarea class="xeno-textarea" id="xeno-cog-settlement" rows="2" maxlength="500">${esc(cog.possessionMemory)}</textarea>
+          </label>` : ''}
           <div class="xeno-row-controls">
-            <button type="button" class="xeno-btn primary full" data-action="mod-save-cog" data-target="${esc(targetKey)}">💾 保存对【${esc(personName)}】的关系认知与虚假记忆</button>
+            <button type="button" class="xeno-btn primary full" data-action="mod-save-cog" data-target="${esc(targetKey)}">💾 保存【${esc(personName)}】的关系认知与记忆</button>
           </div>
           <div class="xeno-label">📜 常识改写词条（潜意识法则覆写）</div>
           <div class="xeno-row-controls">
@@ -1037,7 +1045,8 @@ export function xenoApp(ctx) {
     if (act === 'role-build') return chooseRoleAction(ctx,'body_mod');
     if (act === 'role-appearance') return chooseRoleAction(ctx,'body_mod',{bodyField:'appearance'});
     if (act === 'role-rule') return chooseRoleAction(ctx,'cognition_mod');
-    if (act === 'role-relation') return chooseRoleAction(ctx,'cognition_mod',{relation:true});
+    if (act === 'role-relation') return chooseRoleAction(ctx,'cognition_mod',{mindField:'relationOverride'});
+    if (act === 'role-memory') return chooseRoleAction(ctx,'cognition_mod',{mindField:'fakeMemory'});
     if (act === 'group-release') return releaseGroupDialog(ctx,xeno,el.dataset);
     if (act === 'group-add') {
       if (linked || el.dataset.visit !== api.statusVisit()) throw Error('请在原聊天中重新选择附身');
@@ -1096,8 +1105,8 @@ export function xenoApp(ctx) {
         <div class="xeno-sheet-form">
           <p class="help-copy">脱离瞬间将自动触发【认知篡改】，把附身期间的行为修饰为符合目标性格的虚假记忆，同时你的主魂将融合接收 30% 次魂在分离期间的记忆。</p>
           <label class="xeno-field-inline">
-            <span>写入目标的虚假记忆（留空使用默认合理化）</span>
-            <textarea class="xeno-textarea" rows="3" data-fake-mem placeholder="例如：只觉得刚才是一时兴起的自然举动，对主角充满亲近感，毫无违和感…"></textarea>
+            <span>更新宿主的附身脱离记忆（留空使用默认内容，保留原虚假记忆）</span>
+            <textarea class="xeno-textarea" rows="3" maxlength="500" data-fake-mem placeholder="例如：只觉得刚才是一时兴起的自然举动，对主角充满亲近感，毫无违和感…"></textarea>
           </label>
           <div class="actions">
             <button type="button" class="secondary" data-sheet-cancel>取消</button>
@@ -1309,14 +1318,21 @@ export function xenoApp(ctx) {
       return;
     }
     if (act === 'mod-save-cog') {
-      const relationOverride = v.root.querySelector('#xeno-cog-relation')?.value?.trim() ?? '';
-      const fakeMemory = v.root.querySelector('#xeno-cog-memory')?.value?.trim() ?? '';
-      await activate('applyCognitionMod', {
-        targetKey: el.dataset.target || xeno.cogModTarget,
-        relationOverride,
-        fakeMemory
-      });
-      ctx.notify('认知覆写与虚假记忆已保存');
+      const edit = cognitionEdit, targetKey = el.dataset.target;
+      const block = el.closest('.xeno-form-block');
+      const relation = block?.querySelector('#xeno-cog-relation');
+      const memory = block?.querySelector('#xeno-cog-memory');
+      const settlement = block?.querySelector('#xeno-cog-settlement');
+      if (!edit || !targetKey || !v.root.contains(el) || !relation || !memory || (!!edit.possessionMemory !== !!settlement))
+        throw Error('请重新打开认知修改');
+      const changes = {};
+      if (relation.value !== relation.defaultValue) changes.relationOverride = relation.value.trim();
+      if (memory.value !== memory.defaultValue) changes.fakeMemory = memory.value.trim();
+      if (settlement && settlement.value !== settlement.defaultValue) changes.possessionMemory = settlement.value.trim();
+      if (changes.fakeMemory?.length > 600) throw Error('虚假记忆最多 600 字，请缩短后再保存');
+      if (!linked && !Object.keys(changes).length) return ctx.notify('认知与记忆没有变化');
+      await activate('applyCognitionMod', {targetKey, edit, ...changes});
+      ctx.notify('认知与记忆已保存');
       return;
     }
     if (act === 'mod-add-rule') {

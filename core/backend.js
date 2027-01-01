@@ -1556,7 +1556,10 @@ export class TTSBackend {
                     }
                     return xenoApplyBodyMod(xeno, p);
                 }
-                case 'applyCognitionMod': return xenoApplyCognitionMod(xeno, p);
+                case 'applyCognitionMod':
+                    if (p.edit && (!sameVisit(this,p.edit.visit) || this.switchingCharacterStorage ||
+                        p.edit.swipe !== this.xenoSwipeEpoch)) throw Error('聊天或回复已变化，请重新打开认知修改');
+                    return xenoApplyCognitionMod(xeno, p);
                 case 'equipItem': {
                     if (p.visit !== undefined) checkVisit(this,p.visit);
                     if (p.instanceId && !xeno.items.some(i=>i.id===p.itemId && i.instanceId===p.instanceId))
@@ -3758,6 +3761,7 @@ export class TTSBackend {
             storyReport: () => this.storyReport(),
             statusChatKey: () => this.activeChatKey || '',
             statusVisit: () => storyVisit(this),
+            cognitionEditScope: () => ({visit:storyVisit(this), swipe:this.xenoSwipeEpoch}),
             operationCount: () => this.operationCount(),
             reviewOperations: () => this.reviewOperations(),
             discardOperations: (review,key) => this.finishOperations(review,{remove:key}),

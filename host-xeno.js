@@ -8,14 +8,14 @@ import {currentDm} from './core/chats.js';
 import {storyLines} from './core/moments.js';
 import {activeChatPreset, cleanTagged} from './core/chat.js';
 import {cardRoutes, findRoute, roleTypeOf} from './core/routes.js';
-import {validatePossessions, possessionRoster, planRoleBodyLook, applyRoleBodyLook, planRoleRelation, applyRoleRelation, planRoleRule, addRoleRule, planRolePossession, startRolePossession, releaseRolePossession, ensureTarget, writeStoryBody, conflictsWithPair, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
+import {validatePossessions, possessionRoster, planRoleBodyLook, applyRoleBodyLook, planRoleCognition, applyRoleCognition, planRoleRule, addRoleRule, planRolePossession, startRolePossession, releaseRolePossession, ensureTarget, writeStoryBody, conflictsWithPair, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
 import {storyVisit, checkVisit} from './core/story-scope.js';
 import {multiplePossessions} from './core/possession-groups.js';
 import {preparePossessionChange} from './core/possession-change.js';
 import {openWornReview} from './core/wardrobe-recognition.js';
 import {saveWornLink} from './core/wardrobe-binding.js';
 import {NAMESPACE} from './core/state.js';
-import {possessionWords, roleRuleWords, roleRelationWords, roleBodyLookWords} from './core/operation-draft.js';
+import {possessionWords, roleRuleWords, roleRelationWords, roleMemoryWords, roleBodyLookWords} from './core/operation-draft.js';
 import {getActiveChatKey, searchStoryMessages} from './host-tt.js';
 import {buildMallRestockRequest, parseSkinSuitApparel, readEquipmentDrafts} from './core/xeno-restock.js';
 import {evidenceLine} from './core/status-history.js';
@@ -88,29 +88,31 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     }};
     const roster = possessionRoster(initial);
     const registered = new Map(roster.map(r => [r.id, JSON.stringify(r)]));
-    function preview({actorId,targetId,mode,entryWay,abilityKey,rule,field,look,relation}) {
-      const isRelation = cognition && field==='relationOverride';
+    function preview({actorId,targetId,mode,entryWay,abilityKey,rule,field,look,relation,fakeMemory}) {
+      const mind = cognition && field!==undefined;
+      const memory = mind && field==='fakeMemory';
       const [project,apply] = body ? [planRoleBodyLook,applyRoleBodyLook]
-        : isRelation ? [planRoleRelation,applyRoleRelation]
+        : mind ? [planRoleCognition,applyRoleCognition]
         : cognition ? [planRoleRule,addRoleRule] : [planRolePossession,startRolePossession];
-      const request = {actorId,targetId,mode,entryWay,abilityKey,rule,field,look,relation};
+      const request = {actorId,targetId,mode,entryWay,abilityKey,rule,field,look,relation,fakeMemory};
       const plan = project(current(),request);
       const {actorRef, targetRef, actor, ability} = plan;
       if ([actorRef,targetRef].some(r => registered.get(r.id) !== JSON.stringify(r)))
         throw Error('可选角色已变化，请重新选择');
       const words = body ? roleBodyLookWords(actorRef.name,targetRef.name,plan.field,plan.text,plan.before,plan.body,ability)
-        : isRelation ? roleRelationWords(actorRef.name,targetRef.name,plan.player,plan.text,plan.before,ability)
+        : memory ? roleMemoryWords(actorRef.name,targetRef.name,plan.text,plan.before,ability)
+        : mind ? roleRelationWords(actorRef.name,targetRef.name,plan.player,plan.text,plan.before,ability)
         : cognition ? roleRuleWords(actorRef.name,targetRef.name,plan.text,ability)
         : possessionWords(actor.name,actor,null,{name:targetRef.name,mode,way:entryWay,sync:false});
       const expected = JSON.stringify(plan);
-      const options = body || isRelation ? {action:body ? 'roleBodyLook' : 'roleRelation',payload:{id:targetId,field,origin:{...actorRef,
-        targetRoute:targetRef.routeId,...(body ? {body:plan.body} : {player:plan.player}),
+      const options = body || mind ? {action:body ? 'roleBodyLook' : memory ? 'roleMemory' : 'roleRelation',payload:{id:targetId,field,origin:{...actorRef,
+        targetRoute:targetRef.routeId,...(body && {body:plan.body}),...(plan.player && {player:plan.player}),
         source:ability && {name:ability.name,itemName:ability.itemName}}}}
         : cognition ? {action:'addRoleRule',payload:structuredClone({actorRef,targetRef})}
         : {action:'startRolePossession'};
       return {actorRef,targetRef,ability,words, confirm() {
         current();
-        if ((body || isRelation) && backend.switchingCharacterStorage) throw Error('角色存储正在切换，请重新打开异构终端');
+        if ((body || mind) && backend.switchingCharacterStorage) throw Error('角色存储正在切换，请重新打开异构终端');
         return backend.saveXeno(xeno => {
           const fresh = project({xeno,routes:backend.routesHere()},request);
           if (JSON.stringify(fresh) !== expected) throw Error('角色或能力已变化，请重新确认');

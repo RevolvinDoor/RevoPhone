@@ -71,6 +71,7 @@ function facts(state, action, payload) {
     const c = e.cognitionState;
     put('mind',e,'关系认知',c.relationOverride);
     put('mind',e,'记忆',c.fakeMemory);
+    put('mind',e,'附身脱离记忆',c.possessionMemory);
     // Disabled rules have no story effect. Rule UUIDs and display order are irrelevant.
     for (const rule of c.rules) if (rule.enabled) put('rule',e,rule.text,true);
     if (e.predatorTail !== 'none') put('body',e,'捕食尾',tail[e.predatorTail]);
@@ -145,6 +146,8 @@ export function mergeOperation(rows,operation,state) {
       row.bodyOrigin = payload.origin;
     if (action==='roleRelation' && type==='mind' && field==='关系认知' && id===payload.id)
       row.relationOrigin = payload.origin;
+    if (action==='roleMemory' && type==='mind' && field==='记忆' && id===payload.id)
+      row.memoryOrigin = payload.origin;
     if (action==='addRoleRule' && type==='rule' && after && id===payload.targetRef.id) {
       const rule = people.get(id).cognitionState.rules.find(r => r.text === field && r.enabled);
       row.ruleOrigin = {...payload.actorRef,targetRoute:payload.targetRef.routeId,ruleId:rule.id};
@@ -215,7 +218,12 @@ export function roleBodyLookWords(actor,target,field,text,before,body,ability) {
     more:join(['当前身体：'+body,'原'+label+'：'+(before || '未记录'),'来源：'+(ability ? ability.itemName+' · '+ability.name : '异构终端')])};
 }
 
-export const explicitRoleRow = row => row.type === 'rolePossession' || !!row.ruleOrigin || !!row.bodyOrigin || !!row.relationOrigin;
+export function roleMemoryWords(actor,target,text,before,ability) {
+  return {text:actor+'给'+target+'植入虚假记忆「'+text+'」',
+    more:join(['原记忆栏：'+(before || '空'),'来源：'+(ability ? ability.itemName+' · '+ability.name : '异构终端')])};
+}
+
+export const explicitRoleRow = row => row.type === 'rolePossession' || !!row.ruleOrigin || !!row.bodyOrigin || !!row.relationOrigin || !!row.memoryOrigin;
 
 function describe(row,state,roster,routes) {
   const {type,field,before:a,after:b,used} = row;
@@ -224,7 +232,7 @@ function describe(row,state,roster,routes) {
   const item = key=>state.items.find(i=>i.id===key);
   const label = names[field] || field;
   let title, text, more = '';
-  const origin = row.ruleOrigin || row.bodyOrigin || row.relationOrigin;
+  const origin = row.ruleOrigin || row.bodyOrigin || row.relationOrigin || row.memoryOrigin;
   if (origin) {
     if (!state.targets.some(e => e.id === origin.id && e.name === origin.name)) return null;
     if (roster && (!roster.some(r => r.id === origin.id && r.routeId === origin.routeId) ||
@@ -302,6 +310,12 @@ function describe(row,state,roster,routes) {
       break;
     case 'mind': {
       title = '认知修改';
+      if (row.memoryOrigin) {
+        const target = state.targets.find(e => e.id===row.id && e.name===row.who);
+        if (!roster || field!=='记忆' || !b || target?.cognitionState.fakeMemory!==b) return null;
+        ({text,more} = roleMemoryWords(origin.name,who,b,a,origin.source));
+        break;
+      }
       if (!row.relationOrigin) {
         text=b ? who+'的'+field+'变为「'+b+'」' : who+'的'+field+'修改已解除';
         break;
