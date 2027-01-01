@@ -52,7 +52,7 @@ function facts(state, action, payload) {
       ...(site==='back_hulk' && {hulkFutaMode,hulkAppearance})});
   }
 
-  const edit = ['roleBodyBuild','applyBodyMod','editCharacterStatus','undoStatus','useConsumable','buyXenoItem'].includes(action);
+  const edit = ['roleBodyLook','applyBodyMod','editCharacterStatus','undoStatus','useConsumable','buyXenoItem'].includes(action);
   const person = payload.id ? [state.protagonist,...state.targets].find(t=>t.id===payload.id)
     : getEntity(state,payload.targetKey || payload.equipTargetKey || '__protagonist__');
   for (const e of [state.protagonist,...state.targets]) {
@@ -141,7 +141,7 @@ export function mergeOperation(rows,operation,state) {
     if (type==='inventory' && after?.owned && action==='buyXenoItem') {
       row.cost = state.freeShop ? 0 : state.items.find(i=>i.id===field)?.price;
     }
-    if (action==='roleBodyBuild' && type==='profile' && field==='bodyBuild' && id===payload.id)
+    if (action==='roleBodyLook' && type==='profile' && field===payload.field && id===payload.id)
       row.bodyOrigin = payload.origin;
     if (action==='addRoleRule' && type==='rule' && after && id===payload.targetRef.id) {
       const rule = people.get(id).cognitionState.rules.find(r => r.text === field && r.enabled);
@@ -201,9 +201,10 @@ export function roleRuleWords(actor,target,text,ability) {
     more:'来源：'+(ability ? ability.itemName+' · '+ability.name : '异构终端')};
 }
 
-export function roleBuildWords(actor,target,text,before,body,ability) {
-  return {text:actor+'将'+target+'的体型改为「'+text+'」',
-    more:join(['当前身体：'+body,'原体型：'+(before || '未记录'),'来源：'+(ability ? ability.itemName+' · '+ability.name : '异构终端')])};
+export function roleBodyLookWords(actor,target,field,text,before,body,ability) {
+  const label = field === 'appearance' ? '外貌' : '体型';
+  return {text:actor+'将'+target+'的'+label+'改为「'+text+'」',
+    more:join(['当前身体：'+body,'原'+label+'：'+(before || '未记录'),'来源：'+(ability ? ability.itemName+' · '+ability.name : '异构终端')])};
 }
 
 export const explicitRoleRow = row => row.type === 'rolePossession' || !!row.ruleOrigin || !!row.bodyOrigin;
@@ -306,9 +307,9 @@ function describe(row,state,roster) {
       title = type==='body'?'身体改造':label;
       if (row.bodyOrigin) {
         const target = state.targets.find(e => e.id === row.id && e.name === row.who);
-        if (!target || field !== 'bodyBuild' || target.bodyBuild !== b ||
+        if (!target || !['bodyBuild','appearance'].includes(field) || target[field] !== b ||
             (target.currentBody || target.originalBody || target.name+'的肉体') !== origin.body) return null;
-        ({text,more} = roleBuildWords(origin.name,who,b,a,origin.body,origin.source));
+        ({text,more} = roleBodyLookWords(origin.name,who,field,b,a,origin.body,origin.source));
         break;
       }
       text = b ? who+'的'+label+'变为'+b : who+'的'+label+(field==='捕食尾'?'已收回':'恢复原状');

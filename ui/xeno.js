@@ -625,7 +625,10 @@ export function xenoApp(ctx) {
             ${bodyChoices.map(([k, label]) => `<option value="${esc(k)}" ${targetKey === k ? 'selected' : ''}>${esc(label)}</option>`).join('')}
           </select>
         </div>
-        ${!linked && !api.characterStorage?.().database ? '<button type="button" class="xeno-btn secondary full" data-action="role-build">指定其他角色发动体型改造</button>' : ''}
+        ${!linked && !api.characterStorage?.().database ? `<div class="xeno-row-controls">
+          <button type="button" class="xeno-btn secondary full" data-action="role-build">指定其他角色发动体型改造</button>
+          <button type="button" class="xeno-btn secondary full" data-action="role-appearance">指定其他角色发动外貌改造</button>
+        </div>` : ''}
         <p class="xeno-hint">当前改造躯体：<b>${esc(curBodyLabel)}</b>（直接改造该具肉体的性别、外貌、三围、生理构造与丸吞尾/孔洞异化）</p>
         <div class="xeno-form-block">
           <div class="xeno-label">肉体基础性别改造</div>
@@ -1029,11 +1032,12 @@ export function xenoApp(ctx) {
 
     if (act === 'role-possess') return chooseRoleAction(ctx,'possession');
     if (act === 'role-build') return chooseRoleAction(ctx,'body_mod');
+    if (act === 'role-appearance') return chooseRoleAction(ctx,'body_mod',{bodyField:'appearance'});
     if (act === 'role-rule') return chooseRoleAction(ctx,'cognition_mod');
     if (act === 'group-release') return releaseGroupDialog(ctx,xeno,el.dataset);
     if (act === 'group-add') {
       if (linked || el.dataset.visit !== api.statusVisit()) throw Error('请在原聊天中重新选择附身');
-      return chooseRoleAction(ctx,'possession',true);
+      return chooseRoleAction(ctx,'possession',{additional:true});
     }
     if (act === 'poss-return') {
       const {playerLink,targetName} = xeno.possession;
