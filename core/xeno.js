@@ -1356,6 +1356,36 @@ function resolveRoleAction(state, {actorId,targetId,abilityKey}, module) {
   return {actorRef,targetRef,actor,target,ability};
 }
 
+// Tail-only skills share the body editor but don't grant a general build change.
+export const canChangeBuild = ability => ability.module === 'body_mod' && /肉体改造|身体改造/.test(ability.name);
+
+export function planRoleBuild(state, request) {
+  const {actorRef,targetRef,actor,target,ability} = resolveRoleAction(state,request,'body_mod');
+  const {possession,fusion,parasite} = state.xeno;
+  const hosts = [possession.active && possession.targetName, possession.pair?.target.name,
+    fusion.active && fusion.targetName, parasite.bodyHost?.targetName];
+  if ([actor,target].some(e => hosts.includes(e.name) || e.hostingState === '原意识沉睡或消散' ||
+      (e.currentBody && e.currentBody !== (e.originalBody || e.name+'的肉体'))))
+    throw Error('请先确认双方均处于独立原身');
+  if (ability && !canChangeBuild(ability)) throw Error('请选择发动者的肉体改造能力');
+  if (target.statusLocks.bodyBuild) throw Error('请先解锁目标的体型');
+  if (resolveWear(state.xeno,target).body || target.bodySourceAbility)
+    throw Error('目标有身体穿戴或已有装备改造，请先核对当前形态');
+  const text = String(request.build || '').trim();
+  if (!text || cleanField(text,1000) !== text) throw Error('请填写有效的新体型，长度不能超过 1000');
+  if (text === target.bodyBuild) throw Error('目标体型没有变化');
+  return {actorRef,targetRef,ability,text,before:target.bodyBuild,body:target.currentBody || target.originalBody || target.name+'的肉体'};
+}
+
+export function applyRoleBuild(xeno, plan) {
+  const target = xeno.targets.find(e => e.id === plan.targetRef.id && e.name === plan.targetRef.name);
+  if (!target) throw Error('目标已变化，请重新选择');
+  // Only the draft attributes this edit to the actor. Never grant their equipment to the target.
+  writeBodyLook(xeno,target,{bodyBuild:plan.text});
+  xeno.bodyModTarget = target.name;
+  return xeno;
+}
+
 // Only add a new independent rule. Relationship overrides refer to the player,
 // and the target's existing equipment is never the source of another actor's rule.
 export function planRoleRule(state, request) {

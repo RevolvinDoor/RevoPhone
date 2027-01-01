@@ -609,6 +609,7 @@ export function xenoApp(ctx) {
             ${bodyChoices.map(([k, label]) => `<option value="${esc(k)}" ${targetKey === k ? 'selected' : ''}>${esc(label)}</option>`).join('')}
           </select>
         </div>
+        ${!linked && !api.characterStorage?.().database ? '<button type="button" class="xeno-btn secondary full" data-action="role-build">指定其他角色发动体型改造</button>' : ''}
         <p class="xeno-hint">当前改造躯体：<b>${esc(curBodyLabel)}</b>（直接改造该具肉体的性别、外貌、三围、生理构造与丸吞尾/孔洞异化）</p>
         <div class="xeno-form-block">
           <div class="xeno-label">肉体基础性别改造</div>
@@ -1011,6 +1012,7 @@ export function xenoApp(ctx) {
     if (act === 'switch-tab') { linked = null; activeTab = el.dataset.tab; v.refresh(); return; }
 
     if (act === 'role-possess') return chooseRoleAction(ctx,'possession');
+    if (act === 'role-build') return chooseRoleAction(ctx,'body_mod');
     if (act === 'role-rule') return chooseRoleAction(ctx,'cognition_mod');
     if (act === 'role-release') {
       if (el.dataset.pair !== xeno.possession.pair?.id) throw Error('附身关系已变化，请重新选择');

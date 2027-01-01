@@ -52,7 +52,7 @@ function facts(state, action, payload) {
       ...(site==='back_hulk' && {hulkFutaMode,hulkAppearance})});
   }
 
-  const edit = ['applyBodyMod','editCharacterStatus','undoStatus','useConsumable','buyXenoItem'].includes(action);
+  const edit = ['roleBodyBuild','applyBodyMod','editCharacterStatus','undoStatus','useConsumable','buyXenoItem'].includes(action);
   const person = payload.id ? [state.protagonist,...state.targets].find(t=>t.id===payload.id)
     : getEntity(state,payload.targetKey || payload.equipTargetKey || '__protagonist__');
   for (const e of [state.protagonist,...state.targets]) {
@@ -141,6 +141,8 @@ export function mergeOperation(rows,operation,state) {
     if (type==='inventory' && after?.owned && action==='buyXenoItem') {
       row.cost = state.freeShop ? 0 : state.items.find(i=>i.id===field)?.price;
     }
+    if (action==='roleBodyBuild' && type==='profile' && field==='bodyBuild' && id===payload.id)
+      row.bodyOrigin = payload.origin;
     if (action==='addRoleRule' && type==='rule' && after && id===payload.targetRef.id) {
       const rule = people.get(id).cognitionState.rules.find(r => r.text === field && r.enabled);
       row.ruleOrigin = {...payload.actorRef,targetRoute:payload.targetRef.routeId,ruleId:rule.id};
@@ -199,7 +201,12 @@ export function roleRuleWords(actor,target,text,ability) {
     more:'来源：'+(ability ? ability.itemName+' · '+ability.name : '异构终端')};
 }
 
-export const explicitRoleRow = row => row.type === 'rolePossession' || !!row.ruleOrigin;
+export function roleBuildWords(actor,target,text,before,body,ability) {
+  return {text:actor+'将'+target+'的体型改为「'+text+'」',
+    more:join(['当前身体：'+body,'原体型：'+(before || '未记录'),'来源：'+(ability ? ability.itemName+' · '+ability.name : '异构终端')])};
+}
+
+export const explicitRoleRow = row => row.type === 'rolePossession' || !!row.ruleOrigin || !!row.bodyOrigin;
 
 function describe(row,state,roster) {
   const {type,field,before:a,after:b,used} = row;
@@ -208,6 +215,12 @@ function describe(row,state,roster) {
   const item = key=>state.items.find(i=>i.id===key);
   const label = names[field] || field;
   let title, text, more = '';
+  const origin = row.ruleOrigin || row.bodyOrigin;
+  if (origin) {
+    if (!state.targets.some(e => e.id === origin.id && e.name === origin.name)) return null;
+    if (roster && (!roster.some(r => r.id === origin.id && r.routeId === origin.routeId) ||
+        !roster.some(r => r.id === row.id && r.routeId === origin.targetRoute))) return null;
+  }
   switch (type) {
     case 'outfit': {
       const accessory = field==='accessories';
@@ -281,20 +294,23 @@ function describe(row,state,roster) {
     case 'mind': title='认知修改'; text=b ? who+'的'+field+'变为「'+b+'」' : who+'的'+field+'修改已解除'; break;
     case 'rule': {
       title = '认知规则';
-      const origin = row.ruleOrigin;
       if (!origin) { text=who+(b?'开始遵循':'不再遵循')+'「'+field+'」'; break; }
       const target = state.targets.find(e => e.id === row.id && e.name === row.who);
       const rule = target?.cognitionState.rules.find(r => r.id === origin.ruleId && r.text === field && r.enabled);
-      if (!rule || rule.origin?.actor !== origin.name ||
-          !state.targets.some(e => e.id === origin.id && e.name === origin.name)) return null;
-      if (roster && (!roster.some(r => r.id === origin.id && r.routeId === origin.routeId) ||
-          !roster.some(r => r.id === row.id && r.routeId === origin.targetRoute))) return null;
+      if (!rule || rule.origin?.actor !== origin.name) return null;
       ({text,more} = roleRuleWords(origin.name,who,field,rule.origin.ability));
       break;
     }
     case 'body':
     case 'profile':
       title = type==='body'?'身体改造':label;
+      if (row.bodyOrigin) {
+        const target = state.targets.find(e => e.id === row.id && e.name === row.who);
+        if (!target || field !== 'bodyBuild' || target.bodyBuild !== b ||
+            (target.currentBody || target.originalBody || target.name+'的肉体') !== origin.body) return null;
+        ({text,more} = roleBuildWords(origin.name,who,b,a,origin.body,origin.source));
+        break;
+      }
       text = b ? who+'的'+label+'变为'+b : who+'的'+label+(field==='捕食尾'?'已收回':'恢复原状');
       if (a && b) more = '原先为'+a;
       break;
