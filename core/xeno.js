@@ -2352,13 +2352,26 @@ export function renameXenoTarget(state, oldName, newName) {
   }
 }
 
-// A story may call the initiator "使用者". Neither a hint nor a fuzzy
-// voice match may redirect either participant's body update to the player.
-export function conflictsWithPair(state, name, route, isProt) {
-  const ref = rolePairs(state.possession).flatMap(pair => [pair.actor,pair.target])
-    .find(r => r.name === name || r.name === route?.name);
-  if (!ref) return false;
-  return isProt || (route && route.id !== ref.routeId) ||
+// Voice routing may pick the first alias. A body update can affect two people,
+// so require a unique match even when the first route is outside their group.
+export function conflictsWithPair(state, name, route, isProt, routes = []) {
+  const p = state.possession;
+  if (!p?.pair) return false;
+  const refs = rolePairs(p).flatMap(pair => [pair.actor,pair.target]);
+  if (p.active) refs.push({id:p.playerLink?.targetId, name:p.targetName, routeId:p.playerLink?.targetRouteId});
+  const matches = routes.filter(r => r.name === name || r.aliases?.includes(name));
+  if (matches.length > 1 && matches.some(r => refs.some(ref => ref.name === r.name) ||
+      (p.active && roleTypeOf(r) === 'protagonist'))) return true;
+
+  const ref = refs.find(r => r.name === name || r.name === route?.name);
+  if (!ref) {
+    // In a mixed group the player's look also writes through to the host.
+    if (!p.active || !isProt) return false;
+    if (!route) return ![state.protagonist.name,'主角','__protagonist__'].includes(name);
+    return roleTypeOf(route) !== 'protagonist' || (route.name !== name && !route.aliases?.includes(name));
+  }
+  return isProt || !state.targets.some(e => e.id === ref.id && e.name === ref.name) ||
+    (route && (route.id !== ref.routeId || route.name !== ref.name)) ||
     (name !== ref.name && !route?.aliases?.includes(name));
 }
 
@@ -2987,7 +3000,7 @@ export function applyXenoUpdateFromText(state, text, options = {}) {
         || name === next.protagonist.name
         || (protNameHint && name === protNameHint)
         || name === '主角';
-      if (conflictsWithPair(next,name,matchedRoute,isProt)) continue;
+      if (conflictsWithPair(next,name,matchedRoute,isProt,routes)) continue;
       let ent = null;
       if (isProt) {
         ent = next.protagonist;
@@ -3007,7 +3020,7 @@ export function applyXenoUpdateFromText(state, text, options = {}) {
     if (route && roleTypeOf(route) === 'narrator') return null;
     const isProt = ['主角', '__protagonist__', next.protagonist.name, protNameHint].filter(Boolean).includes(target)
       || (route && roleTypeOf(route) === 'protagonist');
-    if (conflictsWithPair(next,target,route,isProt)) return null;
+    if (conflictsWithPair(next,target,route,isProt,routes)) return null;
     if (isProt) return next.protagonist;
     return next.targets.find(entity => entity.id === target || entity.name === (route?.name || target));
   }, entity => effectiveEntityView(next, entity)) || changed;

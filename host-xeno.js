@@ -410,7 +410,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
           const matchedRoute = findRoute(scopedRoutes, name);
           if (matchedRoute && roleTypeOf(matchedRoute) === 'narrator') continue;
           const isProt = (matchedRoute && roleTypeOf(matchedRoute) === 'protagonist') || kind.includes('主角') || name === xeno.protagonist.name || name === userName();
-          if (conflictsWithPair(xeno,name,matchedRoute,isProt)) continue;
+          if (conflictsWithPair(xeno,name,matchedRoute,isProt,scopedRoutes)) continue;
           const ent = isProt ? xeno.protagonist : ensureTarget(xeno, matchedRoute?.name || name);
           if (isProt) {
             xeno.protagonistCleared = false;
