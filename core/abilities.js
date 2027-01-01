@@ -79,7 +79,8 @@ export function terminalState(state, e, abilities) {
   if (e.predatorTail && e.predatorTail !== 'none') add('丸吞尾 · ' + (e.predatorTail === 'deployed' ? '展开' : '隐藏'), e.bodySourceAbility);
   else if (e.bodySourceAbility) add('肉体改造', e.bodySourceAbility);
   const cog = e.cognitionState;
-  if (cog?.relationOverride || cog?.fakeMemory || cog?.rules?.some(r=>r.enabled)) add('认知修改生效中', e.cognitionSourceAbility);
+  if (cog?.relationOverride || cog?.fakeMemory || cog?.rules?.some(r=>r.enabled && !r.origin)) add('认知修改生效中', e.cognitionSourceAbility);
+  if (cog?.rules?.some(r=>r.enabled && r.origin)) add('角色间常识改写生效中');
   for (const a of abilities) {
     if (!a.module && a.active) add(a.type + '生效',a);
     if (sources.has(a.key) && a.tags) tags.push(a.tags);

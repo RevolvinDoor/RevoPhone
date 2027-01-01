@@ -29,7 +29,7 @@ import {vertexSettings} from './vertex.js';
 import {statusHistory,undoStatus} from './status-history.js';
 import {storyBlocks,describeStory} from './story-context.js';
 import {storyVisit,sameVisit,checkVisit} from './story-scope.js';
-import {beginOperation,mergeOperation,previewOperations} from './operation-draft.js';
+import {beginOperation,mergeOperation,previewOperations,explicitRoleRow} from './operation-draft.js';
 import {captureItemVoice, freezeItemVoices} from './xeno.js';
 import {hasComicPage, compileComicPage} from './comic.js';
 import { normalizeEmbed, embedReady, embedTexts } from './embed.js';
@@ -851,10 +851,10 @@ export class TTSBackend {
         }
         const draft = this.operationDraft;
         if (write) {
-            if (draft.some(row => row.type === 'rolePossession')) {
+            if (draft.some(explicitRoleRow)) {
                 const live = this.reviewOperations().rows;
-                if (draft.some(row => row.type === 'rolePossession' && rows?.some(r => r.key === row.key) &&
-                    !live.some(r => r.key === row.key))) throw Error('附身角色已变化，请重新预览');
+                if (draft.some(row => explicitRoleRow(row) && rows?.some(r => r.key === row.key) &&
+                    !live.some(r => r.key === row.key))) throw Error('操作角色已变化，请重新预览');
             }
             // One synchronous handoff. Unavailable or read-only input must not consume the draft.
             this.writingOperations = true;

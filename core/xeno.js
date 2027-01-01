@@ -174,6 +174,9 @@ export function normalizeCognition(raw = {}) {
     ? raw.rules.slice(0, 30).map(r => ({
         id: clip(r?.id, 80) || crypto.randomUUID(),
         text: clip(r?.text, 400),
+        ...(isValidRoleName(r?.origin?.actor) && {origin:{
+          actor:clip(r.origin.actor,80), ability:cleanSource(r.origin.ability)
+        }}),
         enabled: r?.enabled !== false
       })).filter(r => r.text)
     : [];
@@ -1332,31 +1335,64 @@ export function possessionRoster({xeno, routes}) {
   return choices;
 }
 
-// Project only the two participants on detached copies. There is deliberately no
-// player slot, shared anchor list or catalog in the result that could be saved as xeno.
-export function planRolePossession(state, {actorId,targetId,mode,entryWay,abilityKey}) {
+function resolveRoleAction(state, {actorId,targetId,abilityKey}, module) {
   const xeno = state.xeno, roster = possessionRoster(state);
   const actorRef = roster.find(r => r.id === actorId), targetRef = roster.find(r => r.id === targetId);
   if (!actorRef || !targetRef || actorId === targetId) throw Error('请选择两位不同且登记唯一的普通角色');
-  if (!POSSESSION_MODES.includes(mode) || !['近距锁定','灵体游离'].includes(entryWay))
-    throw Error('请重新选择附身方式和模式');
   const actor = xeno.targets.find(e => e.id === actorId), target = xeno.targets.find(e => e.id === targetId);
   const participants = [actor.name,target.name];
-  if (xeno.possession.active || xeno.possession.pair || xeno.fusion.active || xeno.parasite.bodyHost ||
-      xeno.parasite.scions.some(s => participants.includes(s.targetName)) ||
+  if (xeno.parasite.scions.some(s => participants.includes(s.targetName)) ||
       xeno.items.some(item => item.source === 'fusion' && participants.includes(livingTargetName(item))) ||
       [xeno.protagonist,...xeno.targets].some(e => e.voreStorage.some(v => participants.includes(v.preyName))) ||
       [actor,target].some(e => e.baseSnapshot || e.hostingState === '已消融'))
     throw Error('当前形态有冲突，请先核对双方的状态');
-  if (['appearance','bodyBuild'].some(key => actor.statusLocks[key] && actor[key] !== target[key]))
-    throw Error('发动者锁定的外貌或体型与目标不一致，请先核对角色状态');
   // Only an explicit null selects the terminal. A missing equipment key must not
   // silently turn a conditional ability into a direct activation.
   let ability = null;
   if (abilityKey !== null) {
-    ability = equippedAbilities(xeno,actor).find(a => a.key === abilityKey && a.module === 'possession');
-    if (!ability) throw Error('发动者的附身能力已变化，请重新选择');
+    ability = equippedAbilities(xeno,actor).find(a => a.key === abilityKey && a.module === module);
+    if (!ability) throw Error('发动者的装备能力已变化，请重新选择');
   }
+  return {actorRef,targetRef,actor,target,ability};
+}
+
+// Only add a new independent rule. Relationship overrides refer to the player,
+// and the target's existing equipment is never the source of another actor's rule.
+export function planRoleRule(state, request) {
+  const {actorRef,targetRef,actor,target,ability} = resolveRoleAction(state,request,'cognition_mod');
+  const {possession,fusion,parasite} = state.xeno;
+  if ([possession.active && possession.targetName, possession.pair?.target.name,
+       fusion.active && fusion.targetName, parasite.bodyHost?.targetName].includes(actor.name))
+    throw Error('发动者当前受其他形态影响，请先恢复后再发动');
+  const text = String(request.rule || '').trim();
+  const rules = target.cognitionState.rules;
+  if (!text || text.length > 400) throw Error('请输入 1 至 400 字的常识词条');
+  if (rules.some(r => r.text === text)) throw Error('该角色已有相同词条，请在原词条上操作');
+  if (rules.length >= 30) throw Error('该角色的 30 条常识词条已满，请先手动整理');
+  return {actorRef,targetRef,ability,text};
+}
+
+export function addRoleRule(xeno, {targetRef,actorRef,ability,text}) {
+  const target = xeno.targets.find(e => e.id === targetRef.id && e.name === targetRef.name);
+  if (!target) throw Error('受术角色已变化，请重新选择');
+  const cog = target.cognitionState;
+  cog.rules.unshift({id:crypto.randomUUID(),text,enabled:true,origin:{actor:actorRef.name,ability:cleanSource(ability)}});
+  rebuildCognitionSummary(cog);
+  xeno.cogModTarget = target.name;
+  return xeno;
+}
+
+// Project only the two participants on detached copies. There is deliberately no
+// player slot, shared anchor list or catalog in the result that could be saved as xeno.
+export function planRolePossession(state, {actorId,targetId,mode,entryWay,abilityKey}) {
+  const xeno = state.xeno;
+  const {actorRef,targetRef,actor,target,ability} = resolveRoleAction(state,{actorId,targetId,abilityKey},'possession');
+  if (!POSSESSION_MODES.includes(mode) || !['近距锁定','灵体游离'].includes(entryWay))
+    throw Error('请重新选择附身方式和模式');
+  if (xeno.possession.active || xeno.possession.pair || xeno.fusion.active || xeno.parasite.bodyHost)
+    throw Error('当前形态有冲突，请先核对双方的状态');
+  if (['appearance','bodyBuild'].some(key => actor.statusLocks[key] && actor[key] !== target[key]))
+    throw Error('发动者锁定的外貌或体型与目标不一致，请先核对角色状态');
   const possession = {actorId,targetId,targetName:target.name,mode,entryWay,organSync:false,
     abilitySource:sourceOf(xeno,actor,'possession',abilityKey)};
   const [nextActor,nextTarget] = [actor,target].map(e => structuredClone({...e,portraitData:''}));
@@ -2258,8 +2294,10 @@ export function xenoApplyBodyMod(state, {abilityKey, targetKey = '__protagonist_
 export function xenoApplyCognitionMod(state, {abilityKey, targetKey, relationOverride, fakeMemory, addRule, toggleRuleId, removeRuleId}) {
   const next = normalizeXeno(state);
   const entity = getEntity(next, targetKey || next.cogModTarget || next.selectedTarget) || next.targets[0] || next.protagonist;
-  entity.cognitionSourceAbility = sourceOf(next,entity,'cognition_mod',abilityKey);
   const cog = entity.cognitionState;
+  const source = sourceOf(next,entity,'cognition_mod',abilityKey);
+  if (!cog.rules.some(r => r.origin && (r.id === toggleRuleId || r.id === removeRuleId)))
+    entity.cognitionSourceAbility = source;
   if (relationOverride !== undefined) cog.relationOverride = clip(relationOverride, 200);
   if (fakeMemory !== undefined) cog.fakeMemory = clip(fakeMemory, 600);
   if (addRule && clip(addRule, 400)) {

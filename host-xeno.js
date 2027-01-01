@@ -8,9 +8,9 @@ import {currentDm} from './core/chats.js';
 import {storyLines} from './core/moments.js';
 import {activeChatPreset, cleanTagged} from './core/chat.js';
 import {cardRoutes, findRoute, roleTypeOf} from './core/routes.js';
-import {possessionRoster, planRolePossession, startRolePossession, releaseRolePossession, ensureTarget, writeStoryBody, conflictsWithPair, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
+import {possessionRoster, planRoleRule, addRoleRule, planRolePossession, startRolePossession, releaseRolePossession, ensureTarget, writeStoryBody, conflictsWithPair, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
 import {storyVisit, checkVisit} from './core/story-scope.js';
-import {possessionWords} from './core/operation-draft.js';
+import {possessionWords, roleRuleWords} from './core/operation-draft.js';
 import {getActiveChatKey, searchStoryMessages} from './host-tt.js';
 import {buildMallRestockRequest, parseSkinSuitApparel, readEquipmentDrafts} from './core/xeno-restock.js';
 import {evidenceLine} from './core/status-history.js';
@@ -37,7 +37,10 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
 
   // Only the phone confirmation holds this closure. Do not expose new write
   // actions to assistant tools or accept projected bodies from the client.
-  function openPossessionPlan(checkPanel) {
+  function openRolePlan(checkPanel, module = 'possession') {
+    if (!['possession','cognition_mod'].includes(module)) throw Error('请重新选择操作');
+    const cognition = module === 'cognition_mod';
+    const project = cognition ? planRoleRule : planRolePossession;
     const visit = storyVisit(backend), revision = backend.revision, swipe = backend.xenoSwipeEpoch;
     const chatKey = backend.activeChatKey, card = backend.cardKey();
     const session = backend.xenoChatRecords.get(chatKey)?.sessionId;
@@ -49,7 +52,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
       checkPanel();
       checkVisit(backend,visit);
       const live = context()?.chat;
-      if (databaseOn(backend)) throw Error('角色间附身预览仅支持本地角色状态');
+      if (databaseOn(backend)) throw Error('角色间操作仅支持本地角色状态');
       if (getActiveChatKey(context,card) !== chatKey ||
           backend.xenoChatRecords.get(chatKey)?.sessionId !== session ||
           backend.xenoSwipeEpoch !== swipe || live?.length !== length ||
@@ -59,28 +62,31 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     }
     const initial = current();
     const activeId = initial.xeno.possession.pair?.id;
-    if (activeId) return {activeId, release(fakeMemory) {
+    if (!cognition && activeId) return {activeId, release(fakeMemory) {
       current();
       return backend.saveXeno(xeno => releaseRolePossession(xeno,activeId,fakeMemory),
         {action:'releaseRolePossession'});
     }};
     const roster = possessionRoster(initial);
     const registered = new Map(roster.map(r => [r.id, JSON.stringify(r)]));
-    function preview({actorId,targetId,mode,entryWay,abilityKey}) {
-      const request = {actorId,targetId,mode,entryWay,abilityKey};
-      const plan = planRolePossession(current(),request);
+    function preview({actorId,targetId,mode,entryWay,abilityKey,rule}) {
+      const request = {actorId,targetId,mode,entryWay,abilityKey,rule};
+      const plan = project(current(),request);
       const {actorRef, targetRef, actor, ability} = plan;
       if ([actorRef,targetRef].some(r => registered.get(r.id) !== JSON.stringify(r)))
         throw Error('可选角色已变化，请重新选择');
-      const words = possessionWords(actor.name,actor,null,{name:targetRef.name,mode,way:entryWay,sync:false});
+      const words = cognition ? roleRuleWords(actorRef.name,targetRef.name,plan.text,ability)
+        : possessionWords(actor.name,actor,null,{name:targetRef.name,mode,way:entryWay,sync:false});
       const expected = JSON.stringify(plan);
+      const options = cognition ? {action:'addRoleRule',payload:structuredClone({actorRef,targetRef})}
+        : {action:'startRolePossession'};
       return {actorRef,targetRef,ability,words, confirm() {
         current();
         return backend.saveXeno(xeno => {
-          const fresh = planRolePossession({xeno,routes:backend.routesHere()},request);
-          if (JSON.stringify(fresh) !== expected) throw Error('附身双方或能力已变化，请重新确认');
-          return startRolePossession(xeno,fresh);
-        },{action:'startRolePossession'});
+          const fresh = project({xeno,routes:backend.routesHere()},request);
+          if (JSON.stringify(fresh) !== expected) throw Error('角色或能力已变化，请重新确认');
+          return cognition ? addRoleRule(xeno,fresh) : startRolePossession(xeno,fresh);
+        },options);
       }};
     }
     return {roster, preview};
@@ -516,7 +522,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
   }
 
   return {
-    openPossessionPlan,
+    openRolePlan,
     readWornClothes,
     insightRecommend,
     syncFromStory,

@@ -141,6 +141,10 @@ export function mergeOperation(rows,operation,state) {
     if (type==='inventory' && after?.owned && action==='buyXenoItem') {
       row.cost = state.freeShop ? 0 : state.items.find(i=>i.id===field)?.price;
     }
+    if (action==='addRoleRule' && type==='rule' && after && id===payload.targetRef.id) {
+      const rule = people.get(id).cognitionState.rules.find(r => r.text === field && r.enabled);
+      row.ruleOrigin = {...payload.actorRef,targetRoute:payload.targetRef.routeId,ruleId:rule.id};
+    }
     if (type==='swap') row.swapType = payload.swapType;
     if (type==='conversion' && !after) row.restored = action==='restoreLivingItem';
     if (used && ['profile','rule'].includes(type)) row.used = {name:used.name,id:used.id};
@@ -189,6 +193,13 @@ export function possessionWords(who, actor, before, after) {
   }
   return {text, more:join(['切入方式为'+after.way,actor.appearance,actor.bodyBuild])};
 }
+
+export function roleRuleWords(actor,target,text,ability) {
+  return {text:actor+'对'+target+'施加了常识改写「'+text+'」',
+    more:'来源：'+(ability ? ability.itemName+' · '+ability.name : '异构终端')};
+}
+
+export const explicitRoleRow = row => row.type === 'rolePossession' || !!row.ruleOrigin;
 
 function describe(row,state,roster) {
   const {type,field,before:a,after:b,used} = row;
@@ -268,7 +279,19 @@ function describe(row,state,roster) {
       if (b) more = itemDetails(item(field));
       break;
     case 'mind': title='认知修改'; text=b ? who+'的'+field+'变为「'+b+'」' : who+'的'+field+'修改已解除'; break;
-    case 'rule': title='认知规则'; text=who+(b?'开始遵循':'不再遵循')+'「'+field+'」'; break;
+    case 'rule': {
+      title = '认知规则';
+      const origin = row.ruleOrigin;
+      if (!origin) { text=who+(b?'开始遵循':'不再遵循')+'「'+field+'」'; break; }
+      const target = state.targets.find(e => e.id === row.id && e.name === row.who);
+      const rule = target?.cognitionState.rules.find(r => r.id === origin.ruleId && r.text === field && r.enabled);
+      if (!rule || rule.origin?.actor !== origin.name ||
+          !state.targets.some(e => e.id === origin.id && e.name === origin.name)) return null;
+      if (roster && (!roster.some(r => r.id === origin.id && r.routeId === origin.routeId) ||
+          !roster.some(r => r.id === row.id && r.routeId === origin.targetRoute))) return null;
+      ({text,more} = roleRuleWords(origin.name,who,field,rule.origin.ability));
+      break;
+    }
     case 'body':
     case 'profile':
       title = type==='body'?'身体改造':label;
@@ -287,7 +310,7 @@ function describe(row,state,roster) {
 }
 
 export function previewOperations(rows,state,routes) {
-  const roster = routes && rows.some(row => row.type === 'rolePossession') && possessionRoster({xeno:state,routes});
+  const roster = routes && rows.some(explicitRoleRow) && possessionRoster({xeno:state,routes});
   const acquired = row=>row.type==='inventory' && row.after?.owned;
   const equipped = new Set(rows.flatMap(row=>row.type==='layers' ? (row.after || []).map(l=>l.id)
     : [row.used?.id,row.type==='outfit' && row.after?.id]));

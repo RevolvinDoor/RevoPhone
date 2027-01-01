@@ -1,6 +1,6 @@
 import {equippedAbilities} from '../core/abilities.js';
 import {abilityControls, useAbility} from './abilities.js';
-import {chooseRolePossession, releaseRoleDialog} from './xeno-possession.js';
+import {chooseRoleAction, releaseRoleDialog} from './xeno-possession.js';
 // App 1: 异构终端 (xeno)
 import {createView, esc, heading, help} from './common.js';
 import {icon} from './icons.js';
@@ -689,6 +689,7 @@ export function xenoApp(ctx) {
             ${personChoices.map(([k, label]) => `<option value="${esc(k)}" ${targetKey === k ? 'selected' : ''}>${esc(label)}</option>`).join('')}
           </select>
         </div>
+        ${!linked && !api.characterStorage?.().database ? '<button type="button" class="xeno-btn secondary full" data-action="role-rule">指定其他角色发动常识改写</button>' : ''}
         <p class="xeno-hint">当前修改对象：<b>【${esc(personName)}】角色本身</b>（直接作用于该角色的自我意识、对主角关系认知、常识法则与虚假记忆，不受肉体变更影响）</p>
         <div class="xeno-form-block">
           <label class="xeno-field-inline">
@@ -716,7 +717,7 @@ export function xenoApp(ctx) {
               ${cog.rules.map(r => `
                 <div class="xeno-rule-row ${r.enabled ? 'on' : 'off'}">
                   <button type="button" role="switch" aria-checked="${r.enabled}" class="xeno-switch-btn ${r.enabled ? 'on' : ''}" data-action="mod-toggle-rule" data-target="${esc(targetKey)}" data-id="${esc(r.id)}"><i></i></button>
-                  <span>${esc(r.text)}</span>
+                  <span>${esc(r.text)}${r.origin ? `<br><small>发动时：${esc(r.origin.actor)} · ${esc(r.origin.ability ? r.origin.ability.itemName+' · '+r.origin.ability.name : '异构终端')}</small>` : ''}</span>
                   <button type="button" class="xeno-mini-btn danger" data-action="mod-del-rule" data-target="${esc(targetKey)}" data-id="${esc(r.id)}">×</button>
                 </div>
               `).join('')}
@@ -1009,7 +1010,8 @@ export function xenoApp(ctx) {
     if (act === 'unlink-ability') { linked = null; v.refresh(); return; }
     if (act === 'switch-tab') { linked = null; activeTab = el.dataset.tab; v.refresh(); return; }
 
-    if (act === 'role-possess') return chooseRolePossession(ctx);
+    if (act === 'role-possess') return chooseRoleAction(ctx,'possession');
+    if (act === 'role-rule') return chooseRoleAction(ctx,'cognition_mod');
     if (act === 'role-release') {
       if (el.dataset.pair !== xeno.possession.pair?.id) throw Error('附身关系已变化，请重新选择');
       return releaseRoleDialog(ctx,xeno.possession.pair);
