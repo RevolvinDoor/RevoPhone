@@ -2138,37 +2138,44 @@ export function xenoStartParasite(state, {
   return next;
 }
 
-export function xenoUpdateParasite(state, {kind = 'scion', targetName = '', patch = {}} = {}) {
+function parasiteForAction(state, kind, targetName, entryId) {
+  const entry = kind === 'body' ? state.parasite.bodyHost
+    : kind === 'scion' ? state.parasite.scions.find(s => s.targetName === (targetName || state.selectedTarget))
+    : null;
+  if (!entry || (targetName !== '' && entry.targetName !== targetName) ||
+      (entryId !== undefined && entry.id !== entryId)) {
+    throw Error('寄生关系已变化，请重新选择宿主');
+  }
+  return entry;
+}
+
+export function xenoUpdateParasite(state, {kind = 'scion', targetName = '', entryId, patch = {}} = {}) {
   const next = normalizeXeno(state);
-  const isBody = kind === 'body' && next.parasite.bodyHost && (!targetName || next.parasite.bodyHost.targetName === targetName);
-  const entry = isBody
-    ? next.parasite.bodyHost
-    : (next.parasite.scions || []).find(s => s.targetName === (targetName || next.selectedTarget));
-  if (!entry) return next;
+  const entry = parasiteForAction(next, kind, targetName, entryId);
 
   const merged = normalizeParasiteEntry({
     ...entry,
     ...patch,
+    id: entry.id,
+    targetName: entry.targetName,
+    abilitySource: entry.abilitySource,
     form: patch.site && patch.site !== entry.site && !patch.form
       ? (PARASITE_SITE_FORMS[patch.site]?.[0] || '')
       : (patch.form ?? entry.form)
-  }, isBody ? 'body' : 'scion');
+  }, kind);
 
-  if (isBody) {
+  if (kind === 'body') {
     next.parasite.bodyHost = merged;
   } else {
-    next.parasite.scions = next.parasite.scions.map(s => s.targetName === merged.targetName ? merged : s);
+    next.parasite.scions = next.parasite.scions.map(s => s === entry ? merged : s);
   }
   return next;
 }
 
-export function xenoReleaseParasite(state, {kind = 'scion', targetName = '', branch = '正常剥离（抹除记忆并合理化）'} = {}) {
+export function xenoReleaseParasite(state, {kind = 'scion', targetName = '', entryId, branch = '正常剥离（抹除记忆并合理化）'} = {}) {
   const next = normalizeXeno(state);
-  const isBody = kind === 'body' && next.parasite.bodyHost && (!targetName || next.parasite.bodyHost.targetName === targetName);
-  const entry = isBody
-    ? next.parasite.bodyHost
-    : (next.parasite.scions || []).find(s => s.targetName === (targetName || next.selectedTarget));
-  if (!entry) return next;
+  const entry = parasiteForAction(next, kind, targetName, entryId);
+  const isBody = kind === 'body';
 
   const target = ensureTarget(next, entry.targetName);
   const chosenBranch = PARASITE_RELEASE_BRANCHES.includes(branch) ? branch : PARASITE_RELEASE_BRANCHES[0];
@@ -2187,7 +2194,7 @@ export function xenoReleaseParasite(state, {kind = 'scion', targetName = '', bra
     next.protagonist.hostingState = '未离体';
     next.parasite.bodyHost = null;
   } else {
-    next.parasite.scions = (next.parasite.scions || []).filter(s => s.targetName !== entry.targetName);
+    next.parasite.scions = next.parasite.scions.filter(s => s !== entry);
   }
   next.parasite.active = Boolean(next.parasite.bodyHost || next.parasite.scions.length);
 

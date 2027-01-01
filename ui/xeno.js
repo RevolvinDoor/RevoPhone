@@ -343,14 +343,14 @@ export function xenoApp(ctx) {
     ].filter(Boolean).join(' · ') || '未发动';
 
     return `
-      <div class="xeno-module-card">
+      <div class="xeno-module-card" data-parasite-visit="${esc(api.statusVisit())}">
         <div class="xeno-sec-title">
           <strong>寄生之术</strong>
           <span class="xeno-state-pill ${para.active ? 'on' : ''}">${esc(statusSummary)}</span>
         </div>
 
         ${bh ? `
-          <div class="xeno-active-banner" style="margin-bottom:10px">
+          <div class="xeno-active-banner" data-parasite-id="${esc(bh.id)}" style="margin-bottom:10px">
             <p><b>🧬 本体化形寄生中：</b>宿主【${esc(bh.targetName)}】 ｜ <b>部位：</b>${esc(parasiteSiteLabel(bh.site))}</p>
             <p class="sub">主角原始本体已浓缩化形为宿主的共生器官，保有100%自主意识并与宿主全感官共享。</p>
             <div class="xeno-label">切换化形部位</div>
@@ -389,7 +389,7 @@ export function xenoApp(ctx) {
               const isHulk = sc.site === 'back_hulk';
               const hulkActive = isHulk && sc.form.startsWith('激活态');
               return `
-                <div class="xeno-report-card" style="margin-top:8px">
+                <div class="xeno-report-card" data-parasite-id="${esc(sc.id)}" style="margin-top:8px">
                   <div class="xeno-report-head">
                     <strong>🎯 宿主：${esc(sc.targetName)}</strong>
                     <small>${esc(parasiteSiteLabel(sc.site).split('（')[0])}</small>
@@ -1218,38 +1218,35 @@ export function xenoApp(ctx) {
       ctx.notify(`已对「${curTarget.name}」发动${chosenParaSite === 'back_hulk' ? '背面巨躯寄生' : (chosenParaKind === 'body' ? '本体化形寄生' : '分体子体寄生')}`);
       return;
     }
-    if (act === 'para-update') {
-      const kind = el.dataset.kind || 'scion';
-      const targetName = el.dataset.target || curTarget?.name || '';
+    if (['para-update', 'para-save-hulk-look', 'para-release'].includes(act)) {
+      const row = el.closest('[data-parasite-id]');
+      const entryId = row?.dataset.parasiteId;
+      const kind = act === 'para-save-hulk-look' ? 'scion' : el.dataset.kind;
+      const targetName = el.dataset.target;
+      if (!entryId || !kind || !targetName || !v.root.contains(el) ||
+          row.closest('[data-parasite-visit]')?.dataset.parasiteVisit !== api.statusVisit()) {
+        throw Error('聊天或寄生关系已变化，请重新选择宿主');
+      }
+      const relation = {kind, targetName, entryId};
+      if (act === 'para-release') {
+        const branch = el.dataset.branch || '正常剥离（抹除记忆并合理化）';
+        await api.xenoAct('releaseParasite', {...relation, branch});
+        ctx.notify(`已对「${targetName}」执行寄生脱离：${branch}`);
+        return;
+      }
+      if (act === 'para-save-hulk-look') {
+        const inputEl = row.querySelector(`[data-hulk-look-for="${CSS.escape(targetName)}"]`);
+        if (!inputEl) throw Error('外观编辑框已失效，请重新选择宿主');
+        const hulkAppearance = inputEl.value.trim();
+        await api.xenoAct('updateParasite', {...relation, patch: {hulkAppearance}});
+        ctx.notify(hulkAppearance ? `已保存「${targetName}」的背面巨躯自定义外观` : `已恢复「${targetName}」的巨躯默认外观（衍生自目标自身特征）`);
+        return;
+      }
       const field = el.dataset.field;
       const val = el.dataset.val;
       if (!field) return;
-      await api.xenoAct('updateParasite', {
-        kind,
-        targetName,
-        patch: {[field]: val}
-      });
+      await api.xenoAct('updateParasite', {...relation, patch: {[field]: val}});
       ctx.notify(`已更新「${targetName}」的寄生状态`);
-      return;
-    }
-    if (act === 'para-save-hulk-look') {
-      const targetName = el.dataset.target || '';
-      const inputEl = v.root.querySelector(`[data-hulk-look-for="${CSS.escape(targetName)}"]`);
-      const hulkAppearance = inputEl ? inputEl.value.trim() : '';
-      await api.xenoAct('updateParasite', {
-        kind: 'scion',
-        targetName,
-        patch: {hulkAppearance}
-      });
-      ctx.notify(hulkAppearance ? `已保存「${targetName}」的背面巨躯自定义外观` : `已恢复「${targetName}」的巨躯默认外观（衍生自目标自身特征）`);
-      return;
-    }
-    if (act === 'para-release') {
-      const kind = el.dataset.kind || 'scion';
-      const targetName = el.dataset.target || curTarget?.name || '';
-      const branch = el.dataset.branch || '正常剥离（抹除记忆并合理化）';
-      await api.xenoAct('releaseParasite', {kind, targetName, branch});
-      ctx.notify(`已对「${targetName}」执行寄生脱离：${branch}`);
       return;
     }
 
