@@ -68,15 +68,26 @@ function wornReview(state, wearerId) {
 }
 
 // Rebuild from current state, never trust an edited source, item record,
-// price, ability or ownership flag. This produces no equip or inventory write.
-export function openWornReview(current, wearerId) {
+// price, ability or ownership flag. Only an explicitly selected, existing
+// piece gets a confirmation. Registration needs a separate catalog commit.
+export function openWornReview(current, wearerId, saveLink) {
   const review = wornReview(current(),wearerId);
   const expected = JSON.stringify(review);
+  let version = 0;
   return {...review, preview(sourceSlot,draft) {
-    const state = current();
-    const fresh = wornReview(state,wearerId);
-    if (JSON.stringify(fresh) !== expected) throw Error('穿戴状态已变化，请重新识别');
-    return previewWornPiece(state.xeno,fresh,sourceSlot,draft);
+    const selected = ++version;
+    function read() {
+      const state = current();
+      const fresh = wornReview(state,wearerId);
+      if (selected !== version || JSON.stringify(fresh) !== expected) throw Error('穿戴状态已变化，请重新识别');
+      return previewWornPiece(state.xeno,fresh,sourceSlot,draft);
+    }
+    const plan = read();
+    if (plan.kind !== 'link' || !saveLink) return plan;
+    const signature = JSON.stringify(plan);
+    return {...structuredClone(plan), confirm:() => saveLink(plan, () => {
+      if (JSON.stringify(read()) !== signature) throw Error('所选单品已变化，请重新预览');
+    })};
   }};
 }
 
