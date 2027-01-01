@@ -59,6 +59,11 @@ export function terminalState(state, e, abilities) {
     lines.push(source ? label + '（来源：' + source.itemName + ' · ' + source.name + '）' : label);
     if (source) sources.add(keyOf(source));
   };
+  const pair = state.possession?.pair;
+  if (pair && e.id === pair.actor.id && e.name === pair.actor.name)
+    add('附身 · '+pair.target.name+' · '+pair.mode,pair.abilitySource);
+  if (pair && e.id === pair.target.id && e.name === pair.target.name)
+    add('被附身 · '+pair.actor.name+' · '+pair.mode);
   if (e.id === '__protagonist__') {
     for (const key of ['possession','fusion']) {
       const entry = state[key];

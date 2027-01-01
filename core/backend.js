@@ -71,7 +71,7 @@ import {
     normalizeXeno, normalizeCatalogItem, ensureTarget, syncXenoWithRoutes, extractXenoSession, mergeXenoSession,
     applyXenoUpdateFromText,
     defaultXenoPreset, normalizeXenoPreset, activeXenoPreset,
-    xenoStartPossession, xenoSetPossessionMode, xenoToggleOrganSync, xenoReleasePossession, xenoBodySwap,
+    possessionBodies, xenoStartPossession, xenoSetPossessionMode, xenoToggleOrganSync, xenoReleasePossession, xenoBodySwap,
     xenoStartFusion, xenoSetFusionMode, xenoToggleFusionController, xenoReleaseFusion, xenoRestoreFromLivingItem, livingRestoreSignature,
     xenoStartParasite, xenoUpdateParasite, xenoReleaseParasite,
     xenoStartVore, xenoUpdateVore, xenoRemoveVore,
@@ -834,7 +834,7 @@ export class TTSBackend {
         const visit = storyVisit(this);
         checkVisit(this,visit);
         if (!this.activeChatKey) throw Error('请先打开一段正文聊天');
-        return {visit,revision:this.operationRevision,rows:previewOperations(this.operationDraft,this.settings.xeno)};
+        return {visit,revision:this.operationRevision,rows:previewOperations(this.operationDraft,this.settings.xeno,this.settings.routes)};
     }
     // A different reply can leave the exact same gear equipped. Invalidate the wording, not the changes.
     #invalidateOperationPreview() {
@@ -844,13 +844,18 @@ export class TTSBackend {
         this.operationRevision++;
         this.emit('operations',{});
     }
-    finishOperations({visit,revision}, {remove,write} = {}) {
+    finishOperations({visit,revision,rows}, {remove,write} = {}) {
         checkVisit(this,visit);
         if (revision !== this.operationRevision || !this.operationCount() || this.writingOperations) {
             throw Error('待输出内容已变化，请重新预览');
         }
         const draft = this.operationDraft;
         if (write) {
+            if (draft.some(row => row.type === 'rolePossession')) {
+                const live = this.reviewOperations().rows;
+                if (draft.some(row => row.type === 'rolePossession' && rows?.some(r => r.key === row.key) &&
+                    !live.some(r => r.key === row.key))) throw Error('附身角色已变化，请重新预览');
+            }
             // One synchronous handoff. Unavailable or read-only input must not consume the draft.
             this.writingOperations = true;
             try { write(); } finally { this.writingOperations = false; }
@@ -1102,13 +1107,6 @@ export class TTSBackend {
         if (this.closed || epoch !== this.xenoChatEpoch) return null;
         this.activeChatKey = nextKey;
         this.operationDraft = [];
-        if (record?.chatKey===nextKey && Array.isArray(record.operationDraft)) {
-            // Ignore malformed rows from imported or older chats without blocking the chat itself.
-            this.operationDraft = record.operationDraft.filter(row=>{
-                try { return typeof row?.key==='string' && previewOperations([row],this.settings.xeno).length; }
-                catch { return false; }
-            }).map(clone);
-        }
         if (space) this.setSpace(space, {syncRoles: false});
         this.xenoFloors.set(nextKey, record?.floors && typeof record.floors === 'object' ? clone(record.floors) : {});
         this.xenoSessions.set(nextKey, sessionToApply);
@@ -1143,6 +1141,14 @@ export class TTSBackend {
         next.xeno = syncXenoWithRoutes(mergeXenoSession(next.xeno, sessionToApply, cardKey), cardRoutes(next.routes, cardKey), cardKey);
         await this.loadSoulSnapshot(record, nextKey, {hasHistory, current: () => !this.closed && epoch === this.xenoChatEpoch && !this.deletedXenoChats?.has(nextKey)});
         if (this.closed || epoch !== this.xenoChatEpoch || this.deletedXenoChats?.has(nextKey)) return null;
+        // Validate role identities against the incoming chat, not the one we just left.
+        if (record?.chatKey===nextKey && Array.isArray(record.operationDraft)) {
+            // Ignore malformed rows from imported or older chats without blocking the chat itself.
+            this.operationDraft = record.operationDraft.filter(row=>{
+                try { return typeof row?.key==='string' && previewOperations([row],next.xeno,next.routes).length; }
+                catch { return false; }
+            }).map(clone);
+        }
         this.save(next);
         this.roleInitContext = {key: cardKey, userName, narratorName};
         if (!record) this.initializeCardRoles(userName, narratorName, {force: true});
@@ -1209,15 +1215,22 @@ export class TTSBackend {
         const source = extractXenoSession(global, true);
         if (session) {
             const prior = [session.protagonist,...(session.targets || [])].filter(Boolean);
+            const bodies = source.possession.pair && possessionBodies(source);
             for (const entity of [source.protagonist,...source.targets]) {
-                const old = prior.find(e=>e.id===entity.id) || prior.find(e=>e.name && e.name===entity.name);
+                const shared = bodies && (entity === bodies.actor || entity === bodies.target);
+                const old = prior.find(e=>e.id===entity.id) || (!shared && prior.find(e=>e.name && e.name===entity.name));
                 if (!old) continue;
                 const transformed = entity.baseSnapshot || old.baseSnapshot ||
                     entity.databaseHomeBody!==old.databaseHomeBody || entity.currentBody!==old.currentBody;
                 const fields = ['identity','lowerBodyAppearance','lowerBodyState','lowerBodyRecords','organs'];
                 if (!transformed) fields.push('gender','appearance','bodyBuild','physiology');
                 for (const key of fields) {
+                    // A swipe can rewind the host's appearance, never the actor's
+                    // return snapshot or the manually selected possession.
+                    const borrowed = bodies && entity === bodies.target && ['gender','appearance','bodyBuild','physiology'].includes(key);
+                    if (borrowed && bodies.actor.statusLocks[key]) continue;
                     if (old[key]!==undefined) entity[key] = clone(old[key]);
+                    if (borrowed) bodies.actor[key] = entity[key];
                     if (old.statusLocks?.[key]) entity.statusLocks[key] = clone(old.statusLocks[key]);
                     else delete entity.statusLocks[key];
                 }
@@ -1357,6 +1370,8 @@ export class TTSBackend {
                     if (p.chatKey !== undefined && p.chatKey !== (this.activeChatKey || '')) throw Error('聊天已切换，请重新打开编辑');
                     const entity = getEntity(xeno, p.targetKey || '__protagonist__');
                     if (!entity) throw Error('该角色已不存在');
+                    if (p.locked && xeno.possession.pair?.actor.id === entity.id && ['appearance','bodyBuild'].includes(p.field))
+                        throw Error('附身期间请在目标角色上锁定当前身体的外貌或体型');
                     editCharacterStatus(entity, p, effectiveEntityView(xeno, entity));
                     if (typeof p.locked !== 'boolean' && ['appearance','bodyBuild'].includes(p.field)) {
                         writeBodyLook(xeno, entity, {[p.field]:entity[p.field]});
@@ -1519,6 +1534,9 @@ export class TTSBackend {
                 }
                 case 'deleteTarget': {
                     const targetName = String(p.name || '').trim();
+                    const pair = xeno.possession.pair;
+                    if (pair && [pair.actor.name,pair.target.name].includes(targetName))
+                        throw Error('请先解除附身，再删除角色');
                     if (targetName && nextState?.routes) {
                         nextState.routes = nextState.routes.filter(r => !(routeForCard(r, cardKey) && r.name === targetName && roleTypeOf(r) === 'normal'));
                     }

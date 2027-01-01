@@ -1,5 +1,6 @@
 import {equippedAbilities} from '../core/abilities.js';
 import {abilityControls, useAbility} from './abilities.js';
+import {chooseRolePossession, releaseRoleDialog} from './xeno-possession.js';
 // App 1: 异构终端 (xeno)
 import {createView, esc, heading, help} from './common.js';
 import {icon} from './icons.js';
@@ -129,6 +130,16 @@ export function xenoApp(ctx) {
 
   function renderPossessionModule(xeno, curTarget) {
     const p = xeno.possession;
+    if (p.pair) {
+      const {actor,target,mode,entryWay,abilitySource,id} = p.pair;
+      return `<div class="xeno-module-card">
+        <div class="xeno-sec-title"><strong>附身之术</strong><span class="xeno-state-pill on">附身中</span></div>
+        <div class="xeno-active-banner">
+          <p><b>发动者：</b>${esc(actor.name)} → <b>目标：</b>${esc(target.name)}</p>
+          <p>${esc(entryWay)} · ${esc(mode)} · ${abilitySource ? esc(abilitySource.itemName+' · '+abilitySource.name) : '异构终端'}</p>
+          <button type="button" class="xeno-btn danger" data-action="role-release" data-pair="${esc(id)}">脱离附身（认知篡改结算）</button>
+        </div></div>`;
+    }
     const busyInsight = api.xenoBusy?.('insight');
     const modeDescriptions = {
       '浅层共鸣': '潜伏态：目标原本意识主导身体且毫无察觉，主角同步共享视觉/听觉/触觉/高潮与心声',
@@ -167,7 +178,8 @@ export function xenoApp(ctx) {
           </div>
         ` : `
           <div class="xeno-form-block">
-            <div class="xeno-label">1. 选择切入途径</div>
+            ${!linked && !api.characterStorage?.().database ? '<button type="button" class="xeno-btn secondary full" data-action="role-possess">指定其他角色发动附身</button>' : ''}
+            <div class="xeno-label">1. 主角发动 · 选择切入途径</div>
             <div class="xeno-chip-group">
               ${POSSESSION_WAYS.map(w => `<button type="button" class="xeno-chip ${entryWay === w ? 'active' : ''}" data-action="poss-way" data-way="${esc(w)}">${esc(w)}</button>`).join('')}
             </div>
@@ -718,9 +730,9 @@ export function xenoApp(ctx) {
   v.refresh = () => {
     const xeno = xenoState();
     const actor = ({vore:vorePredatorKey,body_mod:xeno.bodyModTarget,cognition_mod:xeno.cogModTarget})[activeTab] || '__protagonist__';
-    const wearer = getEntity(xeno,actor);
+    const wearer = activeTab === 'possession' && xeno.possession.pair ? null : getEntity(xeno,actor);
     const available = wearer ? equippedAbilities(xeno,wearer).filter(a=>a.module === activeTab) : [];
-    const ability = actor === linked?.person && resolveLink(xeno,linked);
+    const ability = wearer && actor === linked?.person && resolveLink(xeno,linked);
     if (!ability || ability.module !== activeTab) linked = null;
     const pView = effectiveEntityView(xeno, xeno.protagonist);
     const curTarget = xeno.targets.find(t => t.name === xeno.selectedTarget) || xeno.targets[0] || null;
@@ -997,6 +1009,11 @@ export function xenoApp(ctx) {
     if (act === 'unlink-ability') { linked = null; v.refresh(); return; }
     if (act === 'switch-tab') { linked = null; activeTab = el.dataset.tab; v.refresh(); return; }
 
+    if (act === 'role-possess') return chooseRolePossession(ctx);
+    if (act === 'role-release') {
+      if (el.dataset.pair !== xeno.possession.pair?.id) throw Error('附身关系已变化，请重新选择');
+      return releaseRoleDialog(ctx,xeno.possession.pair);
+    }
     if (act === 'poss-way') {
       entryWay = el.dataset.way;
       if (entryWay === '近距锁定') chosenPossMode = '浅层共鸣';

@@ -7,7 +7,7 @@ export function abilityControls(view, targetKey) {
   const summary = view.effects.summary;
   const buttons = view.abilities.map(a => {
     const unavailable = targetKey !== '__protagonist__' && ['possession','fusion','parasite'].includes(a.module);
-    const action = unavailable ? '仅主角可发动' : a.module ? '打开' + modules[a.module] : a.passive ? '被动生效' : a.active ? '结束' : '开启';
+    const action = unavailable ? (a.module === 'possession' ? '请在附身之术指定发动者' : '仅主角可发动') : a.module ? '打开' + modules[a.module] : a.passive ? '被动生效' : a.active ? '结束' : '开启';
     return `<button type="button" class="xeno-mini-btn${a.active ? ' primary' : ''}" data-action="use-ability"
       data-person="${esc(targetKey)}" data-key="${esc(a.key)}" ${unavailable || a.passive ? 'disabled' : ''}>${esc(a.itemName)} · ${esc(a.name)} · ${action}</button>`;
   }).join('');

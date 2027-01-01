@@ -1,6 +1,6 @@
 import {equippedAbilities} from './abilities.js';
 import {STATUS_FIELDS, STATUS_OUTFIT_FIELDS} from './character-status.js';
-import {ORIFICE_SLOTS, VENOM_TYPES, parasiteSiteLabel, getEntity} from './xeno.js';
+import {ORIFICE_SLOTS, VENOM_TYPES, parasiteSiteLabel, getEntity, possessionRoster} from './xeno.js';
 import {parseBoundVoiceRef} from './xeno-voice.js';
 
 // Only player actions can start an entry. Store the first value and the latest value,
@@ -38,6 +38,12 @@ function facts(state, action, payload) {
   };
   const p = state.possession, f = state.fusion;
   if (p.active) put('possession',null,'',{name:p.targetName,mode:p.mode,way:p.entryWay,sync:p.organSync});
+  if (p.pair) {
+    const {actor,target,mode,entryWay} = p.pair;
+    const owner = state.targets.find(e => e.id === actor.id && e.name === actor.name);
+    if (owner) put('rolePossession',owner,target.id,{name:target.name,mode,way:entryWay,sync:false,
+      actorRoute:actor.routeId,targetRoute:target.routeId});
+  }
   if (f.active) put('fusion',null,'',{name:f.targetName,mode:f.mode,controller:f.controller,gender:f.resultingGender});
   for (const entry of [state.parasite.bodyHost,...state.parasite.scions]) {
     if (!entry) continue;
@@ -184,7 +190,7 @@ export function possessionWords(who, actor, before, after) {
   return {text, more:join(['切入方式为'+after.way,actor.appearance,actor.bodyBuild])};
 }
 
-function describe(row,state) {
+function describe(row,state,roster) {
   const {type,field,before:a,after:b,used} = row;
   const who = row.id===state.protagonist.id ? '我' : state.targets.find(e=>e.id===row.id)?.name || row.who;
   const v = b || a;
@@ -211,6 +217,19 @@ function describe(row,state) {
       title = '附身';
       ({text,more} = possessionWords('我',state.protagonist,a,b));
       break;
+    case 'rolePossession': {
+      const actor = state.targets.find(e => e.id === row.id);
+      const target = state.targets.find(e => e.id === field);
+      if (!actor || !target || actor === target || actor.name !== row.who || target.name !== v.name) return null;
+      if (roster && (!roster.some(r => r.id === actor.id && r.routeId === v.actorRoute) ||
+          !roster.some(r => r.id === target.id && r.routeId === v.targetRoute))) return null;
+      const pair = state.possession.pair;
+      if (b && (pair?.actor.id !== actor.id || pair.target.id !== target.id ||
+          pair.actor.routeId !== b.actorRoute || pair.target.routeId !== b.targetRoute)) return null;
+      title = '附身';
+      ({text,more} = possessionWords(actor.name,actor,a,b));
+      break;
+    }
     case 'fusion':
       title = '融合';
       text = b ? '我与'+b.name+'处于'+b.mode+'状态，控制权为'+b.controller : '我与'+a.name+'解除了融合';
@@ -267,12 +286,13 @@ function describe(row,state) {
   return {key:row.key,title,brief:sentence(text),detail:sentence(text)+(more?sentence(more):'')};
 }
 
-export function previewOperations(rows,state) {
+export function previewOperations(rows,state,routes) {
+  const roster = routes && rows.some(row => row.type === 'rolePossession') && possessionRoster({xeno:state,routes});
   const acquired = row=>row.type==='inventory' && row.after?.owned;
   const equipped = new Set(rows.flatMap(row=>row.type==='layers' ? (row.after || []).map(l=>l.id)
     : [row.used?.id,row.type==='outfit' && row.after?.id]));
   return [...rows].sort((a,b)=>Number(acquired(b))-Number(acquired(a))).map(row=>{
-    const line = describe(row,state);
+    const line = describe(row,state,roster);
     if (line && acquired(row) && equipped.has(row.field)) line.detail = line.brief;
     return line;
   }).filter(Boolean);

@@ -623,6 +623,13 @@ function connect(source){
   storySources:()=>{check();return memoryHost.storySources();},
   peekBusy:()=>{check();return appsHost.busy('peek');},
   peekDraw:(name,index,allowPaid)=>{check();return appsHost.peekDraw(name,index,{allowPaid});},
+  openPossessionPlan:()=>{
+   check();
+   return xenoHost.openPossessionPlan(()=>{
+    check();
+    if(!panel?.open || openSpace().key!==owner.cardKey())throw Error('请在原聊天中重新打开异构终端');
+   });
+  },
   xenoInsight:()=>{check();return xenoHost.insightRecommend();},
   xenoSyncStory:()=>{check();return xenoHost.syncFromStory();},
   mallRestock:options=>{check();return xenoHost.mallRestock(options||{});},

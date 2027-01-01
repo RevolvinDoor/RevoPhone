@@ -518,6 +518,7 @@ export function normalizeXeno(raw) {
     targetPool: [...poolMap.values()].slice(0, 120),
     possession: {
       active: raw.possession?.active === true,
+      ...(raw.possession?.pair && {pair:normalizeRolePair(raw.possession.pair)}),
       abilitySource: cleanSource(raw.possession?.abilitySource),
       targetName: clip(raw.possession?.targetName, 80),
       mode: POSSESSION_MODES.includes(raw.possession?.mode) ? raw.possession.mode : '浅层共鸣',
@@ -817,6 +818,12 @@ export function syncXenoWithRoutes(xeno, routes = [], cardKey = '') {
   for (const t of out.targetPool || []) pool.set(t.name, t);
   for (const t of out.targets || []) pool.set(t.name, t);
 
+  // Restore only the original participants before a removed/rebound route can
+  // promote a borrowed body to the player or give it to a namesake.
+  const pair = out.possession.pair;
+  if (pair && ((cleanCardKey && out.cardKey && cleanCardKey !== out.cardKey) ||
+      !pairRegistered(out,list,pair))) restoreRolePair(out);
+
   // If switching from one character card to another, save the outgoing card's protagonist and load the incoming card's protagonist
   if (cleanCardKey && out.cardKey && out.cardKey !== cleanCardKey) {
     if (!out.protagonistCleared && (out.protagonist.name || out.protagonist.appearance || out.protagonist.bodyBuild || out.protagonist.physiology || out.protagonist.identity)) {
@@ -1016,8 +1023,9 @@ export function resolveXenoVoiceRole(xeno, speakerName, {inner = false, routes =
   if (!actor) return rawName;
 
   // 心声（脑内独白）：附身/融合时使用主角本体原音色；穿戴皮躯/肉躯时心声仍为自身肉体音色
+  const bodies = possessionBodies(xeno);
   if (inner) {
-    if (isProt && (xeno.possession?.active || xeno.fusion?.active) && actor.baseSnapshot) {
+    if ((bodies?.actor === actor || (isProt && xeno.fusion?.active)) && actor.baseSnapshot) {
       return actor.baseSnapshot.voiceRole || actor.name || rawName;
     }
     return actor.voiceRole || actor.name || rawName;
@@ -1025,8 +1033,8 @@ export function resolveXenoVoiceRole(xeno, speakerName, {inner = false, routes =
 
   // 开口说话：先确定当前实际发声的物理肉体
   let bodyEntity = actor;
-  if (isProt && xeno.possession?.active && xeno.possession?.targetName) {
-    bodyEntity = (xeno.targets || []).find(t => t.name === xeno.possession.targetName) || actor;
+  if (bodies?.actor === actor) {
+    bodyEntity = bodies.target;
   } else if (isProt && xeno.fusion?.active && xeno.fusion?.targetName) {
     bodyEntity = (xeno.targets || []).find(t => t.name === xeno.fusion.targetName) || actor;
   }
@@ -1312,13 +1320,13 @@ export function possessionRoster({xeno, routes}) {
   const choices = [];
   for (const {id,name} of xeno.targets) {
     if (!id || id === '__protagonist__' || !isValidRoleName(name) ||
-        ['主角','我','me','旁白','__protagonist__'].includes(name)) continue;
+        /^(?:主角|男主角?|女主角?|使用者|玩家|我|你|me|user|旁白|__protagonist__|\{\{user\}\})$/i.test(name)) continue;
     if (people.filter(e => e.id === id).length !== 1 ||
         people.filter(e => e.name === name).length !== 1) continue;
     const matches = registered.filter(r => r.name === name || r.aliases?.includes(name));
     const route = matches[0];
     if (matches.length !== 1 || route.name !== name || roleTypeOf(route) !== 'normal' ||
-        !route.id || registered.filter(r => r.id === route.id).length !== 1) continue;
+        !route.id || route.id !== clip(route.id,120) || registered.filter(r => r.id === route.id).length !== 1) continue;
     choices.push({id, name, routeId:route.id});
   }
   return choices;
@@ -1333,7 +1341,11 @@ export function planRolePossession(state, {actorId,targetId,mode,entryWay,abilit
   if (!POSSESSION_MODES.includes(mode) || !['近距锁定','灵体游离'].includes(entryWay))
     throw Error('请重新选择附身方式和模式');
   const actor = xeno.targets.find(e => e.id === actorId), target = xeno.targets.find(e => e.id === targetId);
-  if (xeno.possession.active || xeno.fusion.active || xeno.parasite.bodyHost ||
+  const participants = [actor.name,target.name];
+  if (xeno.possession.active || xeno.possession.pair || xeno.fusion.active || xeno.parasite.bodyHost ||
+      xeno.parasite.scions.some(s => participants.includes(s.targetName)) ||
+      xeno.items.some(item => item.source === 'fusion' && participants.includes(livingTargetName(item))) ||
+      [xeno.protagonist,...xeno.targets].some(e => e.voreStorage.some(v => participants.includes(v.preyName))) ||
       [actor,target].some(e => e.baseSnapshot || e.hostingState === '已消融'))
     throw Error('当前形态有冲突，请先核对双方的状态');
   if (['appearance','bodyBuild'].some(key => actor.statusLocks[key] && actor[key] !== target[key]))
@@ -1352,10 +1364,90 @@ export function planRolePossession(state, {actorId,targetId,mode,entryWay,abilit
   return {actorRef,targetRef,ability,possession,actor:nextActor,target:nextTarget};
 }
 
+// The existing active/anchors fields belong to the player. A role pair has
+// its own identities and return state, but shares the single occupied slot.
+function normalizeRolePair(pair) {
+  if (!pair || !POSSESSION_MODES.includes(pair.mode) || !['近距锁定','灵体游离'].includes(pair.entryWay)) return null;
+  const ref = r => ({id:clip(r?.id,80),name:clip(r?.name,80),routeId:clip(r?.routeId,120)});
+  const actor = ref(pair.actor), target = ref(pair.target);
+  if (!clip(pair.id,80) || actor.id === target.id || actor.name === target.name || actor.routeId === target.routeId ||
+      [actor,target].some(r => !r.id || !r.routeId || r.id === '__protagonist__' || !isValidRoleName(r.name))) return null;
+  const home = r => ({currentBody:clip(r?.currentBody,160), changeReason:clip(r?.changeReason,200), hostingState:clip(r?.hostingState,200)});
+  return {id:clip(pair.id,80), actor,target, mode:pair.mode,entryWay:pair.entryWay,
+    abilitySource:cleanSource(pair.abilitySource), actorHome:home(pair.actorHome), targetHome:home(pair.targetHome)};
+}
+
+function pairRegistered(xeno,routes,pair) {
+  const roster = possessionRoster({xeno,routes});
+  return [pair.actor,pair.target].every(ref => roster.some(r =>
+    r.id === ref.id && r.name === ref.name && r.routeId === ref.routeId));
+}
+
+// Resolve a borrowed body without falling back to the protagonist by name.
+export function possessionBodies(xeno) {
+  const p = xeno.possession, targets = xeno.targets || [];
+  if (p?.pair) {
+    const find = ref => targets.find(e => e.id === ref.id && e.name === ref.name);
+    const actor = find(p.pair.actor), target = find(p.pair.target);
+    return actor?.baseSnapshot && target ? {actor,target} : null;
+  }
+  const target = p?.active && targets.find(e => e.name === p.targetName);
+  return target && xeno.protagonist ? {actor:xeno.protagonist,target} : null;
+}
+
+function restoreRolePair(xeno) {
+  const pair = xeno.possession.pair;
+  const original = ref => xeno.targets.find(e => e.id === ref.id && e.name === ref.name);
+  const actor = original(pair.actor), target = original(pair.target);
+  if (actor?.baseSnapshot) Object.assign(actor,actor.baseSnapshot,pair.actorHome,{baseSnapshot:null});
+  if (target) Object.assign(target,pair.targetHome);
+  xeno.possession.pair = null;
+  return target;
+}
+
+export function startRolePossession(xeno, plan) {
+  const {actorRef,targetRef,possession} = plan;
+  const actor = xeno.targets.find(e => e.id === actorRef.id && e.name === actorRef.name);
+  const target = xeno.targets.find(e => e.id === targetRef.id && e.name === targetRef.name);
+  if (!actor || !target || actor === target || xeno.possession.active || xeno.possession.pair ||
+      actor.baseSnapshot || target.baseSnapshot) throw Error('附身状态已变化，请重新确认');
+  const pair = normalizeRolePair({...possession,id:crypto.randomUUID(),
+    actor:actorRef,target:targetRef,actorHome:actor,targetHome:target});
+  if (!pair) throw Error('角色身份无效，请重新选择');
+  xeno.possession.pair = pair;
+  enterPossession(possession,actor,target);
+  xeno.selectedTarget = target.name;
+  return xeno;
+}
+
+export function releaseRolePossession(xeno, id, fakeMemory) {
+  const pair = xeno.possession.pair;
+  if (!pair || pair.id !== id ||
+      !xeno.targets.some(e => e.id === pair.actor.id && e.name === pair.actor.name && e.baseSnapshot) ||
+      !xeno.targets.some(e => e.id === pair.target.id && e.name === pair.target.name))
+    throw Error('原附身关系已变化，请重新确认');
+  const target = restoreRolePair(xeno);
+  target.cognitionState.fakeMemory = possessionMemory(fakeMemory);
+  rebuildCognitionSummary(target.cognitionState);
+  return xeno;
+}
+
+function possessionMemory(text) {
+  return clip(text, 500) || '只觉得刚才是一段自然合理的日常行动或心血来潮，没有任何违和感';
+}
+
+function checkPairConflict(state, name) {
+  const pair = state.possession.pair;
+  const target = clip(name,80);
+  if (pair && (!target || pair.actor.name === target || pair.target.name === target))
+    throw Error('请先解除「'+pair.actor.name+'」对「'+pair.target.name+'」的附身');
+}
+
 export function xenoStartPossession(state, {actorId = '__protagonist__', targetId, targetName, abilityKey, mode = '浅层共鸣', entryWay = '近距锁定'}) {
   // This legacy write also updates the player's anchors. Never route another actor through it.
   if (actorId !== '__protagonist__' || targetId !== undefined) throw Error('主角附身入口不能代其他角色发动');
   const next = normalizeXeno(state);
+  checkPairConflict(next);
   const target = ensureTarget(next, targetName);
   const chosenMode = POSSESSION_MODES.includes(mode) ? mode : (entryWay === '灵体游离' ? '完全占据' : '浅层共鸣');
 
@@ -1418,7 +1510,9 @@ function syncPossessionEntities(possession, actor, target) {
   const controller = possession.actorId ? actor.name : '主角';
   target.hostingState = mode === '浅层共鸣' ? '目标原本意识主导（未察觉潜入者）' : '身体控制权已被'+controller+'接管';
   target.physiology = target.physiology.replace(/；【器官同步激活：[^】]*】/g, '') + organNote;
-  if (mode === '认知覆盖') {
+  // relationOverride is explicitly about the player. A role pair records this
+  // mode in the target's active state and settles the memory on release.
+  if (mode === '认知覆盖' && !possession.actorId) {
     target.cognitionState.relationOverride = '潜意识完全合理化当前身体的一切言行，坚信全是自己发自内心想做的';
     rebuildCognitionSummary(target.cognitionState);
   }
@@ -1447,7 +1541,7 @@ export function xenoReleasePossession(state, fakeMemory = '') {
   if (!next.possession.active) return next;
   const targetName = next.possession.targetName;
   const target = next.targets.find(t => t.name === targetName);
-  const memoryText = clip(fakeMemory, 500) || '只觉得刚才是一段自然合理的日常行动或心血来潮，没有任何违和感';
+  const memoryText = possessionMemory(fakeMemory);
 
   if (target) {
     target.changeReason = '正常主导（脱离结算·认知篡改已完成）';
@@ -1549,6 +1643,7 @@ export function computeFusionGender(g1, g2) {
 
 export function xenoStartFusion(state, {targetName, abilityKey, mode = '共存融合', releaseBranch = '正常分离'}) {
   const next = normalizeXeno(state);
+  checkPairConflict(next);
   const target = ensureTarget(next, targetName);
   if (next.possession.active) next.possession.active = false;
 
@@ -1741,6 +1836,7 @@ export function xenoRestoreFromLivingItem(state, itemId) {
   const item = next.items.find(i => i.id === itemId);
   if (!item || item.source !== 'fusion') throw Error('找不到这件转化装备');
   const targetName = livingTargetName(item);
+  checkPairConflict(next,targetName);
   // Unequip from anyone wearing it
   for (const ent of [next.protagonist, ...next.targets]) {
     const index = ent.livingMount.layers.findIndex(layer => layer.itemId === itemId);
@@ -1768,6 +1864,7 @@ export function xenoStartParasite(state, {
   hulkAppearance = ''
 } = {}) {
   const next = normalizeXeno(state);
+  checkPairConflict(next, kind === 'body' ? null : targetName);
   const target = ensureTarget(next, targetName);
   const actualKind = site === 'back_hulk' ? 'scion' : (kind === 'body' ? 'body' : 'scion');
   const entry = normalizeParasiteEntry({
@@ -1955,6 +2052,7 @@ export function xenoReleaseParasite(state, {kind = 'scion', targetName = '', bra
 
 export function xenoStartVore(state, {abilityKey, predatorKey = '__protagonist__', preyName, channel = '口腔', location = '胃部'}) {
   const next = normalizeXeno(state);
+  checkPairConflict(next, preyName);
   const predator = getEntity(next, predatorKey);
   if (!predator) throw Error('发动角色已变化，请重新选择');
   const prey = ensureTarget(next, preyName);
@@ -2038,6 +2136,7 @@ export function xenoResetProtagonist(state, {resetTargets = false} = {}) {
   next.fusion.targetName = '';
   next.parasite = {active: false, bodyHost: null, scions: []};
   if (resetTargets) {
+    next.possession.pair = null;
     next.targets = next.targets.map(t => normalizeEntity({id: t.id, name: t.name}, false));
     next.targetPool = [];
     next.possession.anchors = [];
@@ -2058,6 +2157,8 @@ export function renameXenoTarget(state, oldName, newName) {
   for (const link of [state.possession, state.fusion, state.parasite.bodyHost, ...state.parasite.scions]) {
     if (link?.targetName === oldName) link.targetName = newName;
   }
+  const pair = state.possession.pair;
+  if (pair) for (const ref of [pair.actor,pair.target]) if (ref.name === oldName) ref.name = newName;
   for (const anchor of state.possession.anchors) if (anchor.name === oldName) anchor.name = newName;
   for (const person of [state.protagonist, ...entries]) {
     if (person.voiceRole === oldName) person.voiceRole = newName;
@@ -2065,10 +2166,32 @@ export function renameXenoTarget(state, oldName, newName) {
   }
 }
 
+// A story may call the initiator "使用者". Neither a hint nor a fuzzy
+// voice match may redirect either participant's body update to the player.
+export function conflictsWithPair(state, name, route, isProt) {
+  const pair = state.possession.pair;
+  if (!pair) return false;
+  const ref = [pair.actor,pair.target].find(r => r.name === name || r.name === route?.name);
+  if (!ref) return false;
+  return isProt || (route && route.id !== ref.routeId) ||
+    (name !== ref.name && !route?.aliases?.includes(name));
+}
+
+export function writeStoryBody(state, entity, {appearance,bodyBuild,gender,physiology}) {
+  const bodies = state.possession.pair && possessionBodies(state);
+  const people = bodies && (entity === bodies.actor || entity === bodies.target) ? [bodies.actor,bodies.target] : [entity];
+  if (people.some(e => e.livingMount.layers.length)) return;
+  writeBodyLook(state, entity, {appearance, bodyBuild}, {story:true});
+  for (const person of people) {
+    if (GENDERS.includes(gender)) person.gender = gender;
+    if (physiology) person.physiology = clip(physiology, 1000);
+  }
+}
+
 /** Identity and drawing tags stay personal when two characters share a body. */
 export function writeBodyLook(state, entity, patch, {story = false} = {}) {
-  const host = state.possession.active && state.targets.find(t => t.name === state.possession.targetName);
-  const linked = host && (entity === host ? state.protagonist : entity === state.protagonist ? host : null);
+  const bodies = possessionBodies(state);
+  const linked = bodies && (entity === bodies.target ? bodies.actor : entity === bodies.actor ? bodies.target : null);
   const people = linked ? [entity, linked] : [entity];
   for (const field of ['appearance', 'bodyBuild']) {
     if (patch[field] === undefined || (story && !patch[field])) continue;
@@ -2113,17 +2236,20 @@ export function xenoApplyBodyMod(state, {abilityKey, targetKey = '__protagonist_
   }
   const onlyPortrait = Object.keys(patch).length > 0 && Object.keys(patch).every(k => k === 'portraitData');
   if (onlyPortrait) return next;
-  // If protagonist is currently possessing this target's body, sync the physical body fields between target and protagonist
-  if (next.possession.active && next.possession.targetName) {
-    const possTarget = next.targets.find(t => t.name === next.possession.targetName);
-    if (possTarget && entity === possTarget && (patch.gender !== undefined || patch.physiology !== undefined)) {
-      syncPossessionEntities(next.possession, next.protagonist, possTarget);
-    } else if (possTarget && entity === next.protagonist) {
+  const bodies = possessionBodies(next);
+  if (bodies) {
+    const {actor,target:possTarget} = bodies, pair = next.possession.pair;
+    if (entity === possTarget && (patch.gender !== undefined || patch.physiology !== undefined)) {
+      syncPossessionEntities(pair ? {...pair,actorId:actor.id} : next.possession, actor, possTarget);
+    } else if (entity === actor) {
       if (patch.gender && GENDERS.includes(patch.gender)) possTarget.gender = patch.gender;
       if (patch.physiology !== undefined) possTarget.physiology = entity.physiology;
-      if (patch.voiceRole !== undefined) possTarget.voiceRole = entity.voiceRole;
-      if (patch.predatorTail) possTarget.predatorTail = entity.predatorTail;
-      if (patch.orificeMods) possTarget.orificeMods = normalizeOrificeMods(entity.orificeMods);
+      // Independent role voices and abilities are not borrowed body fields.
+      if (!pair) {
+        if (patch.voiceRole !== undefined) possTarget.voiceRole = entity.voiceRole;
+        if (patch.predatorTail) possTarget.predatorTail = entity.predatorTail;
+        if (patch.orificeMods) possTarget.orificeMods = normalizeOrificeMods(entity.orificeMods);
+      }
     }
   }
   return next;
@@ -2344,9 +2470,12 @@ export function buildEntityPortraitPrompt(xeno, entity, routes = []) {
     || (state.possession?.active && state.possession.organSync && !(wear.lowerBodyMode === 'replace' && ['female', 'none'].includes(wear.lowerBodyType))
       && (e.id === '__protagonist__' || e.name === state.possession.targetName));
   // Keep fixed tags available as a fallback without writing them into the live status.
-  const owner = e.id === '__protagonist__' && state.possession.active ? state.possession.targetName : e.name;
+  const bodies = possessionBodies(state);
+  const owner = bodies?.actor.id === e.id ? bodies.target.name : e.name;
+  const borrowed = state.possession.pair && bodies?.actor.id === e.id;
   const fixed = !wear.body && !view.appearance && !(e.id === '__protagonist__' && state.fusion.active)
-    ? englishPhotoTags(findRoute(routes, owner)?.appearance) : '';
+    ? englishPhotoTags((borrowed ? routes.find(r => r.id === state.possession.pair.target.routeId && r.name === owner)
+      : findRoute(routes, owner))?.appearance) : '';
   if (view.gender === '男' || (!view.gender && /\b1boy\b/i.test(fixed))) tags.push('1boy, solo, full body');
   else tags.push('1girl, solo, full body');
 
@@ -2469,7 +2598,7 @@ export function xenoPromptPlan(xeno, presetOverride = null, {chat = [], input = 
 
   const isTriggered = id => {
     if (id === 'coreTerms') return true;
-    if (id === 'possession') return state.possession.active || state.possession.anchors.length > 0;
+    if (id === 'possession') return state.possession.active || !!state.possession.pair || state.possession.anchors.length > 0;
     if (id === 'fusion') return state.fusion.active;
     if (id === 'parasite') return Boolean(state.parasite?.active || state.parasite?.bodyHost || state.parasite?.scions?.length);
     if (id === 'skinSuit') return wornSkinIds.size > 0;
@@ -2597,6 +2726,8 @@ function applyAbilityRow(state, parts) {
   if (enabled) {
     if (e.voreStorage.length >= 20 || [state.protagonist,...state.targets].some(person=>person.voreStorage.some(v=>v.preyName === target))) return false;
     const {currentBody,changeReason,hostingState} = getEntity(state,target);
+    const pair = state.possession.pair;
+    if (pair && [pair.actor.name,pair.target.name].includes(target)) return false;
     if (hostingState === '已消融' || [state.possession,state.fusion,state.parasite.bodyHost,...state.parasite.scions]
       .some(record => record && record.active !== false && record.targetName === target)) return false;
     const next = xenoStartVore(state,{predatorKey,preyName:target,abilityKey:a.key});
@@ -2670,6 +2801,7 @@ export function applyXenoUpdateFromText(state, text, options = {}) {
         || name === next.protagonist.name
         || (protNameHint && name === protNameHint)
         || name === '主角';
+      if (conflictsWithPair(next,name,matchedRoute,isProt)) continue;
       let ent = null;
       if (isProt) {
         ent = next.protagonist;
@@ -2680,20 +2812,17 @@ export function applyXenoUpdateFromText(state, text, options = {}) {
       }
       if (!ent) continue;
       if (identity) ent.identity = clip(identity, 300);
-      // A worn layer describes the visible body, not a change to the wearer's base profile.
-      if (!ent.livingMount.layers.length) {
-        if (GENDERS.includes(gender)) ent.gender = gender;
-        writeBodyLook(next, ent, {appearance, bodyBuild}, {story:true});
-        if (physiology) ent.physiology = clip(physiology, 1000);
-      }
+      writeStoryBody(next,ent,{appearance,bodyBuild,gender,physiology});
       changed = true;
     }
   }
   changed = applyOrganUpdates(source, target => {
     const route = findRoute(routes, target);
     if (route && roleTypeOf(route) === 'narrator') return null;
-    if (['主角', '__protagonist__', next.protagonist.name, protNameHint].filter(Boolean).includes(target)) return next.protagonist;
-    if (route && roleTypeOf(route) === 'protagonist') return next.protagonist;
+    const isProt = ['主角', '__protagonist__', next.protagonist.name, protNameHint].filter(Boolean).includes(target)
+      || (route && roleTypeOf(route) === 'protagonist');
+    if (conflictsWithPair(next,target,route,isProt)) return null;
+    if (isProt) return next.protagonist;
     return next.targets.find(entity => entity.id === target || entity.name === (route?.name || target));
   }, entity => effectiveEntityView(next, entity)) || changed;
   if (changed && next.cardKey && !next.protagonistCleared && (next.protagonist.name || next.protagonist.appearance || next.protagonist.bodyBuild || next.protagonist.physiology || next.protagonist.identity)) {

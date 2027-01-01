@@ -20,7 +20,7 @@ import {DRAW_ENGINES, DRAW_ENGINE_NAMES, defaultGpt, normalizeGpt, defaultComfy,
 import {escapeHTML, isPlaceholderRole} from './protocol.js';
 import {terminalState, equippedAbilities} from './abilities.js';
 import {headDrawingTags} from './xeno-wear.js';
-import {xenoDrawTagsFor, getEntity, resolveWear, effectiveEntityView} from './xeno.js';
+import {xenoDrawTagsFor, getEntity, resolveWear, effectiveEntityView, possessionBodies} from './xeno.js';
 import {normalizeComic, comicGuide, hasComicPage, compileComicPage} from './comic.js';
 import {englishPhotoTags} from './photo-tags.js';
 
@@ -915,9 +915,10 @@ function drawingRoute(settings, route, includeEquipment = false) {
   if (!entity) return route;
   const wear = resolveWear(settings.xeno, entity);
   if (!wear.body) {
-    const possession = settings.xeno.possession;
-    if (entity === settings.xeno.protagonist && possession?.active) {
-      const host = settings.routes.find(r => r.name === possession.targetName);
+    const bodies = possessionBodies(settings.xeno);
+    if (bodies?.actor === entity) {
+      const pair = settings.xeno.possession.pair;
+      const host = settings.routes.find(r => r.name === bodies.target.name && (!pair || r.id === pair.target.routeId));
       route = {...route, appearance: host?.appearance || ''};
     }
     const tags = includeEquipment ? xenoDrawTagsFor(settings.xeno, route.name)

@@ -8,7 +8,7 @@ import {currentDm} from './core/chats.js';
 import {storyLines} from './core/moments.js';
 import {activeChatPreset, cleanTagged} from './core/chat.js';
 import {cardRoutes, findRoute, roleTypeOf} from './core/routes.js';
-import {possessionRoster, planRolePossession, ensureTarget, writeBodyLook, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
+import {possessionRoster, planRolePossession, startRolePossession, releaseRolePossession, ensureTarget, writeStoryBody, conflictsWithPair, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
 import {storyVisit, checkVisit} from './core/story-scope.js';
 import {possessionWords} from './core/operation-draft.js';
 import {getActiveChatKey, searchStoryMessages} from './host-tt.js';
@@ -35,9 +35,9 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     return p;
   }
 
-  // Read-only, scoped to one local selection. A confirmation must resolve again
-  // synchronously before any future write, never trust a preview returned by the UI.
-  function openPossessionPlan() {
+  // Only the phone confirmation holds this closure. Do not expose new write
+  // actions to assistant tools or accept projected bodies from the client.
+  function openPossessionPlan(checkPanel) {
     const visit = storyVisit(backend), revision = backend.revision, swipe = backend.xenoSwipeEpoch;
     const chatKey = backend.activeChatKey, card = backend.cardKey();
     const session = backend.xenoChatRecords.get(chatKey)?.sessionId;
@@ -46,17 +46,25 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
       throw Error('请先打开可识别的正文聊天');
     const last = chat.at(-1), lastSwipe = last?.swipe_id, length = chat.length;
     function current() {
+      checkPanel();
       checkVisit(backend,visit);
       const live = context()?.chat;
       if (databaseOn(backend)) throw Error('角色间附身预览仅支持本地角色状态');
-      if (getActiveChatKey(context) !== chatKey ||
+      if (getActiveChatKey(context,card) !== chatKey ||
           backend.xenoChatRecords.get(chatKey)?.sessionId !== session ||
           backend.xenoSwipeEpoch !== swipe || live?.length !== length ||
           live.at(-1) !== last || last?.swipe_id !== lastSwipe || backend.revision !== revision)
         throw Error('正文、角色或装备状态已变化，请重新选择发动者和目标');
       return settings();
     }
-    const roster = possessionRoster(current());
+    const initial = current();
+    const activeId = initial.xeno.possession.pair?.id;
+    if (activeId) return {activeId, release(fakeMemory) {
+      current();
+      return backend.saveXeno(xeno => releaseRolePossession(xeno,activeId,fakeMemory),
+        {action:'releaseRolePossession'});
+    }};
+    const roster = possessionRoster(initial);
     const registered = new Map(roster.map(r => [r.id, JSON.stringify(r)]));
     function preview({actorId,targetId,mode,entryWay,abilityKey}) {
       const request = {actorId,targetId,mode,entryWay,abilityKey};
@@ -66,10 +74,13 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
         throw Error('可选角色已变化，请重新选择');
       const words = possessionWords(actor.name,actor,null,{name:targetRef.name,mode,way:entryWay,sync:false});
       const expected = JSON.stringify(plan);
-      return {actorRef,targetRef,ability,words, recheck() {
-        const fresh = planRolePossession(current(),request);
-        if (JSON.stringify(fresh) !== expected) throw Error('附身双方或能力已变化，请重新确认');
-        return fresh;
+      return {actorRef,targetRef,ability,words, confirm() {
+        current();
+        return backend.saveXeno(xeno => {
+          const fresh = planRolePossession({xeno,routes:backend.routesHere()},request);
+          if (JSON.stringify(fresh) !== expected) throw Error('附身双方或能力已变化，请重新确认');
+          return startRolePossession(xeno,fresh);
+        },{action:'startRolePossession'});
       }};
     }
     return {roster, preview};
@@ -359,6 +370,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
       let count = 0;
       valid();
       const next = await backend.saveXeno((xeno, nextState, cardKey) => {
+        if (cur.possession.pair?.id !== xeno.possession.pair?.id) throw Error('附身状态已变化，请重新同步');
         const scopedRoutes = cardRoutes(nextState?.routes || [], cardKey);
         for (const line of lines) {
           const parts = line.split(/[｜|]/).map(s => s.trim());
@@ -368,17 +380,14 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
           const matchedRoute = findRoute(scopedRoutes, name);
           if (matchedRoute && roleTypeOf(matchedRoute) === 'narrator') continue;
           const isProt = (matchedRoute && roleTypeOf(matchedRoute) === 'protagonist') || kind.includes('主角') || name === xeno.protagonist.name || name === userName();
+          if (conflictsWithPair(xeno,name,matchedRoute,isProt)) continue;
           const ent = isProt ? xeno.protagonist : ensureTarget(xeno, matchedRoute?.name || name);
           if (isProt) {
             xeno.protagonistCleared = false;
             if (name) ent.name = matchedRoute?.name || name;
           }
           if (identity) ent.identity = identity;
-          if (!ent.livingMount.layers.length) {
-            if (GENDERS.includes(gender)) ent.gender = gender;
-            writeBodyLook(xeno, ent, {appearance, bodyBuild}, {story:true});
-            if (physiology) ent.physiology = physiology;
-          }
+          writeStoryBody(xeno,ent,{appearance,bodyBuild,gender,physiology});
           count++;
         }
         const withOrgans = applyXenoUpdateFromText(xeno, raw.replace(/<xeno_update\b[^>]*>[\s\S]*?<\/xeno_update\s*>/gi, ''), {
