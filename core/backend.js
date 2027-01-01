@@ -235,6 +235,7 @@ export class TTSBackend {
         this.activeChatKey = '';
         this.operationDraft = [];
         this.operationRevision = 0;
+        this.xenoSwipeEpoch = 0;
         this.xenoSessions = new Map();
         this.xenoFloors = new Map();
         this.xenoChatRecords = new Map();
@@ -837,6 +838,8 @@ export class TTSBackend {
     }
     // A different reply can leave the exact same gear equipped. Invalidate the wording, not the changes.
     #invalidateOperationPreview() {
+        // A pending actor selection can precede the first operation draft.
+        this.xenoSwipeEpoch++;
         if (!this.operationDraft.length) return;
         this.operationRevision++;
         this.emit('operations',{});

@@ -8,8 +8,10 @@ import {currentDm} from './core/chats.js';
 import {storyLines} from './core/moments.js';
 import {activeChatPreset, cleanTagged} from './core/chat.js';
 import {cardRoutes, findRoute, roleTypeOf} from './core/routes.js';
-import {ensureTarget, writeBodyLook, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
-import {searchStoryMessages} from './host-tt.js';
+import {possessionRoster, planRolePossession, ensureTarget, writeBodyLook, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
+import {storyVisit, checkVisit} from './core/story-scope.js';
+import {possessionWords} from './core/operation-draft.js';
+import {getActiveChatKey, searchStoryMessages} from './host-tt.js';
 import {buildMallRestockRequest, parseSkinSuitApparel, readEquipmentDrafts} from './core/xeno-restock.js';
 import {evidenceLine} from './core/status-history.js';
 import {organRecordText, STATUS_OUTFIT_FIELDS} from './core/character-status.js';
@@ -31,6 +33,46 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     busy[kind] = p;
     backend.emit('xeno', {busy: kind, active: true});
     return p;
+  }
+
+  // Read-only, scoped to one local selection. A confirmation must resolve again
+  // synchronously before any future write, never trust a preview returned by the UI.
+  function openPossessionPlan() {
+    const visit = storyVisit(backend), revision = backend.revision, swipe = backend.xenoSwipeEpoch;
+    const chatKey = backend.activeChatKey, card = backend.cardKey();
+    const session = backend.xenoChatRecords.get(chatKey)?.sessionId;
+    const chat = context()?.chat;
+    if (!card || !chatKey || chatKey === card+'|default' || !session || !Array.isArray(chat))
+      throw Error('请先打开可识别的正文聊天');
+    const last = chat.at(-1), lastSwipe = last?.swipe_id, length = chat.length;
+    function current() {
+      checkVisit(backend,visit);
+      const live = context()?.chat;
+      if (databaseOn(backend)) throw Error('角色间附身预览仅支持本地角色状态');
+      if (getActiveChatKey(context) !== chatKey ||
+          backend.xenoChatRecords.get(chatKey)?.sessionId !== session ||
+          backend.xenoSwipeEpoch !== swipe || live?.length !== length ||
+          live.at(-1) !== last || last?.swipe_id !== lastSwipe || backend.revision !== revision)
+        throw Error('正文、角色或装备状态已变化，请重新选择发动者和目标');
+      return settings();
+    }
+    const roster = possessionRoster(current());
+    const registered = new Map(roster.map(r => [r.id, JSON.stringify(r)]));
+    function preview({actorId,targetId,mode,entryWay,abilityKey}) {
+      const request = {actorId,targetId,mode,entryWay,abilityKey};
+      const plan = planRolePossession(current(),request);
+      const {actorRef, targetRef, actor, ability} = plan;
+      if ([actorRef,targetRef].some(r => registered.get(r.id) !== JSON.stringify(r)))
+        throw Error('可选角色已变化，请重新选择');
+      const words = possessionWords(actor.name,actor,null,{name:targetRef.name,mode,way:entryWay,sync:false});
+      const expected = JSON.stringify(plan);
+      return {actorRef,targetRef,ability,words, recheck() {
+        const fresh = planRolePossession(current(),request);
+        if (JSON.stringify(fresh) !== expected) throw Error('附身双方或能力已变化，请重新确认');
+        return fresh;
+      }};
+    }
+    return {roster, preview};
   }
 
   async function generateRestockText(ctx, messages, responseLength = 1800) {
@@ -465,6 +507,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
   }
 
   return {
+    openPossessionPlan,
     readWornClothes,
     insightRecommend,
     syncFromStory,

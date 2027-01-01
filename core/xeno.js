@@ -8,7 +8,7 @@ import {normalizeVnPortrait} from './vn-portraits.js';
 // Replaces TavernDB with zero-latency local actions, on-demand rule injection, and automatic story state sync.
 
 import {LEGACY_SYNC_PROMPTS, XENO_RULE_TEXTS, INITIAL_MALL_ITEMS, XENO_PROMPT_DEFAULTS, XENO_TRIGGER_KEYWORDS, DEFAULT_XENO_ENTRIES, defaultXenoPreset} from './xeno-catalog.js';
-import {roleTypeOf, isValidRoleName, findRoute} from './routes.js';
+import {roleTypeOf, isValidRoleName, findRoute, cardRoutes} from './routes.js';
 import {encodeBoundVoiceRef, parseBoundVoiceRef} from './xeno-voice.js';
 import {lineEffect} from './voice-fx.js';
 import {normalizeCosplayCharacter, applyLowerBodyDrawState} from './xeno-wear.js';
@@ -1304,24 +1304,63 @@ export function effectiveEntityView(xeno, entity, {forDrawing = false} = {}) {
 
 // ==================== 1. 附身之术 Operations ====================
 
-export function xenoStartPossession(state, {targetName, abilityKey, mode = '浅层共鸣', entryWay = '近距锁定'}) {
+// The status list is deduplicated by name, so also check the original card routes.
+// Never resolve an explicit selection through getEntity's player fallback or findRoute.
+export function possessionRoster({xeno, routes}) {
+  const people = [xeno.protagonist, ...xeno.targets];
+  const registered = cardRoutes(routes,xeno.cardKey);
+  const choices = [];
+  for (const {id,name} of xeno.targets) {
+    if (!id || id === '__protagonist__' || !isValidRoleName(name) ||
+        ['主角','我','me','旁白','__protagonist__'].includes(name)) continue;
+    if (people.filter(e => e.id === id).length !== 1 ||
+        people.filter(e => e.name === name).length !== 1) continue;
+    const matches = registered.filter(r => r.name === name || r.aliases?.includes(name));
+    const route = matches[0];
+    if (matches.length !== 1 || route.name !== name || roleTypeOf(route) !== 'normal' ||
+        !route.id || registered.filter(r => r.id === route.id).length !== 1) continue;
+    choices.push({id, name, routeId:route.id});
+  }
+  return choices;
+}
+
+// Project only the two participants on detached copies. There is deliberately no
+// player slot, shared anchor list or catalog in the result that could be saved as xeno.
+export function planRolePossession(state, {actorId,targetId,mode,entryWay,abilityKey}) {
+  const xeno = state.xeno, roster = possessionRoster(state);
+  const actorRef = roster.find(r => r.id === actorId), targetRef = roster.find(r => r.id === targetId);
+  if (!actorRef || !targetRef || actorId === targetId) throw Error('请选择两位不同且登记唯一的普通角色');
+  if (!POSSESSION_MODES.includes(mode) || !['近距锁定','灵体游离'].includes(entryWay))
+    throw Error('请重新选择附身方式和模式');
+  const actor = xeno.targets.find(e => e.id === actorId), target = xeno.targets.find(e => e.id === targetId);
+  if (xeno.possession.active || xeno.fusion.active || xeno.parasite.bodyHost ||
+      [actor,target].some(e => e.baseSnapshot || e.hostingState === '已消融'))
+    throw Error('当前形态有冲突，请先核对双方的状态');
+  if (['appearance','bodyBuild'].some(key => actor.statusLocks[key] && actor[key] !== target[key]))
+    throw Error('发动者锁定的外貌或体型与目标不一致，请先核对角色状态');
+  // Only an explicit null selects the terminal. A missing equipment key must not
+  // silently turn a conditional ability into a direct activation.
+  let ability = null;
+  if (abilityKey !== null) {
+    ability = equippedAbilities(xeno,actor).find(a => a.key === abilityKey && a.module === 'possession');
+    if (!ability) throw Error('发动者的附身能力已变化，请重新选择');
+  }
+  const possession = {actorId,targetId,targetName:target.name,mode,entryWay,organSync:false,
+    abilitySource:sourceOf(xeno,actor,'possession',abilityKey)};
+  const [nextActor,nextTarget] = [actor,target].map(e => structuredClone({...e,portraitData:''}));
+  enterPossession(possession,nextActor,nextTarget);
+  return {actorRef,targetRef,ability,possession,actor:nextActor,target:nextTarget};
+}
+
+export function xenoStartPossession(state, {actorId = '__protagonist__', targetId, targetName, abilityKey, mode = '浅层共鸣', entryWay = '近距锁定'}) {
+  // This legacy write also updates the player's anchors. Never route another actor through it.
+  if (actorId !== '__protagonist__' || targetId !== undefined) throw Error('主角附身入口不能代其他角色发动');
   const next = normalizeXeno(state);
   const target = ensureTarget(next, targetName);
   const chosenMode = POSSESSION_MODES.includes(mode) ? mode : (entryWay === '灵体游离' ? '完全占据' : '浅层共鸣');
 
   // If fusion was active, close it cleanly first
   if (next.fusion.active) next.fusion.active = false;
-
-  // Save protagonist's original body parameters if not yet saved
-  if (!next.protagonist.baseSnapshot) {
-    next.protagonist.baseSnapshot = {
-      gender: next.protagonist.gender,
-      appearance: next.protagonist.appearance,
-      bodyBuild: next.protagonist.bodyBuild,
-      physiology: next.protagonist.physiology,
-      voiceRole: next.protagonist.voiceRole
-    };
-  }
 
   next.possession.active = true;
   next.possession.abilitySource = sourceOf(next,next.protagonist,'possession',abilityKey);
@@ -1337,24 +1376,37 @@ export function xenoStartPossession(state, {targetName, abilityKey, mode = '浅�
     });
   }
 
-  syncPossessionEntities(next, target);
+  enterPossession(next.possession, next.protagonist, target);
   next.selectedTarget = target.name;
   return next;
 }
 
-function syncPossessionEntities(next, target) {
-  const mode = next.possession.mode;
-  const syncOrgan = next.possession.organSync;
-  const basePhys = next.protagonist.baseSnapshot?.physiology || '使用者本体生殖器官';
-  const organNote = syncOrgan ? `；【器官同步激活：已在对应部位生长出${next.protagonist.name}本体的生殖器官（${basePhys}），由意念精确控制】` : '';
+function enterPossession(possession, actor, target) {
+  if (!actor.baseSnapshot) {
+    actor.baseSnapshot = {
+      gender: actor.gender,
+      appearance: actor.appearance,
+      bodyBuild: actor.bodyBuild,
+      physiology: actor.physiology,
+      voiceRole: actor.voiceRole
+    };
+  }
+  syncPossessionEntities(possession, actor, target);
+}
 
-  next.protagonist.currentBody = target.originalBody || `${target.name}的肉体`;
-  next.protagonist.changeReason = `附身（${mode} · ${next.possession.entryWay}）`;
-  next.protagonist.hostingState = '原始本体托管中 · 30%次魂镜像独立运行（封锁能力记忆）';
-  next.protagonist.gender = syncOrgan ? '扶她' : target.gender;
-  next.protagonist.appearance = target.appearance;
-  next.protagonist.bodyBuild = target.bodyBuild;
-  next.protagonist.physiology = target.physiology.replace(/；【器官同步激活：[^】]*】/g, '') + organNote;
+function syncPossessionEntities(possession, actor, target) {
+  const mode = possession.mode;
+  const syncOrgan = possession.organSync;
+  const basePhys = actor.baseSnapshot?.physiology || '使用者本体生殖器官';
+  const organNote = syncOrgan ? `；【器官同步激活：已在对应部位生长出${actor.name}本体的生殖器官（${basePhys}），由意念精确控制】` : '';
+
+  actor.currentBody = target.originalBody || `${target.name}的肉体`;
+  actor.changeReason = `附身（${mode} · ${possession.entryWay}）`;
+  actor.hostingState = '原始本体托管中 · 30%次魂镜像独立运行（封锁能力记忆）';
+  actor.gender = syncOrgan ? '扶她' : target.gender;
+  actor.appearance = target.appearance;
+  actor.bodyBuild = target.bodyBuild;
+  actor.physiology = target.physiology.replace(/；【器官同步激活：[^】]*】/g, '') + organNote;
 
   const modeDesc = {
     '浅层共鸣': '被附身·浅层共鸣（目标毫无察觉，使用者共享感官与情绪）',
@@ -1363,7 +1415,8 @@ function syncPossessionEntities(next, target) {
     '认知覆盖': '被附身·认知覆盖（使用者操控身体，目标清醒但坚信一切言行皆出于自身本心）'
   }[mode];
   target.changeReason = modeDesc;
-  target.hostingState = mode === '浅层共鸣' ? '目标原本意识主导（未察觉潜入者）' : '身体控制权已被主角接管';
+  const controller = possession.actorId ? actor.name : '主角';
+  target.hostingState = mode === '浅层共鸣' ? '目标原本意识主导（未察觉潜入者）' : '身体控制权已被'+controller+'接管';
   target.physiology = target.physiology.replace(/；【器官同步激活：[^】]*】/g, '') + organNote;
   if (mode === '认知覆盖') {
     target.cognitionState.relationOverride = '潜意识完全合理化当前身体的一切言行，坚信全是自己发自内心想做的';
@@ -1376,7 +1429,7 @@ export function xenoSetPossessionMode(state, mode) {
   if (!next.possession.active || !POSSESSION_MODES.includes(mode)) return next;
   next.possession.mode = mode;
   const target = ensureTarget(next, next.possession.targetName);
-  syncPossessionEntities(next, target);
+  syncPossessionEntities(next.possession, next.protagonist, target);
   return next;
 }
 
@@ -1385,7 +1438,7 @@ export function xenoToggleOrganSync(state, force) {
   if (!next.possession.active) throw Error('请先附身一个目标后再开启器官同步');
   next.possession.organSync = typeof force === 'boolean' ? force : !next.possession.organSync;
   const target = ensureTarget(next, next.possession.targetName);
-  syncPossessionEntities(next, target);
+  syncPossessionEntities(next.possession, next.protagonist, target);
   return next;
 }
 
@@ -2064,7 +2117,7 @@ export function xenoApplyBodyMod(state, {abilityKey, targetKey = '__protagonist_
   if (next.possession.active && next.possession.targetName) {
     const possTarget = next.targets.find(t => t.name === next.possession.targetName);
     if (possTarget && entity === possTarget && (patch.gender !== undefined || patch.physiology !== undefined)) {
-      syncPossessionEntities(next, possTarget);
+      syncPossessionEntities(next.possession, next.protagonist, possTarget);
     } else if (possTarget && entity === next.protagonist) {
       if (patch.gender && GENDERS.includes(patch.gender)) possTarget.gender = patch.gender;
       if (patch.physiology !== undefined) possTarget.physiology = entity.physiology;

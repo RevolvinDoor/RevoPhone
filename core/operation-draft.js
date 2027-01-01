@@ -170,6 +170,20 @@ function layersText(who,before,after) {
   return who+join(changes);
 }
 
+// A staged pair uses the same wording as the manual output, without adding a draft row.
+export function possessionWords(who, actor, before, after) {
+  if (!after) return {text:who+'解除了对'+before.name+'的附身', more:''};
+  const sameTarget = before?.name === after.name;
+  let text;
+  if (sameTarget && before.mode === after.mode && before.way === after.way) {
+    text = who+(after.sync?'开启':'关闭')+'了与'+after.name+'的器官同步';
+  } else {
+    text = who+(sameTarget?'将对'+after.name+'的附身调整为':'附身于'+after.name+'，采用')+after.mode
+      +(after.sync?'，开启器官同步':before?.sync?'，关闭器官同步':'');
+  }
+  return {text, more:join(['切入方式为'+after.way,actor.appearance,actor.bodyBuild])};
+}
+
 function describe(row,state) {
   const {type,field,before:a,after:b,used} = row;
   const who = row.id===state.protagonist.id ? '我' : state.targets.find(e=>e.id===row.id)?.name || row.who;
@@ -195,11 +209,7 @@ function describe(row,state) {
       break;
     case 'possession':
       title = '附身';
-      if (!b) text = '我解除了对'+a.name+'的附身';
-      else if (a?.name===b.name && a.mode===b.mode && a.way===b.way) text = '我'+(b.sync?'开启':'关闭')+'了与'+b.name+'的器官同步';
-      else text = (a?.name===b.name?'我将对'+b.name+'的附身调整为':'我附身于'+b.name+'，采用')+b.mode
-        +(b.sync?'，开启器官同步':a?.sync?'，关闭器官同步':'');
-      more = b ? join(['切入方式为'+b.way,state.protagonist.appearance,state.protagonist.bodyBuild]) : '';
+      ({text,more} = possessionWords('我',state.protagonist,a,b));
       break;
     case 'fusion':
       title = '融合';
