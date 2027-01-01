@@ -1,5 +1,7 @@
 import {STATUS_FIELDS,STATUS_OUTFIT_FIELDS,restoreStatusField,statusValue} from './character-status.js';
 import {itemOccupant} from './xeno-wear.js';
+import {indexPossessions,replayPossessions} from './possession-groups.js';
+import {writeBodyLook} from './xeno.js';
 
 const person = (snapshot,id)=>snapshot && [snapshot.protagonist,...(snapshot.targets || [])].find(e=>e?.id===id);
 const equal = (a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -45,6 +47,50 @@ function canRestore(state,entity,before,after,field) {
   });
 }
 
+// A name-derived legacy group key cannot distinguish two visits to the same host.
+// Authorize a shared edit only when both copies agree at all three points.
+function lookUndo(state,floors,floor,id,field) {
+  const record = floors[floor];
+  const blocked = {undoReason:'身体归属、附身记录或双方状态不一致，无法单项撤销'};
+  const body = e => [e.id,e.name,e.originalBody,e.currentBody,e.databaseHomeBody,e.databaseCurrentBody,e.bodySourceAbility];
+  const snapshots = [record.before,record.swipes[record.activeSwipe],state];
+  let scope, partner;
+  for (const snap of snapshots) {
+    const p = snap.possession, entity = person(snap,id);
+    if (!id || !snap.protagonist || !Array.isArray(snap.targets) || !p || typeof p.active!=='boolean' ||
+        (p.extraPairs && (!p.pair || !Array.isArray(p.extraPairs))) ||
+        snap.cardKey!==state.cardKey || typeof entity[field]!=='string' ||
+        [snap.protagonist,...snap.targets].filter(e=>e && (e.id===id || (entity.name && e.name===entity.name))).length!==1) return blocked;
+    let group;
+    try { group = indexPossessions(snap).byMember.get(id); } catch { return blocked; }
+    if (snap.possessionOrigin && (!Array.isArray(snap.possessionOrigin.groups) || snap.possessionOrigin.unknown ||
+        replayPossessions(state,snap,true).skip?.(entity))) return blocked;
+    let key;
+    if (group) {
+      const {actor,target,pair} = group;
+      if ((!pair && !p.playerLink?.id) || !actor.baseSnapshot || target.baseSnapshot ||
+          actor.currentBody!==(target.originalBody || target.name+'的肉体') ||
+          (target.currentBody && target.currentBody!==actor.currentBody) ||
+          actor[field]!==target[field] || [actor,target].some(e=>e.livingMount?.layers?.length!==0)) return blocked;
+      if (actor.statusLocks?.[field] || target.statusLocks?.[field])
+        return {undoReason:'当前或历史记录中有一方锁定此项，无法撤销'};
+      partner = actor===entity ? target : actor;
+      key = [group.id,body(actor),body(target),pair?.actor.routeId,pair?.target.routeId || p.playerLink?.targetRouteId];
+    } else {
+      if (entity.baseSnapshot) return blocked;
+      key = [null,body(entity),entity.livingMount?.layers?.map(l=>[l.kind,l.itemId])];
+    }
+    if (scope && !equal(scope,key)) return blocked;
+    scope = key;
+  }
+  // The selected person's history alone cannot rule out a later edit to the other copy.
+  if (partner && Object.entries(floors).some(([n,r])=>Number(n)>floor && r.activeSwipe!=null &&
+      person(r.before,partner.id)?.[field]!==person(r.swipes?.[r.activeSwipe],partner.id)?.[field]))
+    return {undoReason:'附身另一方有后续变化，无法撤销'};
+  return {lookScope:JSON.stringify([scope,...snapshots.map(s=>person(s,id)[field])]),
+    ...(partner && {partner:partner.name || '主角',partnerId:partner.id})};
+}
+
 export function statusHistory(state,floors,id,visible,chat) {
   const rows = [], seen = new Set(), current = person(state,id);
   if (!current) return rows;
@@ -60,8 +106,9 @@ export function statusHistory(state,floors,id,visible,chat) {
       if (text===undefined) text = visible?.(floor) ?? null;
       const terms = [value.split(/[（(·，,]/)[0].trim(),...itemIds(after,field).map(key=>state.items.find(i=>i.id===key)?.name)];
       if (value==='无') terms.push(old.split(/[（(·，,]/)[0].trim());
+      const look = field==='appearance' || field==='bodyBuild' ? lookUndo(state,floors,floor,id,field) : {};
       rows.push({id,floor,swipe,field,label,old,value,evidence:text===null ? null : evidenceLine(text,terms,state,id),
-        undo:!seen.has(field) && canRestore(state,current,before,after,field)});
+        ...look, undo:!look.undoReason && !seen.has(field) && canRestore(state,current,before,after,field)});
       seen.add(field);
     }
   }
@@ -71,8 +118,12 @@ export function statusHistory(state,floors,id,visible,chat) {
 export function undoStatus(state,floors,request) {
   const {id,floor,swipe,field} = request;
   const match = statusHistory(state,floors,id).find(row=>row.floor===floor && row.swipe===swipe && row.field===field);
-  if (!match?.undo || match.old!==request.old || match.value!==request.value) throw Error('这项状态已变化、被锁定或装备不可用，请重新检查');
+  if (match?.undoReason) throw Error(match.undoReason);
+  if (!match?.undo || match.old!==request.old || match.value!==request.value || match.lookScope!==request.lookScope ||
+      match.partnerId!==request.partnerId) throw Error('这项状态已变化、被锁定或装备不可用，请重新检查');
   const current = person(state,id);
-  restoreStatusField(current,person(floors[floor].before,id),field);
+  const original = person(floors[floor].before,id);
+  if (match.partnerId) writeBodyLook(state,current,{[field]:original[field]});
+  else restoreStatusField(current,original,field);
   return state;
 }

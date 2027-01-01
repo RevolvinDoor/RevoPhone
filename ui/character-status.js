@@ -129,13 +129,15 @@ export function characterStatusApp(ctx) {
         ${rows.map((row,i)=>`<section class="group pad"><strong>#${row.floor} · ${esc(row.label)}</strong>
           <p>${esc(row.old)} → ${esc(row.value)}</p>
           <p class="hint">${esc(evidenceHint(row.evidence))}</p>
-          ${row.undo ? `<button type="button" class="secondary" data-undo="${i}">撤销这项变化</button>` : '<small>已有后续变更、锁定或来源限制</small>'}</section>`).join('') || '<p>当前角色暂无剧情变化记录。</p>'}`);
+          ${row.undo ? `<button type="button" class="secondary" data-undo="${i}">${row.partner ? '同步撤销双方这项变化' : '撤销这项变化'}</button>`
+            : `<small>${esc(row.undoReason || '已有后续变更、锁定或来源限制')}</small>`}</section>`).join('') || '<p>当前角色暂无剧情变化记录。</p>'}`);
       d.body.addEventListener('click',async event=>{
         const button = event.target.closest('[data-undo]');
         if (!button) return;
         const row = rows[Number(button.dataset.undo)];
         try {
-          if (!await ctx.confirm('恢复'+row.label+'？',row.value+' → '+row.old)) return;
+          const linked = row.partner ? '将同时恢复附身另一方「'+row.partner+'」的同一项。\n' : '';
+          if (!await ctx.confirm('恢复'+row.label+'？',linked+row.value+' → '+row.old)) return;
           await api.xenoAct('undoStatus',row);
           d.close(true); v.refresh(); ctx.notify('已恢复'+row.label);
         } catch (error) {ctx.notify(error.message,{error:true});}

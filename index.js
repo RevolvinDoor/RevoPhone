@@ -654,6 +654,16 @@ function connect(source){
   xenoSyncStory:()=>{check();return xenoHost.syncFromStory();},
   mallRestock:options=>{check();return xenoHost.mallRestock(options||{});},
   statusHistory:id=>{check();return owner.statusHistory(id,visibleFloorText,context()?.chat);},
+  xenoAct:(action,payload)=>{
+   if(action==='undoStatus' && ['appearance','bodyBuild'].includes(payload?.field)){
+    check();
+    const {floor,swipe}=payload, message=context()?.chat?.[floor];
+    if(!panel?.open || openSpace().key!==owner.cardKey() || getActiveChatKey(context,owner.cardKey())!==owner.activeChatKey ||
+       !message || String(message.swipe_id??0)!==swipe || message.mes!==owner.getChatFloors()[floor]?.texts?.[swipe])
+     throw Error('正文或回复已变化，请重新打开历史记录');
+   }
+   return api.xenoAct(action,payload);
+  },
   appendOperations:(review,text)=>{
    check();
    if(!panel?.open)throw Error('请重新打开手机预览');

@@ -1385,10 +1385,15 @@ export class TTSBackend {
         if (result?.then) return result.then(value=>{clear();return value;});
         clear(); return result;
     }
+    lookHistoryVersion() {
+        return JSON.stringify([this.revision,this.xenoSwipeEpoch,this.xenoChatRecords.get(this.activeChatKey)?.sessionId]);
+    }
     statusHistory(id,visible,chat) {
         if (databaseOn(this)) return [];
         const visit = storyVisit(this);
-        return statusHistory(this.settings.xeno,this.getChatFloors(),id,visible,chat).map(row=>({...row,visit}));
+        return statusHistory(this.settings.xeno,this.getChatFloors(),id,visible,chat).map(row=>({
+            ...row,visit,...(row.lookScope && {lookVersion:this.lookHistoryVersion()})
+        }));
     }
     xenoAct(action, payload = {}) {
         if (multiplePossessions(this.settings.xeno.possession) &&
@@ -1397,6 +1402,11 @@ export class TTSBackend {
         const p = payload && typeof payload === 'object' ? clone(payload) : {};
         if (p.abilityKey && p.chatKey !== (this.activeChatKey || '')) throw Error('聊天已切换，请重新选择能力');
         if (action==='undoStatus' && (databaseOn(this) || !sameVisit(this,p.visit))) throw Error('请在原本地聊天中重新打开历史记录');
+        if (action==='undoStatus' && ['appearance','bodyBuild'].includes(p.field)) {
+            if (this.switchingCharacterStorage || p.lookVersion!==this.lookHistoryVersion())
+                throw Error('这项状态已变化、被锁定或已切换回复，请重新打开历史记录');
+            if (p.partnerId) validatePossessions(this.settings.xeno,this.routesHere());
+        }
         if (action==='equipItem' && p.chatKey!==undefined && p.chatKey!==this.activeChatKey) throw Error('请在原聊天中重新读取装备');
         const removal = action === 'deleteItem' || action === 'discardWardrobeItem';
         const recategorizing = action === 'saveItem' && 'category' in p && p.category !== 'skin_suit';
