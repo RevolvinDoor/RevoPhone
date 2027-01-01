@@ -1,7 +1,7 @@
 import {equippedAbilities} from '../core/abilities.js';
-import {multiplePossessions} from '../core/possession-groups.js';
+import {indexPossessions} from '../core/possession-groups.js';
 import {abilityControls, useAbility} from './abilities.js';
-import {chooseRoleAction, releaseRoleDialog} from './xeno-possession.js';
+import {activePossessions, chooseRoleAction, releaseGroupDialog} from './xeno-possession.js';
 // App 1: 异构终端 (xeno)
 import {createView, esc, heading, help} from './common.js';
 import {icon} from './icons.js';
@@ -129,18 +129,30 @@ export function xenoApp(ctx) {
     `;
   }
 
+  // Preserve the existing player-only return path when the original host is
+  // gone. Never settle memories on a replacement with the same display name.
+  function missingPlayerHost(xeno) {
+    const p = xeno.possession;
+    return p.active && !p.pair && xeno.protagonist.baseSnapshot &&
+      !xeno.targets.some(t => t.name === p.targetName || t.id === p.playerLink?.targetId);
+  }
+
   function renderPossessionModule(xeno, curTarget) {
     const p = xeno.possession;
-    if (multiplePossessions(p)) return '<div class="xeno-module-card">当前有多组附身，单组面板暂不支持操作。</div>';
-    if (p.pair) {
-      const {actor,target,mode,entryWay,abilitySource,id} = p.pair;
-      return `<div class="xeno-module-card">
-        <div class="xeno-sec-title"><strong>附身之术</strong><span class="xeno-state-pill on">附身中</span></div>
-        <div class="xeno-active-banner">
-          <p><b>发动者：</b>${esc(actor.name)} → <b>目标：</b>${esc(target.name)}</p>
-          <p>${esc(entryWay)} · ${esc(mode)} · ${abilitySource ? esc(abilitySource.itemName+' · '+abilitySource.name) : '异构终端'}</p>
-          <button type="button" class="xeno-btn danger" data-action="role-release" data-pair="${esc(id)}">脱离附身（认知篡改结算）</button>
-        </div></div>`;
+    const local = !api.characterStorage?.().database;
+    const canAdd = !linked && local;
+    let playerGroup;
+    try {
+      if (p.pair) return local ? activePossessions(api,xeno,canAdd)
+        : '<div class="xeno-module-card">请回到本地角色状态管理附身关系。</div>';
+      if (local && missingPlayerHost(xeno)) return `<div class="xeno-module-card">
+        <p>原宿主「${esc(p.targetName)}」已不在角色列表。可只恢复主角原身，不写入任何角色的记忆。</p>
+        <button class="xeno-btn danger" type="button" data-action="poss-return"
+          data-visit="${esc(api.statusVisit())}" data-link="${esc(JSON.stringify([p.playerLink,p.targetName]))}">只恢复主角原身</button>
+      </div>`;
+      if (p.active && local) playerGroup = indexPossessions(xeno).byMember.get(xeno.protagonist.id);
+    } catch (error) {
+      return `<div class="xeno-module-card">${esc(error.message)}。请核对原角色与宿主，暂不操作。</div>`;
     }
     const busyInsight = api.xenoBusy?.('insight');
     const modeDescriptions = {
@@ -156,8 +168,9 @@ export function xenoApp(ctx) {
           <span class="xeno-state-pill ${p.active ? 'on' : ''}">${p.active ? `附身中：${esc(p.targetName)}（${esc(p.mode)}）` : '未发动（意识在本体）'}</span>
         </div>
         ${p.active ? `
-          <div class="xeno-active-banner">
-            <p><b>当前附身目标：</b>${esc(p.targetName)} ｜ <b>切入途径：</b>${esc(p.entryWay)}</p>
+          <div class="xeno-active-banner" data-player-relation="${esc(playerGroup?.id)}" data-visit="${esc(api.statusVisit())}">
+            <p><b>发动者：</b>${esc(xeno.protagonist.name || '主角')} → <b>宿主：</b>${esc(p.targetName)}</p>
+            <p>切入途径：${esc(p.entryWay)} · 能力来源：${p.abilitySource ? esc(p.abilitySource.itemName+' · '+p.abilitySource.name) : '异构终端'}</p>
             <p class="sub">${esc(modeDescriptions[p.mode] || '')}</p>
             <div class="xeno-chip-group">
               ${POSSESSION_MODES.map(m => `<button type="button" class="xeno-chip ${p.mode === m ? 'active' : ''}" data-action="poss-switch-mode" data-mode="${esc(m)}">${esc(m)}</button>`).join('')}
@@ -168,6 +181,7 @@ export function xenoApp(ctx) {
               </button>
               <button type="button" class="xeno-btn danger" data-action="poss-release">脱离附身（认知篡改结算）</button>
             </div>
+            ${canAdd ? `<button type="button" class="xeno-btn primary full" data-action="group-add" data-visit="${esc(api.statusVisit())}">新增独立附身</button>` : ''}
             ${['完全占据', '认知覆盖'].includes(p.mode) ? `
               <div class="xeno-swap-box">
                 <span>⚡ <b>永久肉体互换</b>（仅完全占据/认知覆盖可用，双方原始本体永久对调）：</span>
@@ -1016,9 +1030,27 @@ export function xenoApp(ctx) {
     if (act === 'role-possess') return chooseRoleAction(ctx,'possession');
     if (act === 'role-build') return chooseRoleAction(ctx,'body_mod');
     if (act === 'role-rule') return chooseRoleAction(ctx,'cognition_mod');
-    if (act === 'role-release') {
-      if (el.dataset.pair !== xeno.possession.pair?.id) throw Error('附身关系已变化，请重新选择');
-      return releaseRoleDialog(ctx,xeno.possession.pair);
+    if (act === 'group-release') return releaseGroupDialog(ctx,xeno,el.dataset);
+    if (act === 'group-add') {
+      if (linked || el.dataset.visit !== api.statusVisit()) throw Error('请在原聊天中重新选择附身');
+      return chooseRoleAction(ctx,'possession',true);
+    }
+    if (act === 'poss-return') {
+      const {playerLink,targetName} = xeno.possession;
+      if (api.characterStorage?.().database || !missingPlayerHost(xeno) || el.dataset.visit !== api.statusVisit() ||
+          el.dataset.link !== JSON.stringify([playerLink,targetName])) throw Error('原宿主状态已变化，请重新核对');
+      const version = api.possessionVersion();
+      if (!await ctx.confirm('只恢复主角原身？','找不到原宿主「'+targetName+'」，本次不会结算宿主记忆。')) return;
+      if (version !== api.possessionVersion()) throw Error('附身或正文状态已变化，请重新确认');
+      await api.xenoAct('releasePossession');
+      ctx.notify('主角已回归原身');
+      return;
+    }
+    if (['poss-release','poss-swap','poss-switch-mode','poss-organ-sync'].includes(act)) {
+      const row = el.closest('[data-player-relation]')?.dataset;
+      if (!xeno.possession.active || xeno.possession.pair || row?.visit !== api.statusVisit() ||
+          (!api.characterStorage?.().database && row.playerRelation !== indexPossessions(xeno).byMember.get(xeno.protagonist.id)?.id))
+        throw Error('主角附身关系已变化，请重新选择');
     }
     if (act === 'poss-way') {
       entryWay = el.dataset.way;
@@ -1051,6 +1083,7 @@ export function xenoApp(ctx) {
       return;
     }
     if (act === 'poss-release') {
+      const version = api.possessionVersion();
       const d = ctx.dialog('脱离附身 · 认知篡改结算', `
         <div class="xeno-sheet-form">
           <p class="help-copy">脱离瞬间将自动触发【认知篡改】，把附身期间的行为修饰为符合目标性格的虚假记忆，同时你的主魂将融合接收 30% 次魂在分离期间的记忆。</p>
@@ -1068,16 +1101,26 @@ export function xenoApp(ctx) {
         if (e.target.closest('[data-sheet-cancel]')) d.close(null);
         if (e.target.closest('[data-sheet-confirm]')) {
           const fakeMemory = d.body.querySelector('[data-fake-mem]')?.value?.trim() || '';
-          await api.xenoAct('releasePossession', {fakeMemory});
-          d.close(true);
-          ctx.notify('已脱离附身并回归原始本体');
+          const button = d.body.querySelector('[data-sheet-confirm]');
+          if (!d.live || button.disabled) return;
+          button.disabled = true;
+          try {
+            if (version !== api.possessionVersion()) throw Error('附身或正文状态已变化，请重新确认');
+            await api.xenoAct('releasePossession', {fakeMemory});
+            d.close(true);
+            ctx.notify('已脱离附身并回归原始本体');
+          } catch (error) {
+            button.disabled = false;
+            ctx.notify(error.message,{error:true});
+          }
         }
       });
       return;
     }
     if (act === 'poss-swap') {
-      const swapType = el.dataset.swap;
+      const swapType = el.dataset.swap, version = api.possessionVersion();
       if (await ctx.confirm('执行永久肉体互换？', '互换后，目标的肉体将永久成为你新的原始本体，目标灵魂将在你原先的肉体中苏醒。')) {
+        if (version !== api.possessionVersion()) throw Error('附身或正文状态已变化，请重新确认');
         await api.xenoAct('bodySwap', {swapType});
         ctx.notify('已完成永久肉体互换！');
       }

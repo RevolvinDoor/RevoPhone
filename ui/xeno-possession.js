@@ -1,22 +1,90 @@
 import {esc} from './common.js';
+import {indexPossessions} from '../core/possession-groups.js';
 import {equippedAbilities} from '../core/abilities.js';
 import {POSSESSION_MODES, canChangeBuild} from '../core/xeno.js';
 
 const option = (value,label) => `<option value="${esc(value)}">${esc(label)}</option>`;
 
-export function chooseRoleAction(ctx, module) {
+const sourceLabel = a => a ? a.itemName+' · '+a.name : '异构终端';
+const actorLabel = actor => actor.id === '__protagonist__' ? (actor.name ? actor.name+'（主角）' : '主角') : actor.name;
+
+// A row may outlive its original chat or be promoted from extraPairs to pair.
+// Never use display position or the terminal's current target as identity.
+function rowKey(visit,g) {
+  return JSON.stringify([visit,g.id,g.actor.id,g.target.id,g.actor.name,g.target.name,
+    g.mode,g.entryWay,g.abilitySource,g.organSync]);
+}
+
+export function activePossessions(api,state,canAdd) {
+  const visit = api.statusVisit();
+  const groups = [...indexPossessions(state).byId.values()];
+  const add = canAdd ? `<button type="button" class="xeno-btn primary full" data-action="group-add"
+    data-visit="${esc(visit)}">新增独立附身</button>` : '';
+  const cards = groups.map(g => `<div class="xeno-active-banner">
+    <p><b>发动者：</b>${esc(actorLabel(g.actor))} → <b>宿主：</b>${esc(g.target.name)}</p>
+    <p>${esc(g.entryWay)} · ${esc(g.mode)}${g.organSync ? ' · 器官同步中' : ''}</p>
+    <p>能力来源：${esc(sourceLabel(g.abilitySource))}</p>
+    <button type="button" class="xeno-btn danger" data-action="group-release"
+      data-relation="${esc(g.id)}" data-row="${esc(rowKey(visit,g))}">脱离此组并结算记忆</button>
+  </div>`).join('');
+  return `<div class="xeno-module-card">
+    <div class="xeno-sec-title"><strong>附身之术</strong><span class="xeno-state-pill on">${groups.length} 组附身中</span></div>
+    ${cards}${add}<p class="xeno-hint">每人只能参与一组。主角的锚点和互换仍在原单人面板管理。</p>
+  </div>`;
+}
+
+function openGroupSession(ctx) {
+  const {api} = ctx, visit = api.statusVisit();
+  const controller = new ctx.win.AbortController();
+  const session = api.openPossessionPlan(controller.signal);
+  function watch(d) {
+    const stop = api.subscribe(() => {
+      if (d.live && visit !== api.statusVisit()) d.close();
+    });
+    d.onClose(() => { controller.abort(); stop(); });
+  }
+  return {session,watch};
+}
+
+async function saveGroup(ctx,d,plan) {
+  const fields = [...d.body.querySelectorAll('select,textarea,button:not([data-sheet-close])')].filter(e => !e.disabled);
+  fields.forEach(e => e.disabled = true);
+  try {
+    const {mirrored} = await plan.confirm();
+    if (!d.live) return;
+    d.close();
+    const result = plan.action.startsWith('release') ? plan.actor+' 已脱离 '+plan.target+' 并回归原身' : plan.actor+' 已附身 '+plan.target;
+    ctx.notify(result + (mirrored ? '，可在「输出到正文」中预览' : '。本机已保存，聊天文件同步未确认'));
+  } catch (error) {
+    if (!d.live) return;
+    fields.forEach(e => e.disabled = false);
+    ctx.notify(error.message,{error:true});
+  }
+}
+
+export function chooseRoleAction(ctx, module, additional = false) {
   const cognition = module === 'cognition_mod';
   const body = module === 'body_mod';
   const label = body ? '体型改造' : cognition ? '常识改写' : '附身';
-  const session = ctx.api.openRolePlan(module);
+  const group = additional ? openGroupSession(ctx) : null;
+  const session = group ? group.session : ctx.api.openRolePlan(module);
   if (session.activeId) throw Error('附身状态已变化，请重新打开');
-  if (session.roster.length < 2) throw Error('需要两位姓名和身份唯一的已登记普通角色，请先检查角色列表');
+  if (!group && session.roster.length < 2) throw Error('需要两位姓名和身份唯一的已登记普通角色，请先检查角色列表');
   const state = ctx.api.getState().xeno;
-  const people = session.roster.map(r => option(r.id,r.name)).join('');
-  const d = ctx.dialog('指定其他角色发动'+label, `
-    <div class="xeno-sheet-form">
+  const busy = group && indexPossessions(state).byMember;
+  function person(r) {
+    const occupied = busy && busy.get(r.id);
+    if (!occupied) return option(r.id,actorLabel(r));
+    return `<option disabled data-occupied value="${esc(r.id)}">${esc(actorLabel(r))}（已参与 · ${occupied.actor.id === r.id ? '发动者' : '宿主'}）</option>`;
+  }
+  const people = session.roster.map(person).join('');
+  const player = group ? person(state.protagonist) : '';
+  if (group && session.roster.filter(r => !busy.has(r.id)).length < (busy.has(state.protagonist.id) ? 2 : 1))
+    throw Error('未参与附身的已登记角色不足，请先脱离已有关系，或核对角色姓名与别名');
+  const d = ctx.dialog(group ? '新增独立附身' : '指定其他角色发动'+label, `
+    <div class="xeno-sheet-form" data-options>
       <label class="xeno-field-inline"><span>发动者</span>
-        <select class="xeno-select" data-actor><option value="">请选择发动者</option>${people}</select></label>
+        <select class="xeno-select" data-actor><option value="">请选择发动者</option>${player}${people}</select></label>
       <label class="xeno-field-inline"><span>${label}目标</span>
         <select class="xeno-select" data-target><option value="">请选择目标</option>${people}</select></label>
       <label class="xeno-field-inline"><span>能力来源</span><select class="xeno-select" data-source disabled></select></label>
@@ -31,30 +99,56 @@ export function chooseRoleAction(ctx, module) {
         <option>近距锁定</option><option>灵体游离</option></select></label>
       <label class="xeno-field-inline"><span>附身状态</span><select class="xeno-select" data-mode>
         ${POSSESSION_MODES.map(m => option(m,m)).join('')}</select></label>
-      <p class="help-copy">本次不会切换主角，也不会使用主角的锚点。发动后可在「附身之术」中脱离。</p>`}
+      <p class="help-copy">${group ? '仅可选择未参与附身且身份唯一的角色。主角发动沿用原锚点规则，其他角色不使用主角锚点。' : '本次不会切换主角，也不会使用主角的锚点。发动后可在「附身之术」中脱离。'}</p>`}
       <div class="actions"><button type="button" class="secondary" data-sheet-close>取消</button>
         <button type="button" class="primary" data-review disabled>核对${label}</button></div>
-    </div>`);
+    </div>
+    ${group ? '<div data-summary class="xeno-sheet-form" hidden></div>' : ''}`);
   const find = key => d.body.querySelector('[data-'+key+']');
   const actor = find('actor'), target = find('target'), source = find('source'), review = find('review');
-  d.body.addEventListener('change', event => {
-    if (event.target === actor) {
+  group?.watch(d);
+  function update(changed) {
+    if (changed === actor) {
       if (actor.value === target.value) target.value = '';
-      for (const o of target.options) o.disabled = !!o.value && o.value === actor.value;
-      const entity = state.targets.find(e => e.id === actor.value);
+      for (const o of target.options) o.disabled = o.hasAttribute('data-occupied') || (!!o.value && o.value === actor.value);
+      const entity = group && actor.value === state.protagonist.id ? state.protagonist : state.targets.find(e => e.id === actor.value);
       const abilities = entity ? equippedAbilities(state,entity).filter(a => a.module === module && (!body || canChangeBuild(a))) : [];
       source.innerHTML = option('terminal','异构终端') + abilities.map(a => option(a.key,a.itemName+' · '+a.name)).join('');
       source.disabled = !entity;
     }
-    if (module === 'possession' && event.target === find('way')) find('mode').value = event.target.value === '灵体游离' ? '完全占据' : '浅层共鸣';
+    if (module === 'possession' && changed === find('way')) find('mode').value = changed.value === '灵体游离' ? '完全占据' : '浅层共鸣';
     review.disabled = !actor.value || !target.value || actor.value === target.value || !source.value;
-  });
+  }
+  d.body.addEventListener('change', event => update(event.target));
+  if (group && !busy.has(state.protagonist.id)) {
+    actor.value = state.protagonist.id;
+    update(actor);
+  }
   review.onclick = async () => {
     if (!d.live || review.disabled) return;
     try {
-      const plan = session.preview({actorId:actor.value,targetId:target.value,
+      const plan = session.preview({action:'start',actorId:actor.value,targetId:target.value,
         entryWay:find('way')?.value,mode:find('mode')?.value,rule:find('rule')?.value,build:find('build')?.value,
         abilityKey:source.value === 'terminal' ? null : source.value});
+      if (group) {
+        const summary = find('summary');
+        const a = plan.ability;
+        summary.innerHTML = `<p>发动者：${esc(actor.selectedOptions[0].textContent)} → 宿主：${esc(plan.target)}</p>
+          <p>${esc(find('way').value)} · ${esc(find('mode').value)}</p>
+          <p>能力来源：${esc(sourceLabel(a))}</p>
+          ${a && (a.type === '条件' || a.condition) ? '<p>确认已满足条件与代价：'+esc(a.condition || '请核对单品说明')+'</p>' : ''}
+          <p>只新增这组关系。正文需另行预览、手动追加。</p>
+          <div class="actions"><button type="button" class="secondary" data-back>返回修改</button>
+            <button type="button" class="primary" data-start>确认发动</button></div>`;
+        find('options').hidden = true;
+        summary.hidden = false;
+        find('back').onclick = () => { summary.hidden = true; find('options').hidden = false; };
+        const start = find('start');
+        start.onclick = () => {
+          if (d.live && !start.disabled && !summary.hidden) return saveGroup(ctx,d,plan);
+        };
+        return;
+      }
       const a = plan.ability;
       const details = [plan.words.text,plan.words.more];
       if (module === 'possession') details.push('来源：'+(a ? a.itemName+' · '+a.name : '异构终端'));
@@ -68,23 +162,28 @@ export function chooseRoleAction(ctx, module) {
   };
 }
 
-export function releaseRoleDialog(ctx,pair) {
-  const session = ctx.api.openRolePlan('possession');
-  if (!pair || session.activeId !== pair.id) throw Error('附身关系已变化，请重新选择');
-  const d = ctx.dialog('确认脱离附身',`
+export function releaseGroupDialog(ctx,state,{relation,row}) {
+  const g = indexPossessions(state).byId.get(relation);
+  if (!g || rowKey(ctx.api.statusVisit(),g) !== row) throw Error('附身关系已变化，请重新选择');
+  const {session,watch} = openGroupSession(ctx);
+  const d = ctx.dialog('确认脱离此组',`
     <div class="xeno-sheet-form">
-      <p class="help-copy">${esc(pair.actor.name)} 将回归原身，并对 ${esc(pair.target.name)} 进行认知篡改结算。</p>
-      <label class="xeno-field-inline"><span>写入目标的虚假记忆（留空使用默认内容）</span>
+      <p>${esc(actorLabel(g.actor))} → ${esc(g.target.name)} · ${esc(g.mode)}</p>
+      <p>切入途径：${esc(g.entryWay)} · 能力来源：${esc(sourceLabel(g.abilitySource))}</p>
+      <p class="help-copy">${esc(actorLabel(g.actor))} 将回归原身，只对宿主 ${esc(g.target.name)} 结算记忆。其他组保持不变。</p>
+      <label class="xeno-field-inline"><span>写入宿主的虚假记忆（留空使用默认内容）</span>
         <textarea class="xeno-textarea" rows="3" maxlength="500"></textarea></label>
       <div class="actions"><button type="button" class="secondary" data-sheet-close>取消</button>
         <button type="button" class="primary" data-release>确认脱离</button></div>
     </div>`);
-  d.body.querySelector('[data-release]').onclick = () => {
-    if (!d.live) return;
+  watch(d);
+  const button = d.body.querySelector('[data-release]');
+  button.onclick = () => {
+    if (!d.live || button.disabled) return;
     try {
-      session.release(d.body.querySelector('textarea').value);
-      d.close();
-      ctx.notify(pair.actor.name+' 已脱离并回归原身');
+      const plan = session.preview({action:'release',relationId:g.id,actorId:g.actor.id,targetId:g.target.id,
+        fakeMemory:d.body.querySelector('textarea').value.trim()});
+      return saveGroup(ctx,d,plan);
     } catch (error) { ctx.notify(error.message,{error:true}); }
   };
 }

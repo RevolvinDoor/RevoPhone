@@ -29,6 +29,8 @@ export function preparePossessionChange(backend,read,input) {
   const operationRevision = backend.operationRevision;
   const relationId = request.action === 'start' ? crypto.randomUUID() : request.relationId;
   const {next,action} = changePossessionGroup(initial,request,relationId);
+  const source = request.abilityKey && [initial.xeno.protagonist,...initial.xeno.targets].find(e => e.id === request.actorId);
+  const ability = source ? equippedAbilities(initial.xeno,source).find(a => a.key === request.abilityKey && a.module === 'possession') : null;
   const members = [next.protagonist,...next.targets];
   const name = id => members.find(e => e.id === id)?.name || '主角';
   function check() {
@@ -36,7 +38,7 @@ export function preparePossessionChange(backend,read,input) {
         backend.writingOperations) throw stale();
   }
   let pending;
-  return {action,relationId,actor:name(request.actorId),target:name(request.targetId),confirm() {
+  return {action,relationId,ability,actor:name(request.actorId),target:name(request.targetId),confirm() {
     check();
     if (!pending) {
       pending = commit(backend,request,relationId,expected,check).catch(error => { pending = null; throw error; });

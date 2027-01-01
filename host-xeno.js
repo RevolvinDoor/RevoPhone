@@ -8,7 +8,7 @@ import {currentDm} from './core/chats.js';
 import {storyLines} from './core/moments.js';
 import {activeChatPreset, cleanTagged} from './core/chat.js';
 import {cardRoutes, findRoute, roleTypeOf} from './core/routes.js';
-import {possessionRoster, planRoleBuild, applyRoleBuild, planRoleRule, addRoleRule, planRolePossession, startRolePossession, releaseRolePossession, ensureTarget, writeStoryBody, conflictsWithPair, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
+import {validatePossessions, possessionRoster, planRoleBuild, applyRoleBuild, planRoleRule, addRoleRule, planRolePossession, startRolePossession, releaseRolePossession, ensureTarget, writeStoryBody, conflictsWithPair, normalizeCatalogItem, GENDERS, XENO_PROMPT_DEFAULTS, xenoPromptEntryText, extractCardProtagonistProfile, applyXenoUpdateFromText, effectiveEntityView, stripXenoUpdate} from './core/xeno.js';
 import {storyVisit, checkVisit} from './core/story-scope.js';
 import {multiplePossessions} from './core/possession-groups.js';
 import {preparePossessionChange} from './core/possession-change.js';
@@ -62,6 +62,13 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     };
   }
 
+  function possessionReader(checkPanel) {
+    return localPlanReader(() => {
+      checkPanel();
+      if (backend.switchingCharacterStorage) throw Error('角色存储正在切换，请重新打开附身之术');
+    },'正文、角色或装备状态已变化，请重新确认附身关系');
+  }
+
   // Only the phone confirmation holds this closure. Do not expose new write
   // actions to assistant tools or accept projected bodies from the client.
   function openRolePlan(checkPanel, module = 'possession') {
@@ -70,7 +77,8 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     const body = module === 'body_mod';
     const project = body ? planRoleBuild : cognition ? planRoleRule : planRolePossession;
     const apply = body ? applyRoleBuild : cognition ? addRoleRule : startRolePossession;
-    const current = localPlanReader(checkPanel,'正文、角色或装备状态已变化，请重新选择发动者和目标');
+    const current = module === 'possession' ? possessionReader(checkPanel)
+      : localPlanReader(checkPanel,'正文、角色或装备状态已变化，请重新选择发动者和目标');
     const initial = current();
     if (module === 'possession' && (initial.xeno.possession.active || multiplePossessions(initial.xeno.possession)))
       throw Error('当前附身关系不能通过单组入口修改');
@@ -539,10 +547,16 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
 
   return {
     openRolePlan,
-    // Host only. Do not expose this through the phone bridge or assistant tools
-    // until a group-aware confirmation UI is available.
-    preparePossessionChange: (checkPanel,request) => preparePossessionChange(backend,
-      localPlanReader(checkPanel,'正文、角色或装备状态已变化，请重新确认附身关系'),request),
+    openPossessionPlan(checkPanel) {
+      const current = possessionReader(checkPanel);
+      const initial = current();
+      const {byId} = validatePossessions(initial.xeno,initial.routes);
+      if (!byId.size) throw Error('原附身关系已结束，请重新选择');
+      return {
+        roster:possessionRoster(initial),
+        preview: request => preparePossessionChange(backend,current,request)
+      };
+    },
     openWornReview: (checkPanel, wearerId) => {
       const reader = () => localPlanReader(checkPanel,'正文、角色或穿戴状态已变化，请重新识别');
       const received = item => {

@@ -630,6 +630,19 @@ function connect(source){
     if(!panel?.open || signal?.aborted || openSpace().key!==owner.cardKey())throw Error('请在原聊天中重新打开衣柜');
    },wearerId);
   },
+  openPossessionPlan:signal=>{
+   check();
+   return xenoHost.openPossessionPlan(()=>{
+    check();
+    if(!panel?.open || signal?.aborted || openSpace().key!==owner.cardKey())throw Error('请在原聊天中重新打开附身之术');
+   });
+  },
+  possessionVersion:()=>{
+   check();
+   if(!panel?.open || owner.soulNavigating || owner.switchingCharacterStorage || openSpace().key!==owner.cardKey() ||
+      getActiveChatKey(context,owner.cardKey())!==owner.activeChatKey)throw Error('请在原聊天中重新打开附身之术');
+   return JSON.stringify([api.statusVisit(),owner.xenoSwipeEpoch,owner.revision]);
+  },
   openRolePlan:module=>{
    check();
    return xenoHost.openRolePlan(()=>{

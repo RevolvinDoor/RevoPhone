@@ -70,7 +70,7 @@ import { DrawQueue } from './draw-queue.js';
 import { CloudQueue, KeyHashQueue, newRoomCode, validRoom, sha256Hex } from './cloud-queue.js';
 import { vibeKey, readVibeFile, imageVibe, mergeVibe, encodingFor, withEncoding, vibeSummary, vibeParameters, singleFile, bundleFile, chatu8File, strength as vibeStrength, MAX_FREE_VIBES, VIBE_ANLAS } from './vibes.js';
 import {
-    normalizeXeno, normalizeCatalogItem, ensureTarget, syncXenoWithRoutes, extractXenoSession, mergeXenoSession,
+    normalizeXeno, normalizeCatalogItem, ensureTarget, syncXenoWithRoutes, validatePossessions, extractXenoSession, mergeXenoSession,
     applyXenoUpdateFromText,
     defaultXenoPreset, normalizeXenoPreset, activeXenoPreset,
     xenoStartPossession, xenoSetPossessionMode, xenoToggleOrganSync, xenoReleasePossession, xenoBodySwap,
@@ -536,6 +536,16 @@ export class TTSBackend {
             }
             for (const [engine, connection] of Object.entries(copy.connections)) modelCheck(engine, connection.model);
             validateSettings(copy);
+            // A generic role-list save must not invalidate a group only after persist().
+            if (multiplePossessions(copy.xeno.possession)) {
+                const routes = cardRoutes(copy.routes, this.cardKey());
+                if (copy.xeno.possession.active && !this.soulNavigating && multiplePossessions(this.settings.xeno.possession)) {
+                    const playerRoute = list => list.find(r => roleTypeOf(r) === 'protagonist')?.id;
+                    if (playerRoute(routes) !== playerRoute(this.routesHere()))
+                        throw Error('请先解除主角附身，再更换主角');
+                }
+                validatePossessions(syncXenoWithRoutes(copy.xeno, routes, this.cardKey()), routes);
+            }
             this.stripAndCaptureXenoImages(copy.xeno, { persist: true });
         } catch (error) { throw Error(message(error)); }
         const imageChanged = JSON.stringify([copy.draw.connections, copy.draw.engine]) !== JSON.stringify([this.settings.draw.connections, this.settings.draw.engine]);
@@ -3724,7 +3734,14 @@ export class TTSBackend {
             reviewOperations: () => this.reviewOperations(),
             discardOperations: (review,key) => this.finishOperations(review,{remove:key}),
             characterStorage: () => ({database:databaseOn(this), error:this.characterDbError || ''}),
-            switchCharacterStorage: enabled => switchCharacterDatabase(this,enabled),
+            switchCharacterStorage: async enabled => {
+                // The external format only represents a player's possession.
+                if (enabled && this.settings.xeno.possession.pair) throw Error('请先解除其他角色发动的附身，再切换角色存储');
+                if (this.switchingCharacterStorage) throw Error('角色存储正在切换，请稍后重试');
+                this.switchingCharacterStorage = true;
+                try { return await switchCharacterDatabase(this,enabled); }
+                finally { this.switchingCharacterStorage = false; }
+            },
             saveXeno: patch => this.saveXeno(patch), xenoAct: (action, payload) => action==='setVnSprite' ? this.bindVnPhoto(payload) : this.xenoAct(action, payload), buyXenoItem: (itemId, options) => this.buyXenoItem(itemId, clone(options || {})),
             saveXenoPreset: preset => this.saveXenoPreset(preset), deleteXenoPreset: id => this.deleteXenoPreset(id), selectXenoPreset: id => this.selectXenoPreset(id), previewXenoPrompt: preset => this.previewXenoPrompt(preset),
             sendPaid: (threadId, message) => this.sendPaid(threadId, message), takeSent: (threadId, messageId, accept) => this.takeSent(threadId, messageId, accept !== false),
