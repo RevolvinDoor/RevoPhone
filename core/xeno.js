@@ -1,4 +1,5 @@
 import {copySoulWear, soulWearId, validInstance} from './soul-wear.js';
+import {fusionInvolves, fusionView, requireSeparateBody} from './fusion-scope.js';
 import {indexPossessions, multiplePossessions, rolePairs, setRolePairs} from './possession-groups.js';
 import {abilityRule, cleanSource, equippedAbilities, sourceOf, terminalState, toggleAbility} from './abilities.js';
 import {normalizeForm, skinRule, readSkinRow, skinOwner} from './skin-form.js';
@@ -1177,6 +1178,8 @@ export function effectiveSpeakingRoutes(settings) {
 /** Effective display of an entity's 6 core fields + 8 detail fields, accounting for worn 皮躯 / 肉躯! */
 export function effectiveEntityView(xeno, entity, {forDrawing = false} = {}) {
   const e = normalizeEntity(entity, entity?.id === '__protagonist__');
+  const fusion = fusionView(xeno,e);
+  if (fusion) Object.assign(e,fusion.body);
   const wear = resolveWear(xeno, e);
 
   let gender = e.gender;
@@ -1301,6 +1304,7 @@ export function effectiveEntityView(xeno, entity, {forDrawing = false} = {}) {
   const lowerBody = effectiveLowerBodyStatus(e, wear, gender);
   const abilities = equippedAbilities(xeno,e,wear);
   const effects = terminalState(xeno,e,abilities);
+  if (fusion) effects.summary = [fusion.summary,effects.summary].filter(Boolean).join('\n');
 
   return {
     // 6 core fields
@@ -1311,12 +1315,13 @@ export function effectiveEntityView(xeno, entity, {forDrawing = false} = {}) {
     bodyBuild: e.statusLocks?.bodyBuild?.value ?? bodyBuild,
     physiology,
     headAppearance: wear.headAppearance,
-    headSource: wear.headSource,
+    headSource: fusion ? currentBody : wear.headSource,
     lowerBodyGender: gender,
     ...lowerBody,
     organAppearance: lowerBody.lowerBodyAppearance,
     organSource: wear.organSource,
-    bodySource: wear.bodySource,
+    ...(fusion && {fusionStatus:fusion.summary}),
+    bodySource: fusion ? currentBody : wear.bodySource,
     extensionText: wear.extensionText,
     layerText: wear.layerText,
     equipmentAbilities: wear.abilities, abilities, effects,
@@ -1362,6 +1367,8 @@ function resolveRoleAction(state, {actorId,targetId,abilityKey}, module) {
   const actorRef = roster.find(r => r.id === actorId), targetRef = roster.find(r => r.id === targetId);
   if (!actorRef || !targetRef || actorId === targetId) throw Error('请选择两位不同且登记唯一的普通角色');
   const actor = xeno.targets.find(e => e.id === actorId), target = xeno.targets.find(e => e.id === targetId);
+  requireSeparateBody(xeno,actor);
+  requireSeparateBody(xeno,target);
   const participants = [actor.name,target.name];
   if (xeno.parasite.scions.some(s => participants.includes(s.targetName)) ||
       xeno.items.some(item => item.source === 'fusion' && participants.includes(livingTargetName(item))) ||
@@ -2408,6 +2415,7 @@ export function xenoStartVore(state, {abilityKey, predatorKey = '__protagonist__
   const next = normalizeXeno(state);
   checkPairConflict(next, preyName);
   const predator = getEntity(next, predatorKey);
+  requireSeparateBody(next,predator);
   if (!predator) throw Error('发动角色已变化，请重新选择');
   const prey = ensureTarget(next, preyName);
   if (predator.name === prey.name) throw Error('不能吞噬自己');
@@ -2523,6 +2531,9 @@ export function renameXenoTarget(state, oldName, newName) {
 // Voice routing may pick the first alias. A body update can affect two people,
 // so require a unique match even when the first route is outside their group.
 export function conflictsWithPair(state, name, route, isProt, routes = []) {
+  // Check before the role hint can route a fused speaker's row to the player.
+  if (state.fusion?.pair && (fusionInvolves(state,null,name) || fusionInvolves(state,null,route?.name) ||
+      routes.some(r => r.aliases?.includes(name) && fusionInvolves(state,null,r.name)))) return true;
   const p = state.possession;
   if (!p?.pair) return false;
   const refs = rolePairs(p).flatMap(pair => [pair.actor,pair.target]);
@@ -2544,6 +2555,7 @@ export function conflictsWithPair(state, name, route, isProt, routes = []) {
 }
 
 export function writeStoryBody(state, entity, {appearance,bodyBuild,gender,physiology}) {
+  if (fusionInvolves(state,entity)) return;
   const bodies = possessionBodies(state,entity.id);
   const people = bodies?.pair && (entity === bodies.actor || entity === bodies.target) ? [bodies.actor,bodies.target] : [entity];
   if (people.some(e => e.livingMount.layers.length)) return;
@@ -2576,6 +2588,8 @@ export function xenoApplyBodyMod(state, {abilityKey, targetKey = '__protagonist_
   const next = normalizeXeno(state);
   const entity = getEntity(next, targetKey);
   if (!entity) throw Error('该角色已不存在，请重新打开编辑');
+  if (abilityKey || Object.keys(patch).some(k => !['portraitData','voiceRole','identity'].includes(k)))
+    requireSeparateBody(next,entity);
   if (abilityKey || ['appearance','bodyBuild','gender','predatorTail','physiology','orificeMods'].some(k=>k in patch))
     entity.bodySourceAbility = sourceOf(next,entity,'body_mod',abilityKey);
   writeBodyLook(next, entity, patch);
@@ -2709,6 +2723,7 @@ export function xenoEquipItem(state, {targetKey = '__protagonist__', itemId, mod
   const next = normalizeXeno(state);
   const entity = getEntity(next, targetKey);
   if (!entity) throw Error('找不到指定的穿戴者，请先确认目标角色');
+  requireSeparateBody(next,entity);
   const item = next.items.find(i => i.id === itemId);
   if (!item) throw Error('找不到该单品');
   const local = soulWearId(next, item);
@@ -2742,6 +2757,7 @@ export function xenoUpdateMountOption(state, {targetKey = '__protagonist__', ite
   const next = normalizeXeno(state);
   const entity = getEntity(next, targetKey);
   if (!entity) throw Error('找不到指定的穿戴者');
+  requireSeparateBody(next,entity);
   for (const field of ['outerwear', 'underwear', 'privacyCover', 'accessories']) {
     if (entity.statusLocks?.[field] && (patch[field] !== undefined || (field === 'outerwear' && patch.coatPose !== undefined))) throw Error('该衣物栏已锁定，请先到角色状态解锁');
   }
@@ -2781,6 +2797,7 @@ export function xenoUnequipSlot(state, {targetKey = '__protagonist__', slot, ite
   const next = normalizeXeno(state);
   const entity = getEntity(next, targetKey);
   if (!entity) throw Error('找不到指定的穿戴者');
+  requireSeparateBody(next,entity);
   if (entity.statusLocks?.[slot]) throw Error('该衣物栏已锁定，请先到角色状态解锁');
   if (itemId || ['skin_suit', 'flesh_ring', 'outermost', 'all'].includes(slot)) {
     const layers = entity.livingMount.layers;
@@ -2799,7 +2816,9 @@ export function xenoUnequipSlot(state, {targetKey = '__protagonist__', slot, ite
 
 export function xenoUseConsumable(state, {targetKey = '__protagonist__', itemId}) {
   const next = normalizeXeno(state);
-  const entity = getEntity(next, targetKey) || next.protagonist;
+  const entity = getEntity(next, targetKey) || (!next.fusion.pair && next.protagonist);
+  if (!entity) throw Error('使用目标已变化，请重新选择');
+  requireSeparateBody(next,entity);
   const item = next.items.find(i => i.id === itemId);
   if (!item?.owned || item.category !== 'consumable') throw Error('请先购买对应的消耗道具');
   if (item.effectKind === 'cognition') {
@@ -2966,7 +2985,7 @@ export function xenoPromptPlan(xeno, presetOverride = null, {chat = [], input = 
         `  - [详情] 声带与音色：${tv.voiceStateText}`,
         `  - [详情] 皮躯/肉躯挂载：${tv.livingMountText}`,
         ...(tv.extensionText ? [`  - [详情] 有效延展设定：${tv.extensionText}`] : []),
-        `  - [详情] 四槽位着装：${tv.outfitText}`,
+        `  - [详情] ${tv.fusionStatus ? '个人原穿戴记录（不转移归属）' : '四槽位着装'}：${tv.outfitText}`,
         `  - [详情] 体内收纳：${tv.voreText}`,
         `  - [详情] 认知状态：${tv.cognitionText}`
       );
@@ -2984,7 +3003,7 @@ export function xenoPromptPlan(xeno, presetOverride = null, {chat = [], input = 
   const isTriggered = id => {
     if (id === 'coreTerms') return true;
     if (id === 'possession') return state.possession.active || !!state.possession.pair || state.possession.anchors.length > 0;
-    if (id === 'fusion') return state.fusion.active;
+    if (id === 'fusion') return state.fusion.active || !!state.fusion.pair;
     if (id === 'parasite') return Boolean(state.parasite?.active || state.parasite?.bodyHost || state.parasite?.scions?.length);
     if (id === 'skinSuit') return wornSkinIds.size > 0;
     if (id === 'fleshRing') return wornRingIds.size > 0;
@@ -3101,7 +3120,7 @@ function applyAbilityRow(state, parts) {
   if (!actor || !['开启','结束'].includes(action)) return false;
   const predatorKey = actor === '主角' ? '__protagonist__' : actor;
   const e = getEntity(state,predatorKey);
-  if (!e) return false;
+  if (!e || fusionInvolves(state,e) || fusionInvolves(state,null,target)) return false;
   const a = equippedAbilities(state,e).find(row=>row.itemId === id && row.name === name);
   if (!a) return false;
   const enabled = action === '开启';

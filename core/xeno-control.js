@@ -1,5 +1,6 @@
 import {cleanSource} from './abilities.js';
 import {cardRoutes} from './routes.js';
+import {STATUS_OUTFIT_FIELDS} from './character-status.js';
 import {
   POSSESSION_MODES, FUSION_MODES, PARASITE_MODES,
   possessionRoster, relationPlayer, validatePossessions, projectRoleFusion
@@ -116,6 +117,35 @@ export function readControlRelations({xeno,routes}) {
       expanded ? target.id : null,true);
   }
   return {protagonist,relations};
+}
+
+// Only the dedicated transaction may add/remove a pair. A generic settings,
+// role or catalog save can otherwise invalidate a later split without ever
+// going through the body editor. Keep unrelated changes (e.g. cognition).
+export function preserveRoleFusion(previous,{xeno,routes},chatKey,sessionId) {
+  const pair = previous.fusion?.pair;
+  if (!pair && !xeno.fusion?.pair) return;
+  const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+  if (!pair || pair.chatKey !== chatKey || pair.sessionId !== sessionId || !same(pair,xeno.fusion.pair))
+    throw Error('融合关系或聊天已变化，请重新读取当前状态');
+  const {relations} = readControlRelations({xeno,routes});
+  if (relations.length !== 1 || relations[0].id !== pair.id) throw Error('请先解除角色间融合');
+  const fields = ['originalBody','currentBody','changeReason','hostingState','gender','appearance',
+    'bodyBuild','physiology','bodySourceAbility','lowerBodyAppearance','lowerBodyState','organs',
+    'predatorTail','orificeMods','voreStorage','statusLocks','outfit','livingMount','abilityEffects'];
+  for (const {ref} of [pair.actor,pair.target]) {
+    const before = previous.targets.find(e => e.id === ref.id);
+    const after = xeno.targets.find(e => e.id === ref.id);
+    if (!before || !after || fields.some(k => !same(before[k],after[k])))
+      throw Error('请先正常分离，再修改双方身体或穿戴');
+    for (const slot of STATUS_OUTFIT_FIELDS) {
+      const id = after.outfit[slot+'ItemId'];
+      if (!id) continue;
+      const items = xeno.items.filter(i => i.id === id);
+      if (items.length !== 1 || !items[0].owned || items[0].category !== 'apparel' || items[0].slot !== slot)
+        throw Error('该单品由融合中的角色穿戴，请先正常分离');
+    }
+  }
 }
 
 // One ID per proposed relationship, reused on revalidation. The host supplies

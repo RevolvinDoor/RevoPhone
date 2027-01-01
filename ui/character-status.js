@@ -56,11 +56,15 @@ export function characterStatusApp(ctx) {
         ${role ? `<button type="button" class="status-role-link" data-action="role-settings" data-id="${esc(role.id)}"><span>角色资料与固定外貌 Tag</span><small>${role.persona?.trim() ? '已填资料' : '默认资料'} · ${role.appearance?.trim() ? '已填 Tag' : '未填 Tag'}</small>${icon('next')}</button>` : ''}
       </section>
       <nav class="status-toolbar" aria-label="状态操作"><button type="button" class="status-sync" data-action="sync" aria-busy="${syncing}" ${syncing ? 'disabled' : ''}>${icon('refresh')}<span>${syncing ? '同步中…' : '从剧情同步'}</span></button><button type="button" data-action="wardrobe">${icon('layers')}<span>衣柜</span></button><button type="button" data-action="xeno">${icon('sliders')}<span>终端</span></button></nav>
+      ${view.fusionStatus ? '<p class="xeno-hint">'+esc(view.fusionStatus)+'。身体与个人原穿戴暂时只读，正常分离后可编辑。</p>' : ''}
       <section aria-label="当前外观"><div class="status-section-heading"><h2>当前外观</h2><span>APPEARANCE</span></div><div class="status-group">${row('appearance')}${row('bodyBuild')}${row('lowerBodyAppearance')}</div></section>
       <section aria-label="衣物穿戴"><div class="status-section-heading"><h2>衣物穿戴</h2><button type="button" class="status-edit" data-action="read-clothes" ${reading ? 'disabled' : ''}>${reading ? '正在读取…' : '读取当前装备'}</button></div><div class="status-group">${STATUS_OUTFIT_FIELDS.map(row).join('')}</div></section>
       <details class="status-sources" data-group="status-sources-${esc(entity.id)}"><summary><span class="status-source-icon" aria-hidden="true">${icon('layers')}</span><span><strong>来源与变化</strong><small>身体来源 · 穿戴层次 · 变化原因</small></span><span class="status-chevron" aria-hidden="true">${icon('down')}</span></summary>
         <dl>${[['原始身体', view.originalBody], ['当前身体', view.currentBody], ['身体来源', view.bodySource], ['头部来源', view.headSource], ['下体来源', view.organSource], ['生理特征', view.physiology], ['穿戴层次', view.layerText], ['变化原因', view.changeReason]].map(([label, text]) => `<div><dt>${esc(label)}</dt><dd>${esc(text || '未记录')}</dd></div>`).join('')}</dl>
         ${api.characterStorage?.().database ? '' : '<button type="button" class="secondary" data-action="history">查看剧情变化与撤销</button>'}</details>`);
+    if (view.fusionStatus) {
+      for (const el of v.root.querySelectorAll('[data-edit],[data-lock],[data-action="read-clothes"]')) el.disabled = true;
+    }
   };
   v.on('change', '[data-person]', async el => {
     const xeno = api.getState().xeno;

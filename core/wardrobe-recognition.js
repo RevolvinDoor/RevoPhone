@@ -1,5 +1,6 @@
 import {STATUS_OUTFIT_FIELDS, statusValue} from './character-status.js';
 import {rolePairs} from './possession-groups.js';
+import {requireSeparateBody} from './fusion-scope.js';
 import {itemOccupant, possessionRoster, resolveWear} from './xeno.js';
 
 const empty = new Set(['', '无', '未记录', '未知', '未提及', '无内衣', '无内衣裤', '真空',
@@ -17,6 +18,7 @@ function selectedWearer(state, wearerId) {
   if (!e || e.id !== wearerId || !wearerId || [protagonist,...targets].filter(t => t.id === wearerId).length !== 1)
     throw Error('衣柜角色已变化或身份不唯一，请重新选择');
   const involved = name => player || name === e.name;
+  requireSeparateBody(xeno,e);
   if (e.baseSnapshot || (possession.active && involved(possession.targetName)) ||
       rolePairs(possession).some(pair => pair.actor.id === e.id || pair.target.id === e.id) ||
       (fusion.active && involved(fusion.targetName)) || (parasite.bodyHost && involved(parasite.bodyHost.targetName)) ||

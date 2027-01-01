@@ -1,5 +1,7 @@
 import {toggleAbility} from './abilities.js';
 import {indexPossessions, multiplePossessions, replayPossessions, rolePairs} from './possession-groups.js';
+import {preserveRoleFusion} from './xeno-control.js';
+import {fusionInvolves, fusionReplay, requireSeparateBody} from './fusion-scope.js';
 import {changeSkin} from './skin-form.js';
 import {findVnPortrait, normalizeVnPortrait, vnGenerationSnapshot, vnPhotoBindings} from './vn-portraits.js';
 import {databaseOn, databaseView, switchCharacterDatabase, changeCharacterDatabase, queueCharacterChange, stripCurrentCharacterFacts} from './character-database.js';
@@ -10,7 +12,7 @@ import {catalogImportPlan} from './catalog-import.js';
 import {editCharacterStatus, manualChanges, restoreStatusField} from './character-status.js';
 import {clothingItems, wardrobePreview, wardrobeSlotSignature, wardrobeVoiceSignature, wardrobeDiscardSignature} from './wardrobe-sets.js';
 import {recoverWornSession} from './wardrobe-binding.js';
-import {getEntity, effectiveEntityView, normalizeWardrobeSet, normalizeWardrobeTags} from './xeno.js';
+import {getEntity, itemOccupant, effectiveEntityView, normalizeWardrobeSet, normalizeWardrobeTags} from './xeno.js';
 import { normalizeNarration, NARRATOR } from './narration.js';
 import {RequestLog} from './request-log.js';
 import {PROMPT_BLOCKS, normalizePromptRules, withXiaoci, isXiaociRequest} from './prompt-rules.js';
@@ -87,6 +89,7 @@ import {
 } from '../host-tt.js';
 
 export const BACKEND_API_VERSION = '1.0.0';
+const loadingChatSession = Symbol('loadingChatSession');
 const ENGINES = ['fish', 'mini', 'eleven', 'mimo', 'doubao', 'custom'];
 /** A small JPEG data URI of a base64 picture, for the vibe list; '' where pictures cannot be drawn (no canvas). */
 async function vibeThumbnail(base64) {
@@ -514,7 +517,7 @@ export class TTSBackend {
             xeno: databaseView(this, this.hydrateXenoImages(syncXenoWithRoutes(state.xeno, routes, this.cardKey()))) };
     }
     getSnapshot() { return { state: this.getState(), revision: this.revision }; }
-    save(next, expectedRevision) {
+    save(next, expectedRevision, source) {
         this.assertOpen();
         if (expectedRevision !== undefined && expectedRevision !== this.revision) throw Error('配置已在别处修改，请重新读取后保存');
         let copy;
@@ -536,6 +539,8 @@ export class TTSBackend {
             }
             for (const [engine, connection] of Object.entries(copy.connections)) modelCheck(engine, connection.model);
             validateSettings(copy);
+            if (source !== loadingChatSession && (this.settings.xeno?.fusion?.pair || copy.xeno.fusion.pair))
+                preserveRoleFusion(this.settings.xeno,copy,this.activeChatKey,this.xenoChatRecords.get(this.activeChatKey)?.sessionId);
             // A generic role-list save must not invalidate a group only after persist().
             if (multiplePossessions(copy.xeno.possession)) {
                 const routes = cardRoutes(copy.routes, this.cardKey());
@@ -1095,6 +1100,10 @@ export class TTSBackend {
             if (this.closed || epoch !== this.xenoChatEpoch || this.deletedXenoChats?.has(nextKey)) return null;
         }
         const sessionToApply = record?.session || null;
+        const incomingPair = sessionToApply?.fusion?.pair;
+        if (incomingPair && (incomingPair.chatKey !== nextKey || incomingPair.sessionId !== record.sessionId ||
+            incomingPair.cardKey !== cardKey || record.chatKey !== nextKey))
+            throw Error('融合存档与当前聊天不一致，已停止载入');
         let restoredIds = [];
         if (Array.isArray(record?.peeks)) {
             const restored = record.peeks.map(doc => cleanPeek({...doc, chatKey: nextKey, space: cardKey}, doc.at || Date.now()));
@@ -1163,7 +1172,7 @@ export class TTSBackend {
                 catch { return false; }
             }).map(clone);
         }
-        this.save(next);
+        this.save(next,undefined,loadingChatSession);
         this.roleInitContext = {key: cardKey, userName, narratorName};
         if (restored !== sessionToApply) this.notify('部分识别衣物未能核对衣柜单品，已保留原穿戴文字，请重新识别');
         if (!record) this.initializeCardRoles(userName, narratorName, {force: true});
@@ -1231,10 +1240,11 @@ export class TTSBackend {
         if (session) {
             const prior = [session.protagonist,...(session.targets || [])].filter(Boolean);
             const skipBaseline = db ? null : replayPossessions(source,session,true).skip;
+            const fused = db ? null : fusionReplay(source,session);
             const playerLinked = !db && source.possession.active && !skipBaseline?.(source.protagonist);
             const groups = (source.possession.pair || playerLinked) && indexPossessions(source);
             for (const entity of [source.protagonist,...source.targets]) {
-                if (skipParticipant?.(entity) || skipBaseline?.(entity)) continue;
+                if (skipParticipant?.(entity) || skipBaseline?.(entity) || fused?.skip(entity)) continue;
                 const bodies = groups && groups.byMember.get(entity.id);
                 const matches = bodies ? prior.filter(e=>e.id===entity.id) : null;
                 const old = bodies ? (matches.length===1 && matches[0]) :
@@ -1287,8 +1297,10 @@ export class TTSBackend {
         const verified = !prior ? fresh : floor.texts?.[sid] === messageText ||
             (options.edit && floor.activeSwipe === sid);
         const history = local ? replayPossessions(this.settings.xeno, prior || baseSession, verified) : null;
-        const {xeno:baseXeno} = this.prepareXenoStory(live, history?.skip);
-        const syncOptions = {skipAbilities: !!options.replay, skipParticipant:history?.skip,
+        const fused = local ? fusionReplay(this.settings.xeno,baseSession,prior) : null;
+        const skipParticipant = fused ? (e,name) => fused.skip(e,name) || history?.skip?.(e,name) : history?.skip;
+        const {xeno:baseXeno} = this.prepareXenoStory(live, skipParticipant);
+        const syncOptions = {skipAbilities: !!options.replay, skipParticipant,
             routes: this.routesHere(), protagonistName: options.protagonistName, cardMembers: this.space?.members || []};
         const syncStatus = databaseOn(this) || (baseXeno.enabled && baseXeno.autoUpdateTag);
         const finalXeno = syncStatus && messageText
@@ -1309,6 +1321,7 @@ export class TTSBackend {
             floor.swipes ||= {};
             const snapshot = extractXenoSession(saved || finalXeno);
             if (history?.origin) snapshot.possessionOrigin = history.origin;
+            if (fused) snapshot.fusionOrigin = fused.origin;
             floor.swipes[sid] = snapshot;
             floor.texts ||= {};
             floor.texts[sid] = messageText;
@@ -1418,6 +1431,7 @@ export class TTSBackend {
                     if (p.chatKey !== undefined && p.chatKey !== (this.activeChatKey || '')) throw Error('聊天已切换，请重新打开编辑');
                     const entity = getEntity(xeno, p.targetKey || '__protagonist__');
                     if (!entity) throw Error('该角色已不存在');
+                    requireSeparateBody(xeno,entity);
                     if (p.locked && rolePairs(xeno.possession).some(pair=>pair.actor.id===entity.id) && ['appearance','bodyBuild'].includes(p.field))
                         throw Error('附身期间请在目标角色上锁定当前身体的外貌或体型');
                     editCharacterStatus(entity, p, effectiveEntityView(xeno, entity));
@@ -1585,6 +1599,7 @@ export class TTSBackend {
                 }
                 case 'deleteTarget': {
                     const targetName = String(p.name || '').trim();
+                    if (fusionInvolves(xeno,null,targetName)) throw Error('请先正常分离，再删除角色');
                     if (rolePairs(xeno.possession).some(pair=>[pair.actor.name,pair.target.name].includes(targetName)) ||
                         (xeno.possession.active && xeno.possession.targetName===targetName))
                         throw Error('请先解除附身，再删除角色');
@@ -1697,6 +1712,7 @@ export class TTSBackend {
                         return xeno;
                     }
                     if (discard && !item.owned) return xeno;
+                    requireSeparateBody(xeno,itemOccupant(xeno,item.id)?.entity);
                     const keepListing = discard && item.listed !== false;
                     if (keepListing) {
                         item.owned = false;
@@ -3767,7 +3783,8 @@ export class TTSBackend {
             discardOperations: (review,key) => this.finishOperations(review,{remove:key}),
             characterStorage: () => ({database:databaseOn(this), error:this.characterDbError || ''}),
             switchCharacterStorage: async enabled => {
-                // The external format only represents a player's possession.
+                // A local role pair cannot be represented in the other storage mode.
+                if (enabled && this.settings.xeno.fusion?.pair) throw Error('请先正常分离，再切换角色存储');
                 if (enabled && this.settings.xeno.possession.pair) throw Error('请先解除其他角色发动的附身，再切换角色存储');
                 if (this.switchingCharacterStorage) throw Error('角色存储正在切换，请稍后重试');
                 this.switchingCharacterStorage = true;

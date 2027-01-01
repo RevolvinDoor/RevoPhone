@@ -22,7 +22,9 @@ export function storyBlocks(xeno, preset, {chat=[],input='',generationType='',lo
     const recent = history.filter(m=>m && !m.is_system).slice(-6);
     const lines = recent.map(m=>clean((m.name || '')+' '+m.mes));
     const scan = [...lines,clean(input)].join('\n');
-    const related = JSON.stringify([xeno.possession,xeno.parasite,xeno.fusion,
+    // Recovery fields are private to separation, never context selectors.
+    const pair = xeno.fusion?.pair;
+    const related = JSON.stringify([xeno.possession,xeno.parasite,pair ? [pair.actor.ref.name,pair.target.ref.name] : xeno.fusion,
       ...[xeno.protagonist,...xeno.targets].flatMap(e=>e.voreStorage || [])]);
     const targets = xeno.targets.filter(e=>active(e) || related.includes(JSON.stringify(e.name)) ||
       [e.name,...(routes.find(r=>r.name===e.name)?.aliases || [])].some(name=>name && scan.includes(clean(name))));

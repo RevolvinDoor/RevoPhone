@@ -2,6 +2,7 @@ import {STATUS_FIELDS,STATUS_OUTFIT_FIELDS,restoreStatusField,statusValue} from 
 import {itemOccupant} from './xeno-wear.js';
 import {indexPossessions,replayPossessions} from './possession-groups.js';
 import {writeBodyLook} from './xeno.js';
+import {fusionReplay} from './fusion-scope.js';
 
 const person = (snapshot,id)=>snapshot && [snapshot.protagonist,...(snapshot.targets || [])].find(e=>e?.id===id);
 const equal = (a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -99,6 +100,7 @@ export function statusHistory(state,floors,id,visible,chat) {
     if (swipe==null || chat && (!message || String(message.swipe_id ?? 0)!==swipe || message.mes!==record.texts?.[swipe])) continue;
     const before = person(record.before,id), after = person(record.swipes?.[swipe],id);
     if (!before || !after) continue;
+    const fused = fusionReplay(state,record.before,record.swipes[swipe])?.skip(current);
     let text;
     for (const [field,label] of Object.entries(fields)) {
       if (equal(statusValue(before,field),statusValue(after,field))) continue;
@@ -106,7 +108,8 @@ export function statusHistory(state,floors,id,visible,chat) {
       if (text===undefined) text = visible?.(floor) ?? null;
       const terms = [value.split(/[（(·，,]/)[0].trim(),...itemIds(after,field).map(key=>state.items.find(i=>i.id===key)?.name)];
       if (value==='无') terms.push(old.split(/[（(·，,]/)[0].trim());
-      const look = field==='appearance' || field==='bodyBuild' ? lookUndo(state,floors,floor,id,field) : {};
+      const look = fused ? {undoReason:'涉及角色间融合，无法单项撤销身体或穿戴'}
+        : field==='appearance' || field==='bodyBuild' ? lookUndo(state,floors,floor,id,field) : {};
       rows.push({id,floor,swipe,field,label,old,value,evidence:text===null ? null : evidenceLine(text,terms,state,id),
         ...look, undo:!look.undoReason && !seen.has(field) && canRestore(state,current,before,after,field)});
       seen.add(field);

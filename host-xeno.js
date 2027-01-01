@@ -13,6 +13,7 @@ import {storyVisit, checkVisit} from './core/story-scope.js';
 import {multiplePossessions} from './core/possession-groups.js';
 import {preparePossessionChange} from './core/possession-change.js';
 import {prepareRoleFusion} from './core/xeno-control.js';
+import {fusionInvolves, requireSeparateBody} from './core/fusion-scope.js';
 import {openWornReview} from './core/wardrobe-recognition.js';
 import {saveWornLink} from './core/wardrobe-binding.js';
 import {NAMESPACE} from './core/state.js';
@@ -155,6 +156,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     const xeno = settings().xeno;
     const entity = [xeno.protagonist, ...xeno.targets].find(person => person.id === entityId);
     if (!entity) throw Error('找不到所选角色，请重新打开角色面板');
+    requireSeparateBody(xeno,entity);
     const name = entity.name || userName();
     const sources = [];
     let unrendered = false;
@@ -380,8 +382,10 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
       if (!reports.length) throw Error('未能从当前剧情中解析出推荐目标，请重试');
       valid();
       const next = await backend.saveXeno(xeno => {
+        if (cur?.fusion?.pair?.id !== xeno.fusion?.pair?.id) throw Error('融合状态已变化，请重新洞察');
         xeno.possession.insightReports = reports;
         for (const r of reports) {
+          if (fusionInvolves(xeno,null,r.name)) continue;
           ensureTarget(xeno, r.name, {
             identity: r.identity,
             gender: r.gender,
@@ -426,6 +430,7 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
       valid();
       const next = await backend.saveXeno((xeno, nextState, cardKey) => {
         if (JSON.stringify(cur.possession) !== JSON.stringify(xeno.possession)) throw Error('附身状态已变化，请重新同步');
+        if (cur.fusion?.pair?.id !== xeno.fusion?.pair?.id) throw Error('融合状态已变化，请重新同步');
         const scopedRoutes = cardRoutes(nextState?.routes || [], cardKey);
         for (const line of lines) {
           const parts = line.split(/[｜|]/).map(s => s.trim());

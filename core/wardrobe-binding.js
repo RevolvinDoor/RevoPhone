@@ -1,6 +1,7 @@
 import {STATUS_OUTFIT_FIELDS} from './character-status.js';
 import {extractXenoSession, itemOccupant, resolveWear, xenoRegisterItem} from './xeno.js';
 import {sameVisit, storyVisit} from './story-scope.js';
+import {requireSeparateBody} from './fusion-scope.js';
 
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 const stale = () => Error('穿戴或聊天存档已变化，请重新打开衣柜核对');
@@ -14,6 +15,7 @@ const metadata = value => JSON.stringify(value, (_,v) => v && typeof v === 'obje
 function outfits(xeno, {wearer, slot, text, item}, unlink) {
   const person = [xeno.protagonist,...xeno.targets].find(e => e.id === wearer.id);
   if (!person || (person.name || '主角') !== wearer.name) throw stale();
+  requireSeparateBody(xeno,person);
   const copies = person === xeno.protagonist ? [person] :
     [person,...xeno.targetPool.filter(e => e.id === wearer.id || e.name === person.name)];
   if (copies.length > 2 || copies.some(e => e.id !== wearer.id || e.name !== person.name ||
