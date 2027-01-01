@@ -1,4 +1,5 @@
 import {copySoulWear, soulWearId, validInstance} from './soul-wear.js';
+import {indexPossessions} from './possession-groups.js';
 import {abilityRule, cleanSource, equippedAbilities, sourceOf, terminalState, toggleAbility} from './abilities.js';
 import {normalizeForm, skinRule, readSkinRow} from './skin-form.js';
 import {englishPhotoTags} from './photo-tags.js';
@@ -521,6 +522,10 @@ export function normalizeXeno(raw) {
     targetPool: [...poolMap.values()].slice(0, 120),
     possession: {
       active: raw.possession?.active === true,
+      ...(raw.possession?.active === true && raw.possession.playerLink && {playerLink:{
+        id:clip(raw.possession.playerLink.id,80), actorId:clip(raw.possession.playerLink.actorId,80),
+        targetId:clip(raw.possession.playerLink.targetId,80)
+      }}),
       ...(raw.possession?.pair && {pair:normalizeRolePair(raw.possession.pair)}),
       abilitySource: cleanSource(raw.possession?.abilitySource),
       targetName: clip(raw.possession?.targetName, 80),
@@ -836,7 +841,7 @@ export function syncXenoWithRoutes(xeno, routes = [], cardKey = '') {
       ? cleanBaselineProtagonist(out.cardProtagonists[cleanCardKey])
       : normalizeEntity({}, true);
     out.protagonistCleared = false;
-    out.possession.active = false;
+    endPlayerLink(out.possession);
     out.possession.targetName = '';
     out.possession.organSync = false;
     out.fusion.active = false;
@@ -1449,16 +1454,16 @@ function pairRegistered(xeno,routes,pair) {
     r.id === ref.id && r.name === ref.name && r.routeId === ref.routeId));
 }
 
-// Resolve a borrowed body without falling back to the protagonist by name.
-export function possessionBodies(xeno) {
-  const p = xeno.possession, targets = xeno.targets || [];
-  if (p?.pair) {
-    const find = ref => targets.find(e => e.id === ref.id && e.name === ref.name);
-    const actor = find(p.pair.actor), target = find(p.pair.target);
-    return actor?.baseSnapshot && target ? {actor,target} : null;
-  }
-  const target = p?.active && targets.find(e => e.name === p.targetName);
-  return target && xeno.protagonist ? {actor:xeno.protagonist,target} : null;
+// Old consumers can only handle a single relationship. Never select the first
+// group on their behalf when the caller has not identified a participant.
+export function possessionBodies(xeno, memberId) {
+  if (!xeno.possession?.active && !xeno.possession?.pair) return null;
+  let groups;
+  try { groups = indexPossessions(xeno); } catch { return null; }
+  if (memberId === undefined && groups.byId.size !== 1) return null;
+  const group = memberId === undefined ? groups.byId.values().next().value : groups.byMember.get(memberId);
+  if (!group || (group.pair && !group.actor.baseSnapshot)) return null;
+  return {actor:group.actor,target:group.target};
 }
 
 function restoreRolePair(xeno) {
@@ -1475,11 +1480,14 @@ export function startRolePossession(xeno, plan) {
   const {actorRef,targetRef,possession} = plan;
   const actor = xeno.targets.find(e => e.id === actorRef.id && e.name === actorRef.name);
   const target = xeno.targets.find(e => e.id === targetRef.id && e.name === targetRef.name);
-  if (!actor || !target || actor === target || xeno.possession.active || xeno.possession.pair ||
+  if (!actor || !target || actor === target || possession.actorId !== actor.id ||
+      possession.targetId !== target.id || possession.targetName !== target.name ||
       actor.baseSnapshot || target.baseSnapshot) throw Error('附身状态已变化，请重新确认');
   const pair = normalizeRolePair({...possession,id:crypto.randomUUID(),
     actor:actorRef,target:targetRef,actorHome:actor,targetHome:target});
   if (!pair) throw Error('角色身份无效，请重新选择');
+  // Validate every participant before touching the legacy single slot.
+  if (indexPossessions(xeno,[pair]).byId.size !== 1) throw Error('请先解除当前附身');
   xeno.possession.pair = pair;
   enterPossession(possession,actor,target);
   xeno.selectedTarget = target.name;
@@ -1487,10 +1495,8 @@ export function startRolePossession(xeno, plan) {
 }
 
 export function releaseRolePossession(xeno, id, fakeMemory) {
-  const pair = xeno.possession.pair;
-  if (!pair || pair.id !== id ||
-      !xeno.targets.some(e => e.id === pair.actor.id && e.name === pair.actor.name && e.baseSnapshot) ||
-      !xeno.targets.some(e => e.id === pair.target.id && e.name === pair.target.name))
+  const group = indexPossessions(xeno).byId.get(id);
+  if (!group?.pair || group.pair !== xeno.possession.pair || !group.actor.baseSnapshot)
     throw Error('原附身关系已变化，请重新确认');
   const target = restoreRolePair(xeno);
   target.cognitionState.fakeMemory = possessionMemory(fakeMemory);
@@ -1500,6 +1506,17 @@ export function releaseRolePossession(xeno, id, fakeMemory) {
 
 function possessionMemory(text) {
   return clip(text, 500) || '只觉得刚才是一段自然合理的日常行动或心血来潮，没有任何违和感';
+}
+
+function endPlayerLink(possession) {
+  possession.active = false;
+  delete possession.playerLink;
+}
+
+function playerHost(xeno) {
+  const group = indexPossessions(xeno).byMember.get(xeno.protagonist.id);
+  if (group?.actor !== xeno.protagonist) throw Error('主角附身关系已变化，请重新确认');
+  return group.target;
 }
 
 function checkPairConflict(state, name) {
@@ -1514,17 +1531,23 @@ export function xenoStartPossession(state, {actorId = '__protagonist__', targetI
   if (actorId !== '__protagonist__' || targetId !== undefined) throw Error('主角附身入口不能代其他角色发动');
   const next = normalizeXeno(state);
   checkPairConflict(next);
+  if (next.possession.active && playerHost(next).name !== clip(targetName,80))
+    throw Error('主角已在附身中，请先脱离再切换目标');
   const target = ensureTarget(next, targetName);
   const chosenMode = POSSESSION_MODES.includes(mode) ? mode : (entryWay === '灵体游离' ? '完全占据' : '浅层共鸣');
 
   // If fusion was active, close it cleanly first
   if (next.fusion.active) next.fusion.active = false;
 
+  if (!next.possession.active) {
+    next.possession.playerLink = {id:crypto.randomUUID(),actorId:next.protagonist.id,targetId:target.id};
+  }
   next.possession.active = true;
   next.possession.abilitySource = sourceOf(next,next.protagonist,'possession',abilityKey);
   next.possession.targetName = target.name;
   next.possession.mode = chosenMode;
   next.possession.entryWay = POSSESSION_WAYS.includes(entryWay) ? entryWay : '近距锁定';
+  indexPossessions(next);
 
   if (!next.possession.anchors.some(a => a.name === target.name)) {
     next.possession.anchors.unshift({
@@ -1588,7 +1611,7 @@ export function xenoSetPossessionMode(state, mode) {
   const next = normalizeXeno(state);
   if (!next.possession.active || !POSSESSION_MODES.includes(mode)) return next;
   next.possession.mode = mode;
-  const target = ensureTarget(next, next.possession.targetName);
+  const target = playerHost(next);
   syncPossessionEntities(next.possession, next.protagonist, target);
   return next;
 }
@@ -1597,7 +1620,7 @@ export function xenoToggleOrganSync(state, force) {
   const next = normalizeXeno(state);
   if (!next.possession.active) throw Error('请先附身一个目标后再开启器官同步');
   next.possession.organSync = typeof force === 'boolean' ? force : !next.possession.organSync;
-  const target = ensureTarget(next, next.possession.targetName);
+  const target = playerHost(next);
   syncPossessionEntities(next.possession, next.protagonist, target);
   return next;
 }
@@ -1605,8 +1628,12 @@ export function xenoToggleOrganSync(state, force) {
 export function xenoReleasePossession(state, fakeMemory = '') {
   const next = normalizeXeno(state);
   if (!next.possession.active) return next;
-  const targetName = next.possession.targetName;
-  const target = next.targets.find(t => t.name === targetName);
+  // A removed host must not trap the player or give release memories to
+  // another person who has since taken the same name.
+  const {targetName,playerLink} = next.possession;
+  if (playerLink && playerLink.actorId !== next.protagonist.id) throw Error('主角身份已变化，请重新确认');
+  const present = next.targets.some(t => t.name === targetName && (!playerLink || playerLink.targetId === t.id));
+  const target = present ? playerHost(next) : null;
   const memoryText = possessionMemory(fakeMemory);
 
   if (target) {
@@ -1629,7 +1656,7 @@ export function xenoReleasePossession(state, fakeMemory = '') {
   next.protagonist.changeReason = '回归原始本体（主魂与30%次魂合一，已回溯接收分离期记忆）';
   next.protagonist.hostingState = '未离体';
 
-  next.possession.active = false;
+  endPlayerLink(next.possession);
   next.possession.targetName = '';
   next.possession.organSync = false;
   return next;
@@ -1641,7 +1668,7 @@ export function xenoBodySwap(state, swapType = 'both') {
   if (!['完全占据', '认知覆盖'].includes(next.possession.mode)) {
     throw Error('肉体互换仅在「完全占据」或「认知覆盖」状态下可用');
   }
-  const target = ensureTarget(next, next.possession.targetName);
+  const target = playerHost(next);
   const oldProtagonistBody = next.protagonist.originalBody;
   const oldProtagonistSnap = next.protagonist.baseSnapshot || {
     gender: next.protagonist.gender,
@@ -1695,7 +1722,7 @@ export function xenoBodySwap(state, swapType = 'both') {
   }
   rebuildCognitionSummary(target.cognitionState);
 
-  next.possession.active = false;
+  endPlayerLink(next.possession);
   next.possession.targetName = '';
   next.possession.organSync = false;
   return next;
@@ -1711,7 +1738,7 @@ export function xenoStartFusion(state, {targetName, abilityKey, mode = '共存�
   const next = normalizeXeno(state);
   checkPairConflict(next);
   const target = ensureTarget(next, targetName);
-  if (next.possession.active) next.possession.active = false;
+  if (next.possession.active) endPlayerLink(next.possession);
 
   if (!next.protagonist.baseSnapshot) {
     next.protagonist.baseSnapshot = {
@@ -1945,7 +1972,7 @@ export function xenoStartParasite(state, {
   }, actualKind);
 
   if (actualKind === 'body') {
-    if (next.possession.active) next.possession.active = false;
+    if (next.possession.active) endPlayerLink(next.possession);
     if (next.fusion.active) next.fusion.active = false;
     if (!next.protagonist.baseSnapshot) {
       next.protagonist.baseSnapshot = {
@@ -2194,7 +2221,7 @@ export function xenoResetProtagonist(state, {resetTargets = false} = {}) {
   if (next.cardKey && next.cardProtagonists) {
     delete next.cardProtagonists[next.cardKey];
   }
-  next.possession.active = false;
+  endPlayerLink(next.possession);
   next.possession.targetName = '';
   next.possession.organSync = false;
   next.possession.insightReports = [];
