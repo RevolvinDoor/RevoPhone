@@ -623,6 +623,13 @@ function connect(source){
   storySources:()=>{check();return memoryHost.storySources();},
   peekBusy:()=>{check();return appsHost.busy('peek');},
   peekDraw:(name,index,allowPaid)=>{check();return appsHost.peekDraw(name,index,{allowPaid});},
+  openWornReview:(wearerId,signal)=>{
+   check();
+   return xenoHost.openWornReview(()=>{
+    check();
+    if(!panel?.open || signal?.aborted || openSpace().key!==owner.cardKey())throw Error('请在原聊天中重新打开衣柜');
+   },wearerId);
+  },
   openRolePlan:module=>{
    check();
    return xenoHost.openRolePlan(()=>{

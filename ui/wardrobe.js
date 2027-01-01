@@ -12,6 +12,7 @@ import {getEntity, effectiveEntityView, formatVoiceRoleLabel, resolveWear, itemO
 import {extensionEnabled} from '../core/xeno-wear.js';
 import {clothingItems, OUTFIT_LABELS, wardrobePreview, wardrobeSlotSignature, wardrobeVoiceSignature, wardrobeDiscardSignature} from '../core/wardrobe-sets.js';
 import {openItemEditor} from './xeno-item-editor.js';
+import {recognizeWorn} from './wardrobe-recognition.js';
 import {itemImageUpload, generateItemPreview, openVoicePoolPickerDialog, openItemVoiceListPicker, generateEntityPortrait, openEntityPortraitDialog} from './xeno-media.js';
 
 const SLOT_NAMES = {
@@ -73,6 +74,8 @@ export function wardrobeApp(ctx) {
           <select class="xeno-select" data-change="select-wardrobe-person" aria-label="选择穿戴总览角色">
             ${allPeople.map(([k, label]) => `<option value="${esc(k)}" ${targetKey === k ? 'selected' : ''}>${esc(label)}</option>`).join('')}
           </select>
+          ${api.openWornReview ? `<button type="button" class="xeno-mini-btn primary" data-action="recognize-worn"
+            data-wearer="${esc(entity.id)}" data-visit="${esc(api.statusVisit())}">识别当前穿戴</button>` : ''}
         </div>
         <p class="xeno-hint">当前显性外貌：<b>${esc(view.gender || '未定')}</b> ｜ 🎙️ 声带音色：<b>${esc(view.voiceStateText)}</b></p>
         <p class="xeno-hint">身体来源：${esc(view.bodySource)}<br>头部：${esc(view.headSource)} · ${esc(view.headAppearance || '未记录')}<br>下体外观：${esc(view.lowerBodyAppearance || '尚未记录')}<br>当前状态：${esc(view.lowerBodyState || '尚未记录')} · 来源：${esc(view.organSource)}</p>
@@ -323,6 +326,12 @@ export function wardrobeApp(ctx) {
     const targetKey = xeno.wardrobeTarget || '__protagonist__';
     const entity = getEntity(xeno, targetKey) || xeno.protagonist;
 
+    if (act === 'recognize-worn') {
+      if (el.dataset.visit !== api.statusVisit() || el.dataset.wearer !== entity.id ||
+          v.root.querySelector('[data-change="select-wardrobe-person"]')?.value !== targetKey)
+        throw Error('聊天或穿戴角色已变化，请重新选择');
+      return recognizeWorn(ctx, entity.id);
+    }
     if (act === 'use-ability') return useAbility(ctx,el);
     if (act === 'go-xeno') { ctx.open('xeno'); return; }
     if (act === 'go-mall') { ctx.open('mall'); return; }
