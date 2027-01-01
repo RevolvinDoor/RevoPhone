@@ -8,6 +8,7 @@ import {forgetSoulPhotos} from './soul.js';
 import {catalogImportPlan} from './catalog-import.js';
 import {editCharacterStatus, manualChanges, restoreStatusField} from './character-status.js';
 import {clothingItems, wardrobePreview, wardrobeSlotSignature, wardrobeVoiceSignature, wardrobeDiscardSignature} from './wardrobe-sets.js';
+import {recoverWornSession} from './wardrobe-binding.js';
 import {getEntity, effectiveEntityView, normalizeWardrobeSet, normalizeWardrobeTags} from './xeno.js';
 import { normalizeNarration, NARRATOR } from './narration.js';
 import {RequestLog} from './request-log.js';
@@ -1138,7 +1139,9 @@ export class TTSBackend {
         delete next.xeno.cardProtagonists[cardKey];
         if (!databaseOn(this)) await loadSoulWear(this, next.xeno, record);
         if (this.closed || epoch !== this.xenoChatEpoch || this.deletedXenoChats?.has(nextKey)) return null;
-        next.xeno = syncXenoWithRoutes(mergeXenoSession(next.xeno, sessionToApply, cardKey), cardRoutes(next.routes, cardKey), cardKey);
+        const restored = sessionToApply && record.chatKey === nextKey && sessionToApply.cardKey === cardKey && !databaseOn(this)
+            ? recoverWornSession(next.xeno, sessionToApply) : sessionToApply;
+        next.xeno = syncXenoWithRoutes(mergeXenoSession(next.xeno, restored, cardKey), cardRoutes(next.routes, cardKey), cardKey);
         await this.loadSoulSnapshot(record, nextKey, {hasHistory, current: () => !this.closed && epoch === this.xenoChatEpoch && !this.deletedXenoChats?.has(nextKey)});
         if (this.closed || epoch !== this.xenoChatEpoch || this.deletedXenoChats?.has(nextKey)) return null;
         // Validate role identities against the incoming chat, not the one we just left.
@@ -1151,6 +1154,7 @@ export class TTSBackend {
         }
         this.save(next);
         this.roleInitContext = {key: cardKey, userName, narratorName};
+        if (restored !== sessionToApply) this.notify('部分识别衣物未能核对衣柜单品，已保留原穿戴文字，请重新识别');
         if (!record) this.initializeCardRoles(userName, narratorName, {force: true});
         await this.persistActiveChatXeno(nextKey);
         this.emit('xeno', { xeno: clone(this.cardState().xeno) });

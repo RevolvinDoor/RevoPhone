@@ -12,6 +12,7 @@ import {possessionRoster, planRoleBuild, applyRoleBuild, planRoleRule, addRoleRu
 import {storyVisit, checkVisit} from './core/story-scope.js';
 import {openWornReview} from './core/wardrobe-recognition.js';
 import {saveWornLink} from './core/wardrobe-binding.js';
+import {NAMESPACE} from './core/state.js';
 import {possessionWords, roleRuleWords, roleBuildWords} from './core/operation-draft.js';
 import {getActiveChatKey, searchStoryMessages} from './host-tt.js';
 import {buildMallRestockRequest, parseSkinSuitApparel, readEquipmentDrafts} from './core/xeno-restock.js';
@@ -536,7 +537,12 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     openRolePlan,
     openWornReview: (checkPanel, wearerId) => {
       const reader = () => localPlanReader(checkPanel,'正文、角色或穿戴状态已变化，请重新识别');
-      return openWornReview(reader(),wearerId,(link,check) => saveWornLink(backend,link,check,reader));
+      const received = item => {
+        const settings = context()?.extensionSettings?.[NAMESPACE];
+        return settings?.scope === backend.settings.scope && settings?.xeno?.items?.some(i =>
+          i.id === item.id && i.source === 'crafted' && i.owned && i.category === 'apparel' && i.slot === item.slot);
+      };
+      return openWornReview(reader(),wearerId,(link,check) => saveWornLink(backend,link,check,reader,received));
     },
     readWornClothes,
     insightRecommend,

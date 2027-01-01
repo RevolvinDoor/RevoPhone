@@ -1,9 +1,10 @@
 import {STATUS_OUTFIT_FIELDS} from './character-status.js';
-import {extractXenoSession, itemOccupant, resolveWear} from './xeno.js';
+import {extractXenoSession, itemOccupant, resolveWear, xenoRegisterItem} from './xeno.js';
 import {sameVisit, storyVisit} from './story-scope.js';
 
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 const stale = () => Error('穿戴或聊天存档已变化，请重新打开衣柜核对');
+const registrationId = /^crafted_worn_[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
 // Native metadata can round-trip the same JSON object with reordered keys.
 const metadata = value => JSON.stringify(value, (_,v) => v && typeof v === 'object' && !Array.isArray(v)
   ? Object.fromEntries(Object.keys(v).sort().map(k => [k,v[k]])) : v);
@@ -21,15 +22,50 @@ function outfits(xeno, {wearer, slot, text, item}, unlink) {
   return copies.map(e => e.outfit);
 }
 
-// Serialize with ordinary chat saves. The existing xeno-chat document is the
-// local commit point. No inventory purchase, equip action or settings save.
-export function saveWornLink(backend, link, check, openUndo) {
-  return changeLink(backend,link,check,openUndo,false);
+// The reserved ID is the recovery marker. The original description stays
+// alongside it in the same IDB transaction. Never mint an item from a chat file.
+// Run before normalizeXeno, which otherwise erases text for a dangling ID.
+export function recoverWornSession(xeno, session) {
+  let result = session;
+  for (const group of ['protagonist','targets','targetPool']) {
+    const people = group === 'protagonist' ? [session.protagonist] : session[group];
+    if (!Array.isArray(people)) continue;
+    for (const [index,e] of people.entries()) {
+      for (const slot of STATUS_OUTFIT_FIELDS) {
+        const field = slot+'ItemId', id = e?.outfit?.[field];
+        if (typeof id !== 'string' || !registrationId.test(id)) continue;
+        const matches = xeno.items.filter(i => i.id === id);
+        const item = matches[0];
+        if (matches.length === 1 && item.owned && item.source === 'crafted' &&
+            item.category === 'apparel' && item.slot === slot && !xeno.deletedItemIds.includes(id)) continue;
+        if (result === session) result = structuredClone(session);
+        const copy = group === 'protagonist' ? result.protagonist : result[group][index];
+        copy.outfit[field] = '';
+        if (copy.statusLocks?.[slot]?.itemId === id) copy.statusLocks[slot].itemId = '';
+      }
+    }
+  }
+  return result;
 }
 
-function changeLink(backend, link, check, openUndo, unlink) {
-  if (link.kind !== 'link' || !STATUS_OUTFIT_FIELDS.includes(link.slot) || !link.item?.id) throw stale();
+// Serialize with ordinary chat saves. The existing xeno-chat document is the
+// local commit point. Never buy, equip, or dispatch a story action.
+export function saveWornLink(backend, link, check, openUndo, catalogReceived) {
   check();
+  if (link.kind === 'register') {
+    const {name,summary} = link.item;
+    const item = xenoRegisterItem(backend.settings.xeno, {
+      id:'crafted_worn_'+crypto.randomUUID(), category:'apparel', slot:link.slot, name, summary
+    }).items[0];
+    link = {...link,item};
+  }
+  return changeLink(backend,link,check,openUndo,false,catalogReceived);
+}
+
+function changeLink(backend, link, check, openUndo, unlink, catalogReceived) {
+  const creating = link.kind === 'register' && !unlink;
+  if (!['register','link'].includes(link.kind) || !STATUS_OUTFIT_FIELDS.includes(link.slot) || !link.item?.id) throw stale();
+  if (unlink) check();
   const {activeChatKey:key, apps, xenoChatWrites:writes} = backend;
   const previous = writes.get(key);
   const pending = Promise.resolve(previous).then(async () => {
@@ -55,8 +91,10 @@ function changeLink(backend, link, check, openUndo, unlink) {
           (resolveWear(xeno,target).body?.itemId || '') !== wearer.bodyItemId) throw stale();
       const pieces = xeno.items.filter(i => i.id === item.id);
       const occupied = itemOccupant(xeno,item.id);
-      if (pieces.length !== 1 || !pieces[0].owned || pieces[0].category !== 'apparel' || pieces[0].slot !== slot ||
-          (unlink ? occupied?.entity.id !== wearer.id || occupied.slot !== slot : occupied)) throw stale();
+      if (creating) {
+        if (pieces.length || occupied || xeno.deletedItemIds.includes(item.id) || xeno.items.length >= 200) throw stale();
+      } else if (pieces.length !== 1 || !pieces[0].owned || pieces[0].category !== 'apparel' || pieces[0].slot !== slot ||
+                 (unlink ? occupied?.entity.id !== wearer.id || occupied.slot !== slot : occupied)) throw stale();
       return outfits(xeno,link,unlink);
     }
 
@@ -76,9 +114,33 @@ function changeLink(backend, link, check, openUndo, unlink) {
 
     // A visit or edit can change between the IDB request and tx.oncomplete.
     // Compensate only our exact write, never replay a whole older snapshot.
-    let live;
-    try { live = current(); }
-    catch (error) {
+    let live, catalog;
+    const revision = backend.revision;
+    try {
+      live = current();
+      if (creating) {
+        // Build on the latest live settings, not the snapshot from the dialog.
+        // Only hand off the catalog after the exact chat binding is durable.
+        const next = backend.getState();
+        next.xeno.items.unshift(item);
+        for (const outfit of outfits(next.xeno,link,false)) outfit[field] = nextId;
+        if (!same(extractXenoSession(next.xeno,true),saved.session)) throw stale();
+        try {
+          backend.save(next,revision);
+          catalog = 'queued';
+        } catch (error) {
+          // The host may throw after taking the settings (e.g. during
+          // rendering). Never undo the binding beneath an accepted item.
+          if (backend.revision === revision) {
+            if (!catalogReceived?.(item)) throw error;
+            backend.settings.xeno.items.unshift(item);
+            for (const outfit of live) outfit[field] = nextId;
+            backend.revision++;
+          }
+          catalog = 'uncertain';
+        }
+      }
+    } catch (error) {
       try {
         await apps.change(id, doc => {
           const {scope,...publicDoc} = doc;
@@ -91,11 +153,15 @@ function changeLink(backend, link, check, openUndo, unlink) {
       }
       throw error;
     }
-    for (const outfit of live) outfit[field] = nextId;
+    if (!creating) {
+      for (const outfit of live) outfit[field] = nextId;
+      backend.revision++;
+    }
     const {id:docId, kind, at, ...payload} = saved;
+    if (backend.revision !== revision+1 || backend.xenoChatRecords.get(key) !== record || !sameVisit(backend,visit))
+      throw Error('本机已保存，请回原聊天核对穿戴记录');
     backend.xenoChatRecords.set(key,payload);
     backend.xenoSessions.set(key,saved.session);
-    backend.revision++;
     const after = openUndo();
     backend.emit('xeno',{xeno:backend.cardState().xeno});
     // Never promote an older file's other fields or overwrite independent edits.
@@ -114,7 +180,8 @@ function changeLink(backend, link, check, openUndo, unlink) {
     } catch {
       throw Error('本机已保存，请回原聊天核对穿戴记录');
     }
-    return {mirrored, ...(!unlink && {undo:() => changeLink(backend,link,after,openUndo,true)})};
+    return {mirrored, ...(creating && {catalog, createdId:nextId}),
+      ...(!unlink && {undo:() => changeLink(backend,link,after,openUndo,true)})};
   });
   writes.set(key,pending.then(() => {}, () => {}));
   return pending;
