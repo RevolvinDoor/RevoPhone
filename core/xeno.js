@@ -560,6 +560,9 @@ export function normalizeXeno(raw) {
     },
     fusion: {
       active: raw.fusion?.active === true,
+      // A role pair never owns the legacy player slot. Keep its recovery
+      // record in the same chat session as the two affected people.
+      ...(raw.fusion?.pair != null && {pair:normalizeFusionPair(raw.fusion.pair)}),
       abilitySource: cleanSource(raw.fusion?.abilitySource),
       targetName: clip(raw.fusion?.targetName, 80),
       mode: FUSION_MODES.includes(raw.fusion?.mode) ? raw.fusion.mode : '共存融合',
@@ -1493,7 +1496,7 @@ export function planRolePossession(state, {actorId,targetId,mode,entryWay,abilit
   if (!POSSESSION_MODES.includes(mode) || !['近距锁定','灵体游离'].includes(entryWay))
     throw Error('请重新选择附身方式和模式');
   const {byMember} = validatePossessions(xeno,state.routes);
-  if (byMember.has(actor.id) || byMember.has(target.id) || xeno.fusion.active || xeno.parasite.bodyHost)
+  if (byMember.has(actor.id) || byMember.has(target.id) || xeno.fusion.active || xeno.fusion.pair || xeno.parasite.bodyHost)
     throw Error('当前形态有冲突，请先核对双方的状态');
   if (['appearance','bodyBuild'].some(key => actor.statusLocks[key] && actor[key] !== target[key]))
     throw Error('发动者锁定的外貌或体型与目标不一致，请先核对角色状态');
@@ -1573,6 +1576,7 @@ function restoreRolePair(xeno,pair) {
 
 export function startRolePossession(xeno, plan, id = crypto.randomUUID()) {
   xeno = normalizeXeno(xeno);
+  if (xeno.fusion.pair) throw Error('请先解除角色间融合');
   const {actorRef,targetRef,possession} = plan;
   const actor = xeno.targets.find(e => e.id === actorRef.id && e.name === actorRef.name);
   const target = xeno.targets.find(e => e.id === targetRef.id && e.name === targetRef.name);
@@ -1620,7 +1624,7 @@ export function changePossessionGroup({xeno,routes}, request, newId) {
       throw Error('请明确选择已登记且身份唯一的双方');
     if (groups.byMember.has(actorId) || groups.byMember.has(targetId))
       throw Error('所选角色已参与附身，请先脱离');
-    if (xeno.fusion.active || xeno.parasite.bodyHost) throw Error('请先恢复独立形态');
+    if (xeno.fusion.active || xeno.fusion.pair || xeno.parasite.bodyHost) throw Error('请先恢复独立形态');
     const participants = [xeno.protagonist,...xeno.targets].filter(e => e.id === actorId || e.id === targetId);
     if (participants.length !== 2 || participants.some(e => e.baseSnapshot ||
         (e.currentBody && e.currentBody !== (e.originalBody || e.name+'的肉体')) ||
@@ -1671,6 +1675,9 @@ function playerHost(xeno) {
 
 function checkPairConflict(state, name) {
   const target = clip(name,80);
+  const fusion = state.fusion?.pair;
+  if (fusion && (!target || [fusion.actor.ref.name,fusion.target.ref.name].includes(target)))
+    throw Error('请先解除角色间融合');
   const pair = rolePairs(state.possession).find(p => !target || p.actor.name === target || p.target.name === target);
   if (pair)
     throw Error('请先解除「'+pair.actor.name+'」对「'+pair.target.name+'」的附身');
@@ -1889,12 +1896,49 @@ export function computeFusionGender(g1, g2) {
 
 const initialFusionController = mode => mode === '浅层融合' ? '目标意志主导' : '使用者主导';
 
+const fusionBodyFields = {currentBody:160,changeReason:200,hostingState:200};
+const fusionActorFields = {...fusionBodyFields,gender:10,appearance:1000,bodyBuild:1000,physiology:1000};
+
+// No defaults or clipping of recovery data. In particular, never take the
+// list of keys to restore from an imported object.
+function normalizeFusionPair(pair) {
+  const invalid = () => Error('融合关系或原身快照不完整，请核对原存档');
+  const exact = (s,max) => typeof s === 'string' && s === clip(s,max);
+  if (pair.version !== 1 || !validInstance(pair.id) || !FUSION_MODES.includes(pair.mode) ||
+      pair.controller !== initialFusionController(pair.mode) || !GENDERS.includes(pair.resultingGender) ||
+      [pair.chatKey,pair.sessionId,pair.cardKey].some(s => typeof s !== 'string' || !s.trim())) throw invalid();
+  function member(row, fields) {
+    const ref = row?.ref;
+    if (!ref?.id || !ref.routeId || ref.id === '__protagonist__' || !isValidRoleName(ref.name) ||
+        !exact(ref.id,80) || !exact(ref.name,80) || !exact(ref.routeId,120) || !exact(row.originalBody,160) ||
+        !exact(row.databaseHomeBody,180) || !exact(row.databaseCurrentBody,180)) throw invalid();
+    const snapshot = raw => Object.fromEntries(Object.entries(fields).map(([field,max]) => {
+      const value = raw?.[field];
+      if (typeof value !== 'string' || cleanField(value,max) !== value ||
+          (field === 'gender' && !GENDERS.includes(value))) throw invalid();
+      return [field,value];
+    }));
+    return {ref:{id:ref.id,name:ref.name,routeId:ref.routeId},originalBody:row.originalBody,
+      databaseHomeBody:row.databaseHomeBody,databaseCurrentBody:row.databaseCurrentBody,
+      before:snapshot(row.before),after:snapshot(row.after)};
+  }
+  const actor = member(pair.actor,fusionActorFields), target = member(pair.target,fusionBodyFields);
+  const abilitySource = cleanSource(pair.abilitySource);
+  if (actor.ref.id === target.ref.id || actor.ref.routeId === target.ref.routeId ||
+      actor.ref.name === target.ref.name || !actor.after.currentBody ||
+      actor.after.currentBody !== target.after.currentBody || actor.after.gender !== pair.resultingGender ||
+      (pair.abilitySource !== null && (!abilitySource ||
+        Object.keys(abilitySource).some(k => abilitySource[k] !== pair.abilitySource[k])))) throw invalid();
+  return {version:1,id:pair.id,chatKey:pair.chatKey,sessionId:pair.sessionId,cardKey:pair.cardKey,
+    mode:pair.mode,controller:pair.controller,resultingGender:pair.resultingGender,abilitySource,actor,target};
+}
+
 // A normal split will need both the original values and the exact values the
 // fusion replaced them with. Never roll back a whole person, outfit or memory.
 export function projectRoleFusion(state,request) {
   const {xeno} = state, {mode} = request;
   if (!FUSION_MODES.includes(mode)) throw Error('请明确选择融合状态');
-  if (xeno.fusion.active || xeno.possession.active || xeno.possession.pair || xeno.parasite.active)
+  if (xeno.fusion.active || xeno.fusion.pair || xeno.possession.active || xeno.possession.pair || xeno.parasite.active)
     throw Error('已有附身、融合或寄生，暂不预览叠加形态');
   const {actorRef,targetRef,actor,target,ability} = resolveRoleAction(state,request,'fusion');
   requireIndependentRoles(xeno,actor,target);
@@ -1902,20 +1946,33 @@ export function projectRoleFusion(state,request) {
   const resultingGender = computeFusionGender(actor.gender,target.gender);
   const result = fusionFields({mode,controller,resultingGender},actor,target);
   function participant(ref,entity,after) {
+    const home = entity.databaseHomeBody || 'body-'+entity.id;
     if (!GENDERS.includes(entity.gender) || entity.livingMount.layers.length || entity.bodySourceAbility ||
-        (entity.databaseCurrentBody && entity.databaseCurrentBody !== entity.databaseHomeBody))
+        (entity.databaseCurrentBody && entity.databaseCurrentBody !== entity.databaseHomeBody) ||
+        [xeno.protagonist,...xeno.targets].some(other => other !== entity &&
+          ((other.databaseHomeBody || 'body-'+other.id) === home || other.databaseCurrentBody === home)))
       throw Error('请先核对「'+ref.name+'」的原身资料和当前身体来源');
+    for (const slot of STATUS_OUTFIT_FIELDS) {
+      const id = entity.outfit[slot+'ItemId'];
+      if (!id) continue;
+      const pieces = xeno.items.filter(i => i.id === id);
+      const occupant = itemOccupant(xeno,id);
+      if (pieces.length !== 1 || !pieces[0].owned || pieces[0].category !== 'apparel' ||
+          pieces[0].slot !== slot || occupant?.entity !== entity || occupant.slot !== slot)
+        throw Error('「'+ref.name+'」的穿戴绑定不明确，请先核对装备');
+    }
     const locks = entity.statusLocks;
     if (locks.lowerBodyAppearance || locks.lowerBodyState || ['appearance','bodyBuild'].some(field =>
         locks[field] && (locks[field].value !== result.actor[field] || locks[field].rawValue !== result.actor[field])))
       throw Error('「'+ref.name+'」的身体状态有锁定，无法确认融合外观');
     const before = {};
     for (const field of Object.keys(after)) {
-      const max = field === 'currentBody' ? 160 : ['changeReason','hostingState'].includes(field) ? 200 : 1000;
+      const max = fusionActorFields[field];
       if (cleanField(after[field],max) !== after[field]) throw Error('融合结果无法完整保存，请核对身体描述长度');
       before[field] = entity[field];
     }
-    return {ref,originalBody:entity.originalBody,before,after};
+    return {ref,originalBody:entity.originalBody,databaseHomeBody:entity.databaseHomeBody,
+      databaseCurrentBody:entity.databaseCurrentBody,before,after};
   }
   return {mode,controller,resultingGender,ability,
     actor:participant(actorRef,actor,result.actor), target:participant(targetRef,target,result.target)};
@@ -2153,6 +2210,7 @@ export function xenoStartParasite(state, {
   hulkAppearance = ''
 } = {}) {
   const next = normalizeXeno(state);
+  if (next.fusion.pair) throw Error('请先解除角色间融合');
   checkPairConflict(next, kind === 'body' ? null : targetName);
   const target = ensureTarget(next, targetName);
   const actualKind = site === 'back_hulk' ? 'scion' : (kind === 'body' ? 'body' : 'scion');

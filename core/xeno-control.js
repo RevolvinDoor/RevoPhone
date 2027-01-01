@@ -79,6 +79,21 @@ export function readControlRelations({xeno,routes}) {
   }
 
   const fusion = xeno.fusion;
+  if (fusion.pair) {
+    const pair = fusion.pair;
+    const members = [pair.actor,pair.target].map(({ref,originalBody,databaseHomeBody,databaseCurrentBody,after}) => {
+      const member = roster.find(r => r.id === ref.id && r.name === ref.name && r.routeId === ref.routeId);
+      const entity = xeno.targets.find(e => e.id === ref.id);
+      if (!member || entity.originalBody !== originalBody || entity.databaseHomeBody !== databaseHomeBody ||
+          entity.databaseCurrentBody !== databaseCurrentBody || entity.currentBody !== after.currentBody ||
+          entity.baseSnapshot || entity.livingMount.layers.length || groups.byMember.has(ref.id))
+        throw Error('融合双方身份或身体已变化，请核对原关系');
+      return member;
+    });
+    const [actor,target] = members;
+    if (fusion.active || pair.cardKey !== xeno.cardKey) throw Error('融合记录与当前角色卡或形态冲突');
+    add('fusion',pair.id,actor,target,pair,{kind:'fusion',ownerId:null},fusionControllerId(pair,actor,target),false);
+  }
   if (fusion.active) {
     const target = namedHost(fusion.targetName);
     // Display key only. A split followed by a new fusion can reuse it.
