@@ -4,7 +4,7 @@ import {databaseOn} from './character-database.js';
 import {beginOperation,mergeOperation} from './operation-draft.js';
 import {checkVisit, storyVisit} from './story-scope.js';
 import {prepareRoleFusion, readControlRelations} from './xeno-control.js';
-import {extractXenoSession, itemOccupant, normalizeXeno, projectRoleFusion} from './xeno.js';
+import {extractXenoSession, itemOccupant, normalizeXeno, possessionRoster, projectConversionItem, projectRoleFusion} from './xeno.js';
 
 const stale = () => Error('融合关系、双方状态或存档已变化，请重新预览');
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
@@ -32,7 +32,7 @@ function replaceFields(next,pair,release) {
 
 // Rebuild the forward projection on the proposed originals. Refuse to save
 // even a start if this exact pair cannot safely split back to its originals.
-function split({xeno,routes},scope,request) {
+function split({xeno,routes},scope,request,{conversion = false} = {}) {
   const next = normalizeXeno(xeno);
   const pair = next.fusion.pair;
   if (!pair || pair.id !== request.relationId || pair.actor.ref.id !== request.actorId ||
@@ -51,10 +51,15 @@ function split({xeno,routes},scope,request) {
   // from another chat. It blocks a new start, but isn't a participant in
   // this split. Keep every worn item in the check and the full catalog in
   // the returned state. Never restore a person by matching an item name.
-  const items = restored.items.filter(item => item.source !== 'fusion' || itemOccupant(restored,item.id));
+  // A conversion preview, unlike normal separation, must also detect
+  // collisions with unused conversions in the shared catalog.
+  const items = conversion ? restored.items
+    : restored.items.filter(item => item.source !== 'fusion' || itemOccupant(restored,item.id));
+  const source = pair.abilitySource;
+  const abilityKey = conversion && source ? JSON.stringify([source.itemId,source.name]) : null;
   const plan = projectRoleFusion({xeno:{...restored,items},routes},{actorId:request.actorId,targetId:request.targetId,
-    mode:pair.mode,abilityKey:null});
-  if (!same(record(scope,pair.id,{...plan,ability:pair.abilitySource}),pair)) throw stale();
+    mode:pair.mode,abilityKey});
+  if (!same(record(scope,pair.id,{...plan,ability:conversion ? plan.ability : source}),pair)) throw stale();
   return restored;
 }
 
@@ -72,9 +77,8 @@ function transition(state,scope,request,expectedPair) {
   return saved;
 }
 
-// Only the phone holds this confirmation. Its reader also checks the open
-// panel, last floor, swipe and chat visit. Never expose the recovery record.
-export function prepareFusionChange(backend,read,input) {
+// The host reader also checks the panel, last floor, swipe and chat visit.
+function fusionSession(backend,read) {
   const {activeChatKey:chatKey,xenoSwipeEpoch,revision,operationRevision} = backend;
   const visit = storyVisit(backend), cardKey = backend.cardKey();
   const sessionId = backend.xenoChatRecords.get(chatKey)?.sessionId;
@@ -90,6 +94,97 @@ export function prepareFusionChange(backend,read,input) {
     if (state.xeno.cardKey !== cardKey) throw stale();
     return state;
   }
+  return {current,scope};
+}
+
+// The existing conversion rule restores the caster and converts
+// the target, even when the target controls the combined body. The identity
+// list is not a grant of ownership, an equip target or a list of permissions.
+export function previewFusionConversion(backend,read,{relationId,actorId,targetId,branch}) {
+  const category = branch === '皮躯化' ? 'skin_suit' : branch === '肉躯化' ? 'flesh_ring' : null;
+  if (!category) throw Error('请选择皮躯化或肉躯化');
+  const {current,scope} = fusionSession(backend,read);
+  const request = {relationId,actorId,targetId};
+  function project(state) {
+    const restored = split(state,scope,request,{conversion:true});
+    const pair = state.xeno.fusion.pair;
+    const actor = restored.targets.find(e => e.id === actorId);
+    const target = restored.targets.find(e => e.id === targetId);
+    // Never reuse the player's deterministic item IDs or inherit their
+    // previous images and voice bindings in a different chat.
+    const itemId = 'role_fusion_'+pair.id;
+    const reserved = [itemId,'fusion_skin_'+targetId,'fusion_ring_'+targetId];
+    if (reserved.some(id => itemOccupant(restored,id) || restored.items.some(item => item.id === id) ||
+        restored.deletedItemIds.includes(id) || restored.itemVoiceBindings[id]))
+      throw Error('发现已有转化装备编号或绑定，请先核对衣柜');
+    if (restored.items.length >= 200) throw Error('衣柜已满，请先整理再转化');
+    if (restored.fusion.conversions?.some(row => row.pair.chatKey !== scope.chatKey ||
+        row.pair.sessionId !== scope.sessionId || row.pair.cardKey !== scope.cardKey ||
+        [actorId,targetId].includes(row.pair.target.ref.id))) throw stale();
+    const {identity,gender,appearance,bodyBuild,physiology,voiceRole} = target;
+    const source = {identity,gender,appearance,bodyBuild,physiology,voiceRole};
+    const seed = {version:1,pair,branch,itemId,source};
+    const {item,after} = projectConversionItem(seed);
+    if (item.category !== category || item.id !== itemId) throw stale();
+    const {protagonist} = readControlRelations(state);
+    const identities = possessionRoster(state);
+    if (protagonist?.name && typeof protagonist.routeId === 'string' &&
+        protagonist.routeId.trim() === protagonist.routeId && protagonist.routeId.length <= 120)
+      identities.push(protagonist);
+    const view = {relationId,branch,category,itemId,itemName:item.name,mode:pair.mode,controller:pair.controller,
+      restores:{...pair.actor.ref,body:actor.currentBody || actor.originalBody},
+      converts:{...pair.target.ref,body:target.currentBody || target.originalBody},
+      identities,ownerRef:null};
+    return {view,restored,entry:{...seed,after},signature:relationSignature(state,request)};
+  }
+  const {view:initial,signature:expected} = project(current());
+  let selection;
+  function checked(state = current()) {
+    const fresh = project(state);
+    if (fresh.signature !== expected || !same(fresh.view,initial)) throw stale();
+    return fresh;
+  }
+  return {preview:structuredClone(initial),recheck:() => checked().view,
+    chooseOwner(ref) {
+      selection = null;
+      const {view} = checked();
+      const ownerRef = view.identities.find(r => r.id === ref?.id && r.name === ref.name && r.routeId === ref.routeId);
+      if (!ownerRef) throw Error('请手动选择登记唯一的剧情所有者');
+      // Bind the confirmation to the canonical identity, not the mutable selection.
+      selection = ownerRef;
+      const check = () => {
+        if (selection !== ownerRef) throw stale();
+        checked();
+      };
+      let pending;
+      return {preview:structuredClone({...view,ownerRef}),confirm() {
+        if (!pending) pending = commitBodyRelation(backend,{
+          request,expected,check,stale,label:'融合转化',
+          change(state,draft) {
+            const {restored,entry} = checked(state);
+            const target = restored.targets.find(e => e.id === targetId);
+            Object.assign(target,entry.after);
+            const receipt = {...entry,ownerRef};
+            (restored.fusion.conversions ??= []).push(receipt);
+            const next = normalizeXeno(restored);
+            const saved = next.targets.find(e => e.id === targetId);
+            if (!same(next.fusion.conversions.at(-1),receipt) ||
+                Object.keys(entry.after).some(k => saved[k] !== entry.after[k])) throw stale();
+            // A conversion is not a normal split. Retire only this pair's
+            // pending fusion, never emit a player conversion or auto-send.
+            const rows = draft.filter(r => r.type !== 'roleFusion' || r.id !== actorId || r.field !== targetId);
+            return {next,rows};
+          }
+        }).then(result => ({...result,relationId,itemId:initial.itemId,catalogPending:true}))
+          .catch(error => { pending = null; throw error; });
+        return pending;
+      }};
+    }};
+}
+
+// Only the phone holds this confirmation. Never expose the recovery record.
+export function prepareFusionChange(backend,read,input) {
+  const {current,scope} = fusionSession(backend,read);
   const {action,actorId,targetId,mode,abilityKey} = input;
   if (!['start','release'].includes(action) || [input.branch,input.releaseBranch].some(b => b != null && b !== '正常分离'))
     throw Error('仅支持独立角色融合和正常分离');

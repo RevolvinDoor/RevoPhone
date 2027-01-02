@@ -125,6 +125,8 @@ const clone = value => structuredClone(value);
 function sharedSettings(settings) {
     const stored = clone(settings);
     if (hasSoulWear(settings.xeno)) stored.xeno = normalizeXeno(stored.xeno);
+    // Conversion inputs and story ownership belong to the source chat only.
+    if (stored.xeno?.fusion) delete stored.xeno.fusion.conversions;
     return stored;
 }
 const assistantTransferRows = docs => normalizeAssistantThreads(docs.filter(row => row.kind === 'assistant').map(thread => ({...thread,
@@ -541,6 +543,9 @@ export class TTSBackend {
             validateSettings(copy);
             if (source !== loadingChatSession && (this.settings.xeno?.fusion?.pair || copy.xeno.fusion.pair))
                 preserveRoleFusion(this.settings.xeno,copy,this.activeChatKey,this.xenoChatRecords.get(this.activeChatKey)?.sessionId);
+            if (source !== loadingChatSession &&
+                JSON.stringify(this.settings.xeno?.fusion?.conversions) !== JSON.stringify(copy.xeno.fusion.conversions))
+                throw Error('不能通过通用设置改写聊天中的融合转化记录');
             // A generic role-list save must not invalidate a group only after persist().
             if (multiplePossessions(copy.xeno.possession)) {
                 const routes = cardRoutes(copy.routes, this.cardKey());
@@ -1101,6 +1106,11 @@ export class TTSBackend {
         }
         const sessionToApply = record?.session || null;
         const incomingPair = sessionToApply?.fusion?.pair;
+        const conversions = sessionToApply?.fusion?.conversions;
+        if (conversions != null && (!Array.isArray(conversions) || conversions.some(row =>
+            !row?.pair || row.pair.chatKey !== nextKey || row.pair.sessionId !== record.sessionId ||
+            row.pair.cardKey !== cardKey || record.chatKey !== nextKey)))
+            throw Error('融合转化记录与当前聊天不一致，已停止载入');
         if (incomingPair && (incomingPair.chatKey !== nextKey || incomingPair.sessionId !== record.sessionId ||
             incomingPair.cardKey !== cardKey || record.chatKey !== nextKey))
             throw Error('融合存档与当前聊天不一致，已停止载入');

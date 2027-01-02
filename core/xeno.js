@@ -564,6 +564,7 @@ export function normalizeXeno(raw) {
       // A role pair never owns the legacy player slot. Keep its recovery
       // record in the same chat session as the two affected people.
       ...(raw.fusion?.pair != null && {pair:normalizeFusionPair(raw.fusion.pair)}),
+      ...(raw.fusion?.conversions != null && {conversions:normalizeConversions(raw.fusion)}),
       abilitySource: cleanSource(raw.fusion?.abilitySource),
       targetName: clip(raw.fusion?.targetName, 80),
       mode: FUSION_MODES.includes(raw.fusion?.mode) ? raw.fusion.mode : '共存融合',
@@ -733,6 +734,9 @@ export function xenoMallPosePromptText(xeno) {
 export function extractXenoSession(xeno, keepLocalWear = false) {
   // Manual wear belongs in the chat session only, never the swipe/floor snapshots.
   const norm = normalizeXeno(keepLocalWear ? xeno : {...xeno});
+  // The handoff belongs to the live chat, not each replayable floor/swipe.
+  const fusion = structuredClone(norm.fusion);
+  if (!keepLocalWear) delete fusion.conversions;
   const stripEntityImg = ent => {
     if (!ent || typeof ent !== 'object') return ent;
     const copy = structuredClone(ent);
@@ -750,7 +754,7 @@ export function extractXenoSession(xeno, keepLocalWear = false) {
     targets: norm.targets.map(stripEntityImg),
     targetPool: (norm.targetPool || []).map(stripEntityImg),
     possession: structuredClone(norm.possession),
-    fusion: structuredClone(norm.fusion),
+    fusion,
     parasite: structuredClone(norm.parasite)
   };
 }
@@ -1940,6 +1944,37 @@ function normalizeFusionPair(pair) {
     mode:pair.mode,controller:pair.controller,resultingGender:pair.resultingGender,abilitySource,actor,target};
 }
 
+// Chat-local handoff records. Only keep the inputs needed to reproduce the
+// item, never an imported catalog entry, ownership grant or equipment effects.
+function normalizeConversions({conversions,pair:active}) {
+  const invalid = () => Error('角色融合转化记录不完整或重复，请核对原聊天');
+  const ids = new Set([active?.id]);
+  if (!Array.isArray(conversions)) throw invalid();
+  function fields(raw,limits) {
+    return Object.fromEntries(Object.entries(limits).map(([k,max]) => {
+      const v = raw?.[k];
+      if (typeof v !== 'string' || v !== clip(v,max)) throw invalid();
+      return [k,v];
+    }));
+  }
+  return conversions.map(entry => {
+    if (entry?.version !== 1 || !entry.pair || !['皮躯化','肉躯化'].includes(entry.branch)) throw invalid();
+    const pair = normalizeFusionPair(entry.pair);
+    const ownerRef = fields(entry.ownerRef,{id:80,name:80,routeId:120});
+    const source = fields(entry.source,{identity:300,gender:10,appearance:1000,bodyBuild:1000,physiology:1000,voiceRole:4000});
+    const after = fields(entry.after,fusionBodyFields);
+    for (const {ref} of [pair.actor,pair.target]) {
+      const matches = ['id','name','routeId'].map(key => ref[key] === ownerRef[key]);
+      if (matches.some(Boolean) && !matches.every(Boolean)) throw invalid();
+    }
+    if (ids.has(pair.id) || entry.itemId !== 'role_fusion_'+pair.id ||
+        !ownerRef.id || !ownerRef.routeId || !ownerRef.name || !GENDERS.includes(source.gender) ||
+        !after.currentBody || !after.hostingState || !after.changeReason) throw invalid();
+    ids.add(pair.id);
+    return {version:1,pair,branch:entry.branch,itemId:entry.itemId,source,after,ownerRef};
+  });
+}
+
 // A normal split will need both the original values and the exact values the
 // fusion replaced them with. Never roll back a whole person, outfit or memory.
 export function projectRoleFusion(state,request) {
@@ -2089,8 +2124,17 @@ export function xenoReleaseFusion(state, branch = '正常分离') {
   next.protagonist.changeReason = `解除融合（${chosenBranch}）`;
   next.protagonist.hostingState = '未离体';
 
+  applyFusionRelease(next,target,chosenBranch);
+  next.fusion.active = false;
+  next.fusion.targetName = '';
+  return next;
+}
+
+// The player path keeps its original deterministic IDs. Role conversions
+// use an isolated catalog to project the same template without touching it.
+function applyFusionRelease(next,target,chosenBranch,itemId) {
   if (chosenBranch === '皮躯化') {
-    const suitId = `fusion_skin_${target.id}`;
+    const suitId = itemId ?? `fusion_skin_${target.id}`;
     const prevSkin = next.items.find(i => i.id === suitId);
     const boundVoice = clip(prevSkin?.voiceRole || next.itemVoiceBindings?.[suitId] || target.voiceRole || target.name, 4000);
     const item = normalizeCatalogItem({
@@ -2118,7 +2162,7 @@ export function xenoReleaseFusion(state, branch = '正常分离') {
     target.changeReason = '融合解除·皮躯化（已存入衣柜）';
     target.hostingState = '意识陷入永久无意识沉睡（再次融合可还原）';
   } else if (chosenBranch === '肉躯化') {
-    const ringId = `fusion_ring_${target.id}`;
+    const ringId = itemId ?? `fusion_ring_${target.id}`;
     const prevRing = next.items.find(i => i.id === ringId);
     const boundVoice = clip(prevRing?.voiceRole || next.itemVoiceBindings?.[ringId] || target.voiceRole || target.name, 4000);
     const item = normalizeCatalogItem({
@@ -2153,10 +2197,18 @@ export function xenoReleaseFusion(state, branch = '正常分离') {
     target.changeReason = '正常主导（融合正常分离）';
     target.hostingState = '本人意识主导';
   }
+}
 
-  next.fusion.active = false;
-  next.fusion.targetName = '';
-  return next;
+// Pure projection only. The record's story owner is never an input to
+// catalog permissions, voice binding, wearer selection or body recovery.
+export function projectConversionItem({pair,branch,itemId,source}) {
+  if (!['皮躯化','肉躯化'].includes(branch) || !validInstance(pair.id) || itemId !== 'role_fusion_'+pair.id)
+    throw Error('无法确认转化装备来源');
+  const catalog = {items:[],itemVoiceBindings:{}};
+  const target = {...source,name:pair.target.ref.name};
+  applyFusionRelease(catalog,target,branch,itemId);
+  const {currentBody,hostingState} = target;
+  return {item:catalog.items[0],after:{currentBody,changeReason:'融合解除·'+branch+'（待登记衣柜）',hostingState}};
 }
 
 const livingTargetName = item => item.sourceTargetName || item.shortName.replace(/(?:皮躯|肉躯)$/, '');
