@@ -45,11 +45,28 @@ export function commitBodyRelation(backend,{request,expected,check,stale,label,c
       metadata(value.session) === metadata(record.session) && metadata(value.operationDraft) === metadata(draft);
     if (remote && !matches(remote)) throw stale();
     const state = current();
-    const {next,rows} = change(state,draft);
+    const {next,rows,retiredItemId} = change(state,draft);
     const session = extractXenoSession(next,true);
     const unaffected = s => [s.protagonist,...s.targets,...s.targetPool]
       .filter(e => e.id !== request.actorId && e.id !== request.targetId);
-    if (!same(unaffected(session),unaffected(record.session))) throw stale();
+    const previous = unaffected(record.session);
+    if (retiredItemId) {
+      // Normalization drops the obsolete per-item state of a former wearer.
+      // Permit only that exact key to disappear, never another item's record,
+      // a lock, a worn layer, or the former wearer's own body state.
+      const retired = record.session.fusion.conversions?.find(e => e.registered &&
+        e.pair.id === request.relationId && e.pair.target.ref.id === request.targetId && e.itemId === retiredItemId);
+      if (!retired || request.itemId !== retiredItemId || next.items.some(i => i.id === retiredItemId) ||
+          session.fusion.conversions?.some(e => e.itemId === retiredItemId)) throw stale();
+      const source = 'item:'+retiredItemId;
+      for (const [index,person] of previous.entries()) {
+        if (!person.lowerBodyRecords?.[source]) continue;
+        const lowerBodyRecords = {...person.lowerBodyRecords};
+        delete lowerBodyRecords[source];
+        previous[index] = {...person,lowerBodyRecords};
+      }
+    }
+    if (!same(unaffected(session),previous)) throw stale();
     const saved = await apps.change(id,doc => {
       current();
       if (doc.kind !== 'xeno-chat' || doc.at !== record.updatedAt || !matches(doc)) throw stale();

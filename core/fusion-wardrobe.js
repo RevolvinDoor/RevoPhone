@@ -59,3 +59,59 @@ export function validateConversionWardrobe(state,scope) {
         xeno.deletedItemIds.includes(entry.itemId)) throw conflict();
   }
 }
+
+// Identify the consumed item and the original body independently. The old
+// caster and the story owner are not restore targets or required wearers.
+export function restorationTarget(state,scope,{relationId,itemId,targetId},persistedRoutes) {
+  const {xeno} = state;
+  const matches = xeno.fusion.conversions?.filter(e => e.pair.id === relationId ||
+    e.itemId === itemId || e.pair.target.ref.id === targetId);
+  const entry = matches?.[0];
+  if (matches?.length !== 1 || !entry.registered || entry.pair.id !== relationId ||
+      entry.itemId !== itemId || entry.pair.target.ref.id !== targetId ||
+      !Array.isArray(persistedRoutes)) throw invalid();
+  const target = convertedTarget(state,entry,scope);
+  convertedTarget({xeno,routes:persistedRoutes},entry,scope);
+  validateConversionWardrobe(state,scope);
+  const original = entry.pair.target;
+  const home = original.databaseHomeBody || 'body-'+targetId;
+  const people = [xeno.protagonist,...xeno.targets];
+  const copies = xeno.targetPool.filter(e => e.id === targetId || e.name === target.name);
+  if (copies.length > 1 || copies.some(e => !same(e,target))) throw invalid();
+  const {relations} = readControlRelations(state);
+  if (target.bodySourceAbility || ['已消融','原意识沉睡或消散'].includes(original.before.hostingState) ||
+      (original.before.currentBody && original.before.currentBody !== (original.originalBody || target.name+'的肉体')) ||
+      (original.databaseCurrentBody && original.databaseCurrentBody !== original.databaseHomeBody) ||
+      people.some(e => e !== target && ((e.databaseHomeBody || 'body-'+e.id) === home || e.databaseCurrentBody === home)) ||
+      people.some(e => e.voreStorage.some(v => v.preyName === target.name)) ||
+      relations.some(r => r.actor.id === targetId || r.target.id === targetId || r.id === relationId))
+    throw Error('原身已有其他控制或占用关系，请先核对角色状态');
+
+  const inactive = [...xeno.targetPool,...Object.values(xeno.cardProtagonists)];
+  if (itemOccupant(xeno,itemId) || itemOccupant({...xeno,targets:inactive},itemId))
+    throw Error('转化装备仍在穿戴，请先手动脱下再还原');
+  if ([...people,...inactive].some(e => Object.values(e.statusLocks).some(lock =>
+      lock.itemId === itemId || lock.source === 'item:'+itemId)))
+    throw Error('状态锁仍引用该转化装备，请先手动解锁');
+  const item = xeno.items.find(i => i.id === itemId);
+  if (xeno.itemVoiceBindings[itemId] !== item.voiceRole) throw conflict();
+  return {entry,item};
+}
+
+// Mutate a detached copy only. A role may have been edited since conversion;
+// the three body-status fields are the entire write set on the original C.
+export function restoreConversion(state,scope,request,persistedRoutes) {
+  const {entry,item} = restorationTarget(state,scope,request,persistedRoutes);
+  const next = normalizeXeno(state.xeno);
+  const target = next.targets.find(e => e.id === request.targetId);
+  const {currentBody,changeReason,hostingState} = entry.pair.target.before;
+  Object.assign(target,{currentBody,changeReason,hostingState});
+  next.fusion.conversions = next.fusion.conversions.filter(e => e.pair.id !== request.relationId);
+  if (!next.fusion.conversions.length) delete next.fusion.conversions;
+  next.items = next.items.filter(i => i.id !== item.id);
+  delete next.itemVoiceBindings[item.id];
+  const restored = normalizeXeno(next);
+  if (!same(restored.targets.find(e => e.id === target.id),target) ||
+      !same(restored.items,next.items) || !same(restored.itemVoiceBindings,next.itemVoiceBindings)) throw invalid();
+  return restored;
+}

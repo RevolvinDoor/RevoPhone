@@ -1,6 +1,6 @@
 import {cleanSource} from './abilities.js';
 import {commitBodyRelation, relationSignature} from './body-relation-store.js';
-import {registerConversion} from './fusion-wardrobe.js';
+import {registerConversion, restorationTarget, restoreConversion} from './fusion-wardrobe.js';
 import {databaseOn} from './character-database.js';
 import {beginOperation,mergeOperation} from './operation-draft.js';
 import {checkVisit, storyVisit} from './story-scope.js';
@@ -209,6 +209,34 @@ export function prepareFusionRegistration(backend,read,relationId) {
       if (!pending) pending = commitBodyRelation(backend,{
         request,expected,check,stale,label:'转化装备登记',
         change(live,draft) { return {next:project(live),rows:draft}; }
+      }).catch(error => { pending = null; throw error; });
+      return pending;
+    }};
+}
+
+// Only the role-conversion wardrobe entry can open this plan. Never accept
+// an owner, serialized body, equipment template or replacement role from UI.
+export function prepareFusionRestoration(backend,read,{relationId,itemId,targetId}) {
+  const {current,scope} = fusionSession(backend,read);
+  const roles = () => backend.xenoChatRecords.get(scope.chatKey)?.roles;
+  const request = {relationId,itemId,targetId};
+  const state = current();
+  const {entry,item} = restorationTarget(state,scope,request,roles());
+  const expected = relationSignature(state,request);
+  function check() {
+    const live = current();
+    if (relationSignature(live,request) !== expected) throw stale();
+    restorationTarget(live,scope,request,roles());
+  }
+  let pending;
+  return {relationId,itemId,itemName:item.name,targetRef:{...entry.pair.target.ref},
+    originalBody:entry.pair.target.originalBody,confirm() {
+      if (!pending) pending = commitBodyRelation(backend,{
+        request,expected,check,stale,label:'转化角色还原',
+        change(live,draft) {
+          const next = restoreConversion(live,scope,request,roles());
+          return {next,rows:draft,retiredItemId:itemId};
+        }
       }).catch(error => { pending = null; throw error; });
       return pending;
     }};
