@@ -12,7 +12,7 @@ import {validatePossessions, possessionRoster, planRoleBodyLook, applyRoleBodyLo
 import {storyVisit, checkVisit} from './core/story-scope.js';
 import {multiplePossessions} from './core/possession-groups.js';
 import {preparePossessionChange} from './core/possession-change.js';
-import {prepareRoleFusion} from './core/xeno-control.js';
+import {prepareFusionChange} from './core/fusion-change.js';
 import {fusionInvolves, requireSeparateBody} from './core/fusion-scope.js';
 import {openWornReview} from './core/wardrobe-recognition.js';
 import {saveWornLink} from './core/wardrobe-binding.js';
@@ -94,20 +94,16 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
       if ([actor,target].some(r => registered.get(r.id) !== JSON.stringify(r)))
         throw Error('可选角色已变化，请重新选择');
     }
-    // Preview only. Keep the recovery record private and out of the player's
-    // write path, operation draft and public confirmation actions.
-    if (module === 'fusion') return {roster,readOnly:true,preview(request) {
-      const plan = prepareRoleFusion(() => {
-        if (backend.switchingCharacterStorage) throw Error('角色存储正在切换，请重新打开异构终端');
-        return current();
-      },request);
-      const {id,actor,target,ability,mode,controller,modeControllerId,highestControllerId,resultingGender,recovery} = plan.relation;
-      checkRoster(actor,target);
-      const {currentBody,appearance,bodyBuild} = recovery.actor.after;
-      return {readOnly:true,relationId:id,actorRef:{...actor},targetRef:{...target},ability:structuredClone(ability),mode,
-        controller,modeControllerId,highestControllerId,resultingGender,currentBody,appearance,bodyBuild,
-        recheck() { plan.recheck(); }};
-    }};
+    if (module === 'fusion') {
+      const relationId = initial.xeno.fusion.pair?.id;
+      return {roster,activeId:relationId,preview(request) {
+        if (relationId ? request.action !== 'release' || relationId !== request.relationId : request.action !== 'start')
+          throw Error('融合状态已变化，请重新打开融合之术');
+        const plan = prepareFusionChange(backend,current,request);
+        checkRoster(plan.actorRef,plan.targetRef);
+        return plan;
+      }};
+    }
     function preview({actorId,targetId,mode,entryWay,abilityKey,rule,field,look,relation,fakeMemory}) {
       const mind = cognition && field!==undefined;
       const memory = mind && field==='fakeMemory';

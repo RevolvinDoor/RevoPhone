@@ -28,6 +28,21 @@ function layerState(layer,items) {
     face:layer.faceMode !== 'neck',organ:layer.organOut !== false};
 }
 
+// Keep net changes per pair of people. A fresh relation ID is checked on
+// output but isn't a change of its own when the same form is restored.
+function roleFusionFact(pair) {
+  const {actor,target,mode,controller,resultingGender,abilitySource} = pair;
+  return {name:target.ref.name,actorRoute:actor.ref.routeId,targetRoute:target.ref.routeId,
+    mode,controller,gender:resultingGender,sourceId:abilitySource?.itemId || '',
+    source:abilitySource ? abilitySource.itemName+' · '+abilitySource.name : '异构终端'};
+}
+
+function sameFact(type,a,b) {
+  // Native chat metadata may reorder the keys of a saved fusion row.
+  if (type !== 'roleFusion' || !a || !b) return same(a,b);
+  return Object.keys(a).length === Object.keys(b).length && Object.keys(b).every(key => a[key] === b[key]);
+}
+
 function facts(state, action, payload) {
   const result = new Map();
   const items = new Map(state.items.map(i=>[i.id,i]));
@@ -45,6 +60,7 @@ function facts(state, action, payload) {
       actorRoute:actor.routeId,targetRoute:target.routeId});
   }
   if (f.active) put('fusion',null,'',{name:f.targetName,mode:f.mode,controller:f.controller,gender:f.resultingGender});
+  if (f.pair) put('roleFusion',f.pair.actor.ref,f.pair.target.ref.id,roleFusionFact(f.pair));
   for (const entry of [state.parasite.bodyHost,...state.parasite.scions]) {
     if (!entry) continue;
     const {kind,targetName,site,form,mode,hulkFutaMode,hulkAppearance} = entry;
@@ -117,7 +133,7 @@ export function mergeOperation(rows,operation,state) {
     // Story sync may supersede a manual profile edit. Never attribute that new value to the player.
     if (!rows.length) return rows;
     const live = facts(state,'refresh',{});
-    const kept = rows.filter(row=>same(row.after,live.get(row.key)?.value ?? null));
+    const kept = rows.filter(row=>sameFact(row.type,row.after,live.get(row.key)?.value ?? null));
     return kept.length===rows.length ? rows : kept;
   }
   const {action,payload,previous} = operation;
@@ -134,11 +150,12 @@ export function mergeOperation(rows,operation,state) {
     const saved = pending.get(key);
     const before = saved ? saved.before : old?.value ?? null;
     const after = now?.value ?? null;
-    if (same(before,after) || (action==='deleteTarget' && !now)) {
+    if (sameFact(type,before,after) || (action==='deleteTarget' && !now)) {
       pending.delete(key);
       continue;
     }
     const row = {key,type,id,who,field,before,after};
+    if (type==='roleFusion' && after) row.relationId = state.fusion.pair.id;
     if (type==='inventory' && after?.owned && action==='buyXenoItem') {
       row.cost = state.freeShop ? 0 : state.items.find(i=>i.id===field)?.price;
     }
@@ -223,7 +240,8 @@ export function roleMemoryWords(actor,target,text,before,ability) {
     more:join(['原记忆栏：'+(before || '空'),'来源：'+(ability ? ability.itemName+' · '+ability.name : '异构终端')])};
 }
 
-export const explicitRoleRow = row => row.type === 'rolePossession' || !!row.ruleOrigin || !!row.bodyOrigin || !!row.relationOrigin || !!row.memoryOrigin;
+export const explicitRoleRow = row => row.type === 'rolePossession' || row.type === 'roleFusion' ||
+  !!row.ruleOrigin || !!row.bodyOrigin || !!row.relationOrigin || !!row.memoryOrigin;
 
 function describe(row,state,roster,routes) {
   const {type,field,before:a,after:b,used} = row;
@@ -258,12 +276,25 @@ function describe(row,state,roster,routes) {
       title = '附身';
       ({text,more} = possessionWords('我',state.protagonist,a,b));
       break;
+    case 'roleFusion':
     case 'rolePossession': {
       const actor = state.targets.find(e => e.id === row.id);
       const target = state.targets.find(e => e.id === field);
       if (!actor || !target || actor === target || actor.name !== row.who || target.name !== v.name) return null;
       if (roster && (!roster.some(r => r.id === actor.id && r.routeId === v.actorRoute) ||
           !roster.some(r => r.id === target.id && r.routeId === v.targetRoute))) return null;
+      if (type === 'roleFusion') {
+        const pair = state.fusion.pair;
+        const together = pair && pair.actor.ref.id === actor.id && pair.target.ref.id === target.id;
+        if (!roster || (b ? !together || pair.id !== row.relationId || !sameFact(type,b,roleFusionFact(pair)) : together)) return null;
+        title = b ? '角色融合' : '正常分离';
+        if (b) {
+          const leader = b.controller === '目标意志主导' ? target : actor;
+          text = actor.name+'对'+target.name+'发动了'+b.mode+'，由'+leader.name+'主导融合身体';
+          more = join([b.gender,actor.appearance,actor.bodyBuild,'来源：'+b.source]);
+        } else text = actor.name+'与'+target.name+'已解除融合，分别回归原身';
+        break;
+      }
       const pair = rolePairs(state.possession).find(p => p.actor.id === actor.id);
       if (b && (pair?.actor.id !== actor.id || pair.target.id !== target.id ||
           pair.actor.routeId !== b.actorRoute || pair.target.routeId !== b.targetRoute)) return null;

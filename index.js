@@ -643,11 +643,11 @@ function connect(source){
       getActiveChatKey(context,owner.cardKey())!==owner.activeChatKey)throw Error('请在原聊天中重新打开附身之术');
    return JSON.stringify([api.statusVisit(),owner.xenoSwipeEpoch,owner.revision]);
   },
-  openRolePlan:module=>{
+  openRolePlan:(module,signal)=>{
    check();
    return xenoHost.openRolePlan(()=>{
     check();
-    if(!panel?.open || openSpace().key!==owner.cardKey())throw Error('请在原聊天中重新打开异构终端');
+    if(!panel?.open || signal?.aborted || openSpace().key!==owner.cardKey())throw Error('请在原聊天中重新打开异构终端');
    },module);
   },
   xenoInsight:()=>{check();return xenoHost.insightRecommend();},

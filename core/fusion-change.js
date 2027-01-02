@@ -1,9 +1,10 @@
 import {cleanSource} from './abilities.js';
 import {commitBodyRelation, relationSignature} from './body-relation-store.js';
 import {databaseOn} from './character-database.js';
+import {beginOperation,mergeOperation} from './operation-draft.js';
 import {checkVisit, storyVisit} from './story-scope.js';
 import {prepareRoleFusion, readControlRelations} from './xeno-control.js';
-import {extractXenoSession, normalizeXeno, projectRoleFusion} from './xeno.js';
+import {extractXenoSession, itemOccupant, normalizeXeno, projectRoleFusion} from './xeno.js';
 
 const stale = () => Error('融合关系、双方状态或存档已变化，请重新预览');
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
@@ -46,7 +47,12 @@ function split({xeno,routes},scope,request) {
   // silently diverge from what the recovery record actually restores.
   // Normal separation does not activate the ability a second time. Keep the
   // historical source even if the original item has since been unequipped.
-  const plan = projectRoleFusion({xeno:restored,routes},{actorId:request.actorId,targetId:request.targetId,
+  // The shared wardrobe may now contain an unused, same-name conversion
+  // from another chat. It blocks a new start, but isn't a participant in
+  // this split. Keep every worn item in the check and the full catalog in
+  // the returned state. Never restore a person by matching an item name.
+  const items = restored.items.filter(item => item.source !== 'fusion' || itemOccupant(restored,item.id));
+  const plan = projectRoleFusion({xeno:{...restored,items},routes},{actorId:request.actorId,targetId:request.targetId,
     mode:pair.mode,abilityKey:null});
   if (!same(record(scope,pair.id,{...plan,ability:pair.abilitySource}),pair)) throw stale();
   return restored;
@@ -66,9 +72,8 @@ function transition(state,scope,request,expectedPair) {
   return saved;
 }
 
-// Internal only. read() must be the host's localPlanReader (panel, last floor,
-// swipe and chat visit). No UI or assistant write action until the consumers
-// of the legacy player fusion slot and manual output are integrated.
+// Only the phone holds this confirmation. Its reader also checks the open
+// panel, last floor, swipe and chat visit. Never expose the recovery record.
 export function prepareFusionChange(backend,read,input) {
   const {activeChatKey:chatKey,xenoSwipeEpoch,revision,operationRevision} = backend;
   const visit = storyVisit(backend), cardKey = backend.cardKey();
@@ -94,18 +99,26 @@ export function prepareFusionChange(backend,read,input) {
   const request = {action,actorId,targetId,mode,abilityKey,relationId};
   const expected = relationSignature(initial,request);
   const pair = preview ? record(scope,relationId,preview.relation) : initial.xeno.fusion.pair;
-  transition(initial,scope,request,pair);
+  const actionName = action === 'start' ? 'startRoleFusion' : 'releaseRoleFusion';
+  const projected = transition(initial,scope,request,pair);
+  const projectedRows = mergeOperation(backend.operationDraft,beginOperation(initial.xeno,actionName),projected);
+  const pendingOutput = projectedRows.some(r => r.type === 'roleFusion' && r.id === actorId && r.field === targetId);
   function check() {
     if (relationSignature(current(),request) !== expected) throw stale();
     if (preview) preview.recheck();
   }
   let pending;
-  return {action,relationId,actorRef:{...pair.actor.ref},targetRef:{...pair.target.ref},
-    mode:pair.mode,controller:pair.controller,abilitySource:structuredClone(pair.abilitySource),
+  const {currentBody,appearance,bodyBuild} = pair.actor.after;
+  return {action,relationId,pendingOutput,actorRef:{...pair.actor.ref},targetRef:{...pair.target.ref},
+    mode:pair.mode,controller:pair.controller,resultingGender:pair.resultingGender,
+    currentBody,appearance,bodyBuild,ability:structuredClone(preview ? preview.relation.ability : pair.abilitySource),
     confirm() {
       check();
       if (!pending) pending = commitBodyRelation(backend,{request,expected,check,stale,label:'融合',change(state,draft) {
-        return {next:transition(state,scope,request,pair),rows:draft};
+        const next = transition(state,scope,request,pair);
+        const rows = mergeOperation(draft,beginOperation(state.xeno,actionName),next);
+        if (!same(rows,projectedRows)) throw stale();
+        return {next,rows};
       }}).catch(error => { pending = null; throw error; });
       return pending;
     }};

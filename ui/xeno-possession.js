@@ -1,7 +1,7 @@
 import {esc} from './common.js';
 import {indexPossessions} from '../core/possession-groups.js';
 import {equippedAbilities} from '../core/abilities.js';
-import {POSSESSION_MODES, canChangeBodyLook, canChangeCognition} from '../core/xeno.js';
+import {FUSION_MODES, POSSESSION_MODES, canChangeBodyLook, canChangeCognition} from '../core/xeno.js';
 
 const option = (value,label) => `<option value="${esc(value)}">${esc(label)}</option>`;
 
@@ -33,10 +33,10 @@ export function activePossessions(api,state,canAdd) {
   </div>`;
 }
 
-function openGroupSession(ctx) {
+function openGroupSession(ctx, fusion = false) {
   const {api} = ctx, visit = api.statusVisit();
   const controller = new ctx.win.AbortController();
-  const session = api.openPossessionPlan(controller.signal);
+  const session = fusion ? api.openRolePlan('fusion',controller.signal) : api.openPossessionPlan(controller.signal);
   function watch(d) {
     const stop = api.subscribe(() => {
       if (d.live && visit !== api.statusVisit()) d.close();
@@ -53,8 +53,12 @@ async function saveGroup(ctx,d,plan) {
     const {mirrored} = await plan.confirm();
     if (!d.live) return;
     d.close();
-    const result = plan.action.startsWith('release') ? plan.actor+' 已脱离 '+plan.target+' 并回归原身' : plan.actor+' 已附身 '+plan.target;
-    ctx.notify(result + (mirrored ? '，可在「输出到正文」中预览' : '。本机已保存，聊天文件同步未确认'));
+    const result = plan.actorRef
+      ? (plan.action === 'release' ? plan.actorRef.name+' 与 '+plan.targetRef.name+' 已正常分离'
+        : plan.actorRef.name+' 已对 '+plan.targetRef.name+' 发动'+plan.mode)
+      : (plan.action.startsWith('release') ? plan.actor+' 已脱离 '+plan.target+' 并回归原身' : plan.actor+' 已附身 '+plan.target);
+    const hint = plan.pendingOutput === false ? '，待输出的融合变化已抵消' : '，可在「输出到正文」中预览';
+    ctx.notify(result + hint + (mirrored ? '' : '。本机已保存，聊天文件同步未确认'));
   } catch (error) {
     if (!d.live) return;
     fields.forEach(e => e.disabled = false);
@@ -62,35 +66,75 @@ async function saveGroup(ctx,d,plan) {
   }
 }
 
-export function chooseRoleAction(ctx, module, {additional = false, bodyField = 'bodyBuild', mindField} = {}) {
+function fusionSummary(plan) {
+  const leader = plan.controller === '目标意志主导' ? plan.targetRef : plan.actorRef;
+  return `<p>发动者：${esc(plan.actorRef.name)} → 目标：${esc(plan.targetRef.name)}</p>
+    <p>${esc(plan.mode)} · ${esc(plan.resultingGender)} · 由${esc(leader.name)}主导</p>
+    <p>能力来源：${esc(sourceLabel(plan.ability))}</p>`;
+}
+
+export function activeRoleFusion(api,pair) {
+  return `<div class="xeno-module-card">
+    <div class="xeno-sec-title"><strong>融合之术</strong><span class="xeno-state-pill on">角色融合中</span></div>
+    <div class="xeno-active-banner">
+      ${fusionSummary({...pair,actorRef:pair.actor.ref,targetRef:pair.target.ref,ability:pair.abilitySource})}
+      <p class="xeno-hint">双方共用一具身体。修改双方身体或穿戴前，请先正常分离。</p>
+      <button type="button" class="xeno-btn secondary full" data-action="role-fusion-release"
+        data-visit="${esc(api.statusVisit())}" data-relation="${esc(pair.id)}">正常分离</button>
+    </div></div>`;
+}
+
+export function releaseRoleFusion(ctx,state,{visit,relation}) {
+  const pair = state.fusion.pair;
+  if (!pair || pair.id !== relation || ctx.api.statusVisit() !== visit) throw Error('融合关系已变化，请重新选择');
+  const {session,watch} = openGroupSession(ctx,true);
+  const plan = session.preview({action:'release',relationId:relation,actorId:pair.actor.ref.id,targetId:pair.target.ref.id});
+  const d = ctx.dialog('确认正常分离',`<div class="xeno-sheet-form">
+    ${fusionSummary(plan)}
+    <p>解除${esc(plan.currentBody)}，双方分别回归融合前的身体，保留各自穿戴。不会转化为装备。</p>
+    <p class="help-copy">${plan.pendingOutput ? '分离后，可手动预览并追加分离记录。' : '分离会抵消待输出的融合记录。'}已填入的酒馆草稿保持不变。</p>
+    <div class="actions"><button type="button" class="secondary" data-sheet-close>取消</button>
+      <button type="button" class="primary" data-release>确认分离</button></div></div>`);
+  watch(d);
+  const button = d.body.querySelector('[data-release]');
+  button.onclick = () => {
+    if (d.live && !button.disabled) return saveGroup(ctx,d,plan);
+  };
+}
+
+export function chooseRoleAction(ctx, module, {additional = false, bodyField = 'bodyBuild', mindField, fusionMode} = {}) {
+  const fusion = module === 'fusion';
   const cognition = module === 'cognition_mod';
   const relation = mindField === 'relationOverride', memory = mindField === 'fakeMemory';
   const body = module === 'body_mod';
   const bodyLabel = bodyField === 'appearance' ? '外貌' : '体型';
-  const label = body ? bodyLabel+'改造' : relation ? '关系认知覆写' : memory ? '虚假记忆植入' : cognition ? '常识改写' : '附身';
-  const group = additional ? openGroupSession(ctx) : null;
+  const label = fusion ? '融合' : body ? bodyLabel+'改造' : relation ? '关系认知覆写' : memory ? '虚假记忆植入' : cognition ? '常识改写' : '附身';
+  const group = additional || fusion ? openGroupSession(ctx,fusion) : null;
   const session = group ? group.session : ctx.api.openRolePlan(module);
-  if (session.activeId) throw Error('附身状态已变化，请重新打开');
-  if (!group && session.roster.length < 2) throw Error('需要两位姓名和身份唯一的已登记普通角色，请先检查角色列表');
+  if (session.activeId) throw Error(label+'状态已变化，请重新打开');
+  if (!additional && session.roster.length < 2) throw Error('需要两位姓名和身份唯一的已登记普通角色，请先检查角色列表');
   const state = ctx.api.getState().xeno;
-  const busy = group && indexPossessions(state).byMember;
+  const busy = additional && indexPossessions(state).byMember;
   function person(r) {
     const occupied = busy && busy.get(r.id);
     if (!occupied) return option(r.id,actorLabel(r));
     return `<option disabled data-occupied value="${esc(r.id)}">${esc(actorLabel(r))}（已参与 · ${occupied.actor.id === r.id ? '发动者' : '宿主'}）</option>`;
   }
   const people = session.roster.map(person).join('');
-  const player = group ? person(state.protagonist) : '';
-  if (group && session.roster.filter(r => !busy.has(r.id)).length < (busy.has(state.protagonist.id) ? 2 : 1))
+  const player = additional ? person(state.protagonist) : '';
+  if (additional && session.roster.filter(r => !busy.has(r.id)).length < (busy.has(state.protagonist.id) ? 2 : 1))
     throw Error('未参与附身的已登记角色不足，请先脱离已有关系，或核对角色姓名与别名');
-  const d = ctx.dialog(group ? '新增独立附身' : '指定其他角色发动'+label, `
+  const d = ctx.dialog(additional ? '新增独立附身' : '指定其他角色发动'+label, `
     <div class="xeno-sheet-form" data-options>
       <label class="xeno-field-inline"><span>发动者</span>
         <select class="xeno-select" data-actor><option value="">请选择发动者</option>${player}${people}</select></label>
       <label class="xeno-field-inline"><span>${label}目标</span>
         <select class="xeno-select" data-target><option value="">请选择目标</option>${people}</select></label>
       <label class="xeno-field-inline"><span>能力来源</span><select class="xeno-select" data-source disabled></select></label>
-      ${body ? `
+      ${fusion ? `
+      <label class="xeno-field-inline"><span>融合状态</span><select class="xeno-select" data-mode>
+        ${FUSION_MODES.map(m => option(m,m)).join('')}</select></label>
+      <p class="help-copy">浅层融合由目标主导，其他模式由发动者主导。仅支持两位独立原身，当前只可正常分离。</p>` : body ? `
       <label class="xeno-field-inline"><span>新${bodyLabel}</span>
         <textarea class="xeno-textarea" rows="3" data-look placeholder="填写目标改造后的${bodyLabel}"></textarea></label>
       <p class="help-copy">仅修改目标独立原身的${bodyLabel}。确认前会显示原${bodyLabel}和能力来源。${bodyField === 'appearance' ? '长期资料与固定绘图 Tag 保持不变。' : ''}</p>` : relation ? `
@@ -129,7 +173,8 @@ export function chooseRoleAction(ctx, module, {additional = false, bodyField = '
     review.disabled = !actor.value || !target.value || actor.value === target.value || !source.value;
   }
   d.body.addEventListener('change', event => update(event.target));
-  if (group && !busy.has(state.protagonist.id)) {
+  if (fusion && FUSION_MODES.includes(fusionMode)) find('mode').value = fusionMode;
+  if (additional && !busy.has(state.protagonist.id)) {
     actor.value = state.protagonist.id;
     update(actor);
   }
@@ -145,11 +190,15 @@ export function chooseRoleAction(ctx, module, {additional = false, bodyField = '
       if (group) {
         const summary = find('summary');
         const a = plan.ability;
-        summary.innerHTML = `<p>发动者：${esc(actor.selectedOptions[0].textContent)} → 宿主：${esc(plan.target)}</p>
+        const projection = fusion ? `${fusionSummary(plan)}
+          <p>当前身体：${esc(plan.currentBody)}</p>
+          <p>外貌：${esc(plan.appearance)}</p><p>体型：${esc(plan.bodyBuild)}</p>` :
+          `<p>发动者：${esc(actor.selectedOptions[0].textContent)} → 宿主：${esc(plan.target)}</p>
           <p>${esc(find('way').value)} · ${esc(find('mode').value)}</p>
-          <p>能力来源：${esc(sourceLabel(a))}</p>
+          <p>能力来源：${esc(sourceLabel(a))}</p>`;
+        summary.innerHTML = `${projection}
           ${a && (a.type === '条件' || a.condition) ? '<p>确认已满足条件与代价：'+esc(a.condition || '请核对单品说明')+'</p>' : ''}
-          <p>只新增这组关系。正文需另行预览、手动追加。</p>
+          <p>${fusion ? '双方保持各自穿戴，解除时只可正常分离。' : '只新增这组关系。'}${plan.pendingOutput === false ? '此次融合会抵消待输出的分离记录。' : '正文需另行预览、手动追加。'}</p>
           <div class="actions"><button type="button" class="secondary" data-back>返回修改</button>
             <button type="button" class="primary" data-start>确认发动</button></div>`;
         find('options').hidden = true;
@@ -157,7 +206,7 @@ export function chooseRoleAction(ctx, module, {additional = false, bodyField = '
         find('back').onclick = () => { summary.hidden = true; find('options').hidden = false; };
         const start = find('start');
         start.onclick = () => {
-          if (d.live && !start.disabled && !summary.hidden) return saveGroup(ctx,d,plan);
+          if (d.live && !start.disabled && !summary.hidden && summary.contains(start)) return saveGroup(ctx,d,plan);
         };
         return;
       }

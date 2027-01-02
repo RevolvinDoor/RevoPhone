@@ -1,7 +1,7 @@
 import {equippedAbilities} from '../core/abilities.js';
 import {indexPossessions} from '../core/possession-groups.js';
 import {abilityControls, useAbility} from './abilities.js';
-import {activePossessions, chooseRoleAction, releaseGroupDialog} from './xeno-possession.js';
+import {activePossessions, activeRoleFusion, chooseRoleAction, releaseGroupDialog, releaseRoleFusion} from './xeno-possession.js';
 // App 1: 异构终端 (xeno)
 import {createView, esc, heading, help} from './common.js';
 import {icon} from './icons.js';
@@ -263,6 +263,10 @@ export function xenoApp(ctx) {
 
   function renderFusionModule(xeno, curTarget) {
     const f = xeno.fusion;
+    const local = !api.characterStorage?.().database;
+    if (f.pair) return local ? activeRoleFusion(api,f.pair)
+      : '<div class="xeno-module-card">请回到本地角色状态管理角色融合。</div>';
+    const conflict = xeno.possession.active || xeno.possession.pair || xeno.parasite.active;
     const previewGender = curTarget ? computeFusionGender(xeno.protagonist.gender, curTarget.gender) : '扶她';
     const fusionDesc = {
       '浅层融合': '潜伏态：身体合二为一，由目标意志主导行动且毫无察觉，主角全感官同步共享',
@@ -319,6 +323,11 @@ export function xenoApp(ctx) {
                 ${curTarget ? `与【${esc(curTarget.name)}】发动肉体融合（${esc(chosenFusionMode)}）` : '请先选择目标角色'}
               </button>
             </div>
+            ${local && !linked ? conflict
+              ? '<p class="xeno-hint">指定其他角色融合前，请先解除已有附身或寄生。</p>'
+              : `<button type="button" class="xeno-btn secondary full" data-action="role-fusion"
+                   data-visit="${esc(api.statusVisit())}">指定其他角色发动融合</button>
+                 <p class="xeno-hint">另选发动者和目标，仅支持正常分离，不使用上方主角的解除分支。</p>` : ''}
           </div>
         `}
       </div>
@@ -762,7 +771,8 @@ export function xenoApp(ctx) {
   v.refresh = () => {
     const xeno = xenoState();
     const actor = ({vore:vorePredatorKey,body_mod:xeno.bodyModTarget,cognition_mod:xeno.cogModTarget})[activeTab] || '__protagonist__';
-    const wearer = activeTab === 'possession' && xeno.possession.pair ? null : getEntity(xeno,actor);
+    const wearer = (activeTab === 'possession' && xeno.possession.pair) || (activeTab === 'fusion' && xeno.fusion.pair)
+      ? null : getEntity(xeno,actor);
     const available = wearer ? equippedAbilities(xeno,wearer).filter(a=>a.module === activeTab) : [];
     const ability = wearer && actor === linked?.person && resolveLink(xeno,linked);
     if (!ability || ability.module !== activeTab) linked = null;
@@ -1154,6 +1164,11 @@ export function xenoApp(ctx) {
       return;
     }
 
+    if (act === 'role-fusion') {
+      if (el.dataset.visit !== api.statusVisit() || linked) throw Error('聊天或能力已变化，请重新打开融合之术');
+      return chooseRoleAction(ctx,'fusion',{fusionMode:chosenFusionMode});
+    }
+    if (act === 'role-fusion-release') return releaseRoleFusion(ctx,xeno,el.dataset);
     if (act === 'fusion-pick-mode') { chosenFusionMode = el.dataset.mode; v.refresh(); return; }
     if (act === 'fusion-pick-branch') { chosenFusionBranch = el.dataset.branch; v.refresh(); return; }
     if (act === 'fusion-start') {
