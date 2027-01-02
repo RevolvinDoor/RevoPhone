@@ -1,5 +1,6 @@
 import {cleanSource} from './abilities.js';
 import {commitBodyRelation, relationSignature} from './body-relation-store.js';
+import {registerConversion} from './fusion-wardrobe.js';
 import {databaseOn} from './character-database.js';
 import {beginOperation,mergeOperation} from './operation-draft.js';
 import {checkVisit, storyVisit} from './story-scope.js';
@@ -94,7 +95,10 @@ function fusionSession(backend,read) {
     if (state.xeno.cardKey !== cardKey) throw stale();
     return state;
   }
-  return {current,scope};
+  function register(state,relationId) {
+    return registerConversion(state,scope,relationId,backend.xenoChatRecords.get(chatKey)?.roles);
+  }
+  return {current,scope,register};
 }
 
 // The existing conversion rule restores the caster and converts
@@ -103,7 +107,7 @@ function fusionSession(backend,read) {
 export function previewFusionConversion(backend,read,{relationId,actorId,targetId,branch}) {
   const category = branch === '皮躯化' ? 'skin_suit' : branch === '肉躯化' ? 'flesh_ring' : null;
   if (!category) throw Error('请选择皮躯化或肉躯化');
-  const {current,scope} = fusionSession(backend,read);
+  const {current,scope,register} = fusionSession(backend,read);
   const request = {relationId,actorId,targetId};
   function project(state) {
     const restored = split(state,scope,request,{conversion:true});
@@ -173,12 +177,40 @@ export function previewFusionConversion(backend,read,{relationId,actorId,targetI
             // A conversion is not a normal split. Retire only this pair's
             // pending fusion, never emit a player conversion or auto-send.
             const rows = draft.filter(r => r.type !== 'roleFusion' || r.id !== actorId || r.field !== targetId);
-            return {next,rows};
+            // The item is projected from this same receipt. A failed local
+            // commit leaves the pair intact and cannot create a catalog orphan.
+            return {next:register({xeno:next,routes:state.routes},relationId),rows};
           }
-        }).then(result => ({...result,relationId,itemId:initial.itemId,catalogPending:true}))
+        }).then(result => ({...result,relationId,itemId:initial.itemId,catalogPending:false}))
           .catch(error => { pending = null; throw error; });
         return pending;
       }};
+    }};
+}
+
+// Resume a pre-registration handoff by its original relationship. Never
+// substitute a different target, change the nominal owner, or convert twice.
+export function prepareFusionRegistration(backend,read,relationId) {
+  const {current,register} = fusionSession(backend,read);
+  const state = current();
+  const row = state.xeno.fusion.conversions?.find(e => e.pair.id === relationId);
+  if (!row || row.registered) throw Error('没有对应的待登记转化装备');
+  const {actor,target} = row.pair;
+  const request = {relationId,actorId:actor.ref.id,targetId:target.ref.id};
+  const expected = relationSignature(state,request);
+  const check = () => {
+    if (relationSignature(current(),request) !== expected) throw stale();
+  };
+  const project = ({xeno,routes}) => register({xeno:normalizeXeno(xeno),routes},relationId);
+  project(state);
+  let pending;
+  return {itemId:row.itemId,ownerRef:{...row.ownerRef},targetRef:{...target.ref},branch:row.branch,
+    confirm() {
+      if (!pending) pending = commitBodyRelation(backend,{
+        request,expected,check,stale,label:'转化装备登记',
+        change(live,draft) { return {next:project(live),rows:draft}; }
+      }).catch(error => { pending = null; throw error; });
+      return pending;
     }};
 }
 

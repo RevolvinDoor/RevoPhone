@@ -426,6 +426,8 @@ export function normalizeXeno(raw) {
       }
     }
   }
+  if (existingItems.length > 200 && raw.fusion?.conversions?.some(e => e.registered))
+    throw Error('转化装备与现有衣柜合计超过 200 件，请先整理单品');
   const targets = Array.isArray(raw.targets)
     ? raw.targets.filter(t => isValidRoleName(t?.name)).slice(0, 60).map(t => normalizeEntity(t, false))
     : [];
@@ -779,7 +781,7 @@ export function cleanBaselineProtagonist(prot, state = null) {
 }
 
 /** Merges a per-chat session snapshot (or fresh session when null) with the global catalog & global settings in `globalXeno`. */
-export function mergeXenoSession(globalXeno, session = null, cardKey = '') {
+export function mergeXenoSession(globalXeno, session = null, cardKey = '', scope = null) {
   const base = normalizeXeno(globalXeno);
   const fresh = defaultXeno();
   const targetCard = clip(cardKey || session?.cardKey || base.cardKey, 300);
@@ -787,6 +789,17 @@ export function mergeXenoSession(globalXeno, session = null, cardKey = '') {
     ? session
     : null;
   const s = validSession || fresh;
+  // Swap only the current chat's generated items before normalizing wear.
+  // Otherwise a valid layer can be lost, or follow the previous chat.
+  detachConversionWardrobe(base);
+  if (s.fusion?.conversions != null) {
+    for (const entry of normalizeConversions(s.fusion)) {
+      if (!scope?.sessionId || entry.pair.sessionId !== scope.sessionId ||
+          entry.pair.chatKey !== scope.chatKey || entry.pair.cardKey !== targetCard)
+        throw Error('转化装备与当前聊天不一致');
+      if (entry.registered) insertConversionItem(base,entry);
+    }
+  }
   const cardBaseProt = (!validSession && targetCard && base.cardProtagonists?.[targetCard])
     ? cleanBaselineProtagonist(base.cardProtagonists[targetCard])
     : null;
@@ -991,6 +1004,7 @@ export function captureItemVoice(ref, settings) {
 export function freezeItemVoices(settings) {
   for (const item of settings.xeno?.items || []) {
     if (!item.voiceRole || item.voiceRole.startsWith('voice:')) continue;
+    if (settings.xeno.fusion?.conversions?.some(e => e.registered && e.itemId === item.id)) continue;
     let routes = settings.routes || [];
     if (!item.voiceRole.startsWith('pool:')) {
       routes = routes.filter(route => findRoute([route], item.voiceRole));
@@ -1958,6 +1972,7 @@ function normalizeConversions({conversions,pair:active}) {
     }));
   }
   return conversions.map(entry => {
+    if (entry?.registered != null && entry.registered !== true) throw invalid();
     if (entry?.version !== 1 || !entry.pair || !['皮躯化','肉躯化'].includes(entry.branch)) throw invalid();
     const pair = normalizeFusionPair(entry.pair);
     const ownerRef = fields(entry.ownerRef,{id:80,name:80,routeId:120});
@@ -1971,7 +1986,7 @@ function normalizeConversions({conversions,pair:active}) {
         !ownerRef.id || !ownerRef.routeId || !ownerRef.name || !GENDERS.includes(source.gender) ||
         !after.currentBody || !after.hostingState || !after.changeReason) throw invalid();
     ids.add(pair.id);
-    return {version:1,pair,branch:entry.branch,itemId:entry.itemId,source,after,ownerRef};
+    return {version:1,pair,branch:entry.branch,itemId:entry.itemId,source,after,ownerRef,...(entry.registered && {registered:true})};
   });
 }
 
@@ -2024,6 +2039,8 @@ export function xenoStartFusion(state, {targetName, abilityKey, mode = '共存�
   const next = normalizeXeno(state);
   checkPairConflict(next);
   const target = ensureTarget(next, targetName);
+  if (next.fusion.conversions?.some(e => e.pair.target.ref.id === target.id || e.pair.target.ref.name === target.name))
+    throw Error('该角色已转化为装备，请先还原原角色');
   if (next.possession.active) endPlayerLink(next.possession);
 
   if (!next.protagonist.baseSnapshot) {
@@ -2201,21 +2218,53 @@ function applyFusionRelease(next,target,chosenBranch,itemId) {
 
 // Pure projection only. The record's story owner is never an input to
 // catalog permissions, voice binding, wearer selection or body recovery.
-export function projectConversionItem({pair,branch,itemId,source}) {
+export function projectConversionItem({pair,branch,itemId,source,registered}) {
   if (!['皮躯化','肉躯化'].includes(branch) || !validInstance(pair.id) || itemId !== 'role_fusion_'+pair.id)
     throw Error('无法确认转化装备来源');
   const catalog = {items:[],itemVoiceBindings:{}};
   const target = {...source,name:pair.target.ref.name};
   applyFusionRelease(catalog,target,branch,itemId);
   const {currentBody,hostingState} = target;
-  return {item:catalog.items[0],after:{currentBody,changeReason:'融合解除·'+branch+'（待登记衣柜）',hostingState}};
+  const changeReason = registered === true ? target.changeReason : '融合解除·'+branch+'（待登记衣柜）';
+  return {item:{...catalog.items[0],listed:false},after:{currentBody,changeReason,hostingState}};
+}
+
+// Call only on a detached copy, before writing shared settings or loading
+// another chat. Remove the exact projection, never a prefix or a namesake.
+export function detachConversionWardrobe(xeno) {
+  const ids = new Set(xeno?.fusion?.conversions?.filter(e => e.registered).map(e => e.itemId));
+  if (!ids.size) return false;
+  xeno.items = xeno.items.filter(item => !ids.has(item.id));
+  for (const id of ids) delete xeno.itemVoiceBindings[id];
+  return true;
+}
+
+export function insertConversionItem(catalog,entry) {
+  const {item} = projectConversionItem(entry);
+  const targetId = entry.pair.target.ref.id;
+  const reserved = [item.id,'fusion_skin_'+targetId,'fusion_ring_'+targetId];
+  if (catalog.items.length >= 200 || reserved.some(id => catalog.deletedItemIds.includes(id) ||
+      catalog.itemVoiceBindings[id] || catalog.items.some(i => i.id === id)) ||
+      catalog.items.some(i => i.source === 'fusion' && livingTargetName(i) === item.sourceTargetName))
+    throw Error('转化装备编号、目录容量或绑定冲突，未覆盖现有单品');
+  catalog.items.push(item);
+  if (item.voiceRole) catalog.itemVoiceBindings[item.id] = item.voiceRole;
 }
 
 const livingTargetName = item => item.sourceTargetName || item.shortName.replace(/(?:皮躯|肉躯)$/, '');
 
-// The wardrobe only offers restoration for unused items. A newly occupied item
-// would otherwise strip its wearer of that layer and every layer outside it.
+// This legacy path only knows the target's name, not its original route.
+function requireLegacyConversion(xeno,itemId) {
+  if (!xeno.fusion?.conversions?.length) return;
+  const item = xeno.items.find(i => i.id === itemId);
+  if (xeno.fusion.conversions.some(e => e.itemId === itemId ||
+      (item?.source === 'fusion' && livingTargetName(item) === e.pair.target.ref.name)))
+    throw Error('角色间转化装备不能通过旧的按姓名还原入口解除');
+}
+
+// A newly occupied item would strip the wearer of its outer layers.
 export function livingRestoreSignature(xeno, itemId) {
+  requireLegacyConversion(xeno,itemId);
   const item = xeno.items.find(i => i.id === itemId);
   if (!item?.owned || item.source !== 'fusion' || itemOccupant(xeno, itemId)) {
     throw Error('转化装备或穿戴状态已变化，请重新确认');
@@ -2238,6 +2287,7 @@ export function livingRestoreSignature(xeno, itemId) {
 /** Restores a fusion-created skin_suit or flesh_ring back into the living character via re-fusion. */
 export function xenoRestoreFromLivingItem(state, itemId) {
   const next = normalizeXeno(state);
+  requireLegacyConversion(next,itemId);
   const item = next.items.find(i => i.id === itemId);
   if (!item || item.source !== 'fusion') throw Error('找不到这件转化装备');
   const targetName = livingTargetName(item);

@@ -34,7 +34,8 @@ import {statusHistory,undoStatus} from './status-history.js';
 import {storyBlocks,describeStory} from './story-context.js';
 import {storyVisit,sameVisit,checkVisit} from './story-scope.js';
 import {beginOperation,mergeOperation,previewOperations,explicitRoleRow} from './operation-draft.js';
-import {captureItemVoice, freezeItemVoices} from './xeno.js';
+import {validateConversionWardrobe} from './fusion-wardrobe.js';
+import {captureItemVoice, detachConversionWardrobe, freezeItemVoices} from './xeno.js';
 import {hasComicPage, compileComicPage} from './comic.js';
 import { normalizeEmbed, embedReady, embedTexts } from './embed.js';
 import { bookId, emptyBook, cleanBook, removeNode, pruneBook } from './memory.js';
@@ -124,7 +125,7 @@ const clone = value => structuredClone(value);
 // Persist the ordinary catalog and ordinary wear only. The active chat has its own session.
 function sharedSettings(settings) {
     const stored = clone(settings);
-    if (hasSoulWear(settings.xeno)) stored.xeno = normalizeXeno(stored.xeno);
+    if (detachConversionWardrobe(stored.xeno) || hasSoulWear(settings.xeno)) stored.xeno = normalizeXeno(stored.xeno);
     // Conversion inputs and story ownership belong to the source chat only.
     if (stored.xeno?.fusion) delete stored.xeno.fusion.conversions;
     return stored;
@@ -546,6 +547,16 @@ export class TTSBackend {
             if (source !== loadingChatSession &&
                 JSON.stringify(this.settings.xeno?.fusion?.conversions) !== JSON.stringify(copy.xeno.fusion.conversions))
                 throw Error('不能通过通用设置改写聊天中的融合转化记录');
+            // A callback opened in a different chat must not turn a missing
+            // projection into a new shared item through saveItem or import.
+            if (copy.xeno.items.some(i => i.id.startsWith('role_fusion_') && validInstance(i.id.slice('role_fusion_'.length)) &&
+                !copy.xeno.fusion.conversions?.some(e => e.registered && e.itemId === i.id) &&
+                !this.settings.xeno.items.some(old => old.id === i.id)))
+                throw Error('转化装备只能在原聊天中登记');
+            if (copy.xeno.fusion.conversions?.length) {
+                validateConversionWardrobe(copy,{chatKey:this.activeChatKey,cardKey:this.cardKey(),
+                    sessionId:this.xenoChatRecords.get(this.activeChatKey)?.sessionId});
+            }
             // A generic role-list save must not invalidate a group only after persist().
             if (multiplePossessions(copy.xeno.possession)) {
                 const routes = cardRoutes(copy.routes, this.cardKey());
@@ -984,6 +995,9 @@ export class TTSBackend {
         this.xenoChatWrites ||= new Map();
         const previous = this.xenoChatRecords.get(key);
         if (key !== this.activeChatKey && !previous) return;
+        if (key === this.activeChatKey && this.settings.xeno.fusion?.conversions?.some(e =>
+            e.pair.chatKey !== key || e.pair.sessionId !== previous?.sessionId || e.pair.cardKey !== this.cardKey()))
+            throw Error('转化装备与当前聊天不一致，已停止保存');
         const payload = key === this.activeChatKey ? {
             version: 2, sessionId: previous?.sessionId || crypto.randomUUID(), chatKey: key,
             ...(previous?.soulOrigin !== undefined && {soulOrigin:previous.soulOrigin}),
@@ -1107,6 +1121,7 @@ export class TTSBackend {
         const sessionToApply = record?.session || null;
         const incomingPair = sessionToApply?.fusion?.pair;
         const conversions = sessionToApply?.fusion?.conversions;
+        const conversionScope = {chatKey:nextKey,sessionId:record?.sessionId,cardKey};
         if (conversions != null && (!Array.isArray(conversions) || conversions.some(row =>
             !row?.pair || row.pair.chatKey !== nextKey || row.pair.sessionId !== record.sessionId ||
             row.pair.cardKey !== cardKey || record.chatKey !== nextKey)))
@@ -1114,6 +1129,14 @@ export class TTSBackend {
         if (incomingPair && (incomingPair.chatKey !== nextKey || incomingPair.sessionId !== record.sessionId ||
             incomingPair.cardKey !== cardKey || record.chatKey !== nextKey))
             throw Error('融合存档与当前聊天不一致，已停止载入');
+        // Check incoming projections before changing the active chat. A full
+        // or conflicting shared catalog must not evict an item or strip wear.
+        if (conversions?.length) {
+            if (databaseOn(this) || record.version !== 2 || !Array.isArray(record.roles))
+                throw Error('融合转化记录需要原聊天的本地角色资料');
+            const xeno = mergeXenoSession(this.settings.xeno,sessionToApply,cardKey,conversionScope);
+            validateConversionWardrobe({xeno,routes:record.roles},conversionScope);
+        }
         let restoredIds = [];
         if (Array.isArray(record?.peeks)) {
             const restored = record.peeks.map(doc => cleanPeek({...doc, chatKey: nextKey, space: cardKey}, doc.at || Date.now()));
@@ -1171,7 +1194,7 @@ export class TTSBackend {
         if (this.closed || epoch !== this.xenoChatEpoch || this.deletedXenoChats?.has(nextKey)) return null;
         const restored = sessionToApply && record.chatKey === nextKey && sessionToApply.cardKey === cardKey && !databaseOn(this)
             ? recoverWornSession(next.xeno, sessionToApply, next.routes) : sessionToApply;
-        next.xeno = syncXenoWithRoutes(mergeXenoSession(next.xeno, restored, cardKey), cardRoutes(next.routes, cardKey), cardKey);
+        next.xeno = syncXenoWithRoutes(mergeXenoSession(next.xeno, restored, cardKey, conversionScope), cardRoutes(next.routes, cardKey), cardKey);
         await this.loadSoulSnapshot(record, nextKey, {hasHistory, current: () => !this.closed && epoch === this.xenoChatEpoch && !this.deletedXenoChats?.has(nextKey)});
         if (this.closed || epoch !== this.xenoChatEpoch || this.deletedXenoChats?.has(nextKey)) return null;
         // Validate role identities against the incoming chat, not the one we just left.
@@ -1285,7 +1308,8 @@ export class TTSBackend {
         if (db) for (const e of source.targets) {
             if (e.name && !findRoute(routes,e.name)) routes.push({name:e.name,roleType:'normal'});
         }
-        return {xeno: syncXenoWithRoutes(mergeXenoSession(global, source, this.cardKey()), routes, this.cardKey())};
+        const scope = {chatKey:this.activeChatKey,sessionId:this.xenoChatRecords?.get(this.activeChatKey)?.sessionId};
+        return {xeno: syncXenoWithRoutes(mergeXenoSession(global, source, this.cardKey(), scope), routes, this.cardKey())};
     }
     saveXenoStory(desired, restore = false) {
         return this.saveXeno(() => desired, {restore});
