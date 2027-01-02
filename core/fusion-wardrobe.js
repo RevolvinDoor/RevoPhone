@@ -53,8 +53,7 @@ export function validateConversionWardrobe(state,scope) {
   for (const entry of xeno.fusion.conversions || []) {
     convertedTarget(state,entry,scope);
     if (!entry.registered) continue;
-    const items = xeno.items.filter(i => i.id === entry.itemId ||
-      (i.source === 'fusion' && i.sourceTargetName === entry.pair.target.ref.name));
+    const items = xeno.items.filter(i => i.id === entry.itemId);
     if (items.length !== 1 || !same(items[0],projectConversionItem(entry).item) ||
         xeno.deletedItemIds.includes(entry.itemId)) throw conflict();
   }

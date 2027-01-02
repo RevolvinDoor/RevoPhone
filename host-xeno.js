@@ -12,7 +12,7 @@ import {validatePossessions, possessionRoster, planRoleBodyLook, applyRoleBodyLo
 import {storyVisit, checkVisit} from './core/story-scope.js';
 import {multiplePossessions} from './core/possession-groups.js';
 import {preparePossessionChange} from './core/possession-change.js';
-import {prepareFusionChange} from './core/fusion-change.js';
+import {prepareFusionChange, prepareFusionRegistration, prepareFusionRestoration, previewFusionConversion} from './core/fusion-change.js';
 import {fusionInvolves, requireSeparateBody} from './core/fusion-scope.js';
 import {openWornReview} from './core/wardrobe-recognition.js';
 import {saveWornLink} from './core/wardrobe-binding.js';
@@ -96,13 +96,21 @@ export function createXenoHost({context, settings, backend, notice = () => {}}) 
     }
     if (module === 'fusion') {
       const relationId = initial.xeno.fusion.pair?.id;
-      return {roster,activeId:relationId,preview(request) {
-        if (relationId ? request.action !== 'release' || relationId !== request.relationId : request.action !== 'start')
-          throw Error('融合状态已变化，请重新打开融合之术');
-        const plan = prepareFusionChange(backend,current,request);
-        checkRoster(plan.actorRef,plan.targetRef);
-        return plan;
-      }};
+      return {roster,activeId:relationId,
+        convert(request) {
+          if (!relationId || request.relationId !== relationId) throw Error('融合关系已变化，请重新选择');
+          return previewFusionConversion(backend,current,request);
+        },
+        register:id => prepareFusionRegistration(backend,current,id),
+        restore:request => prepareFusionRestoration(backend,current,request),
+        preview(request) {
+          if (relationId ? request.action !== 'release' || relationId !== request.relationId : request.action !== 'start')
+            throw Error('融合状态已变化，请重新打开融合之术');
+          const plan = prepareFusionChange(backend,current,request);
+          checkRoster(plan.actorRef,plan.targetRef);
+          return plan;
+        }
+      };
     }
     function preview({actorId,targetId,mode,entryWay,abilityKey,rule,field,look,relation,fakeMemory}) {
       const mind = cognition && field!==undefined;

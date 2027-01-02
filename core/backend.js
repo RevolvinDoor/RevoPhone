@@ -127,7 +127,20 @@ function sharedSettings(settings) {
     const stored = clone(settings);
     if (detachConversionWardrobe(stored.xeno) || hasSoulWear(settings.xeno)) stored.xeno = normalizeXeno(stored.xeno);
     // Conversion inputs and story ownership belong to the source chat only.
-    if (stored.xeno?.fusion) delete stored.xeno.fusion.conversions;
+    if (stored.xeno?.fusion?.conversions) {
+        // A legacy settings fallback has no receipt. Do not strand a converted
+        // body or an item-specific lock in that copy. Keep the live chat intact.
+        const {protagonist,targets,targetPool,fusion} = stored.xeno;
+        const retired = new Set(fusion.conversions.map(e => 'item:'+e.itemId));
+        for (const person of [protagonist,...targets,...targetPool]) {
+            const entry = fusion.conversions.find(e => e.pair.target.ref.id === person.id &&
+                e.pair.target.ref.name === person.name && person.currentBody === e.after.currentBody);
+            if (entry) Object.assign(person,entry.pair.target.before);
+            for (const [field,lock] of Object.entries(person.statusLocks))
+                if (retired.has(lock.source)) delete person.statusLocks[field];
+        }
+        delete fusion.conversions;
+    }
     return stored;
 }
 const assistantTransferRows = docs => normalizeAssistantThreads(docs.filter(row => row.kind === 'assistant').map(thread => ({...thread,
@@ -1635,7 +1648,7 @@ export class TTSBackend {
                 }
                 case 'deleteTarget': {
                     const targetName = String(p.name || '').trim();
-                    if (fusionInvolves(xeno,null,targetName)) throw Error('请先正常分离，再删除角色');
+                    if (fusionInvolves(xeno,null,targetName)) throw Error('请先正常分离或在衣柜还原，再删除角色');
                     if (rolePairs(xeno.possession).some(pair=>[pair.actor.name,pair.target.name].includes(targetName)) ||
                         (xeno.possession.active && xeno.possession.targetName===targetName))
                         throw Error('请先解除附身，再删除角色');
@@ -3820,6 +3833,7 @@ export class TTSBackend {
             characterStorage: () => ({database:databaseOn(this), error:this.characterDbError || ''}),
             switchCharacterStorage: async enabled => {
                 // A local role pair cannot be represented in the other storage mode.
+                if (enabled && this.settings.xeno.fusion?.conversions?.length) throw Error('请先在衣柜还原转化角色，再切换角色存储');
                 if (enabled && this.settings.xeno.fusion?.pair) throw Error('请先正常分离，再切换角色存储');
                 if (enabled && this.settings.xeno.possession.pair) throw Error('请先解除其他角色发动的附身，再切换角色存储');
                 if (this.switchingCharacterStorage) throw Error('角色存储正在切换，请稍后重试');

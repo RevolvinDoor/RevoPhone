@@ -1,5 +1,5 @@
 import {STATUS_OUTFIT_FIELDS} from './character-status.js';
-import {extractXenoSession, itemOccupant, resolveWear, xenoRegisterItem} from './xeno.js';
+import {extractXenoSession, itemOccupant, possessionRoster, resolveWear, xenoRegisterItem} from './xeno.js';
 import {sameVisit, storyVisit} from './story-scope.js';
 import {requireSeparateBody} from './fusion-scope.js';
 import {readControlRelations} from './xeno-control.js';
@@ -45,6 +45,17 @@ function fusedWearers(session,routes) {
 // Run before normalizeXeno, which otherwise erases text for a dangling ID.
 export function recoverWornSession(xeno, session, routes) {
   const members = fusedWearers(session,routes);
+  // The converted target retains the original outfit while unavailable.
+  // Check the saved character and route, not the equipment owner's name.
+  if (session.fusion?.conversions?.length) {
+    const roster = possessionRoster({xeno:session,routes});
+    for (const {pair,after} of session.fusion.conversions) {
+      const {ref} = pair.target;
+      const target = session.targets.find(t => t.id === ref.id && t.name === ref.name);
+      if (pair.cardKey === session.cardKey && target && target.currentBody === after.currentBody &&
+          roster.some(r => r.id === ref.id && r.routeId === ref.routeId)) members.push(ref);
+    }
+  }
   let result = session;
   for (const group of ['protagonist','targets','targetPool']) {
     const people = group === 'protagonist' ? [session.protagonist] : session[group];

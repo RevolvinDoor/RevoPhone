@@ -42,6 +42,10 @@ export function skinOwner(state, id) {
 export function changeSkin(state, {id, mode, patch, locks}, story = false) {
   const item = state.items.find(i => i.id === id && i.owned && i.category === 'skin_suit');
   const {entity, layer} = skinOwner(state, id);
+  if (state.fusion?.conversions?.some(e => e.registered && e.itemId === id)) {
+    if (story) return false;
+    throw Error('融合转化装备保留原型，不能改写形态');
+  }
   if (!item || ((story || mode === '临时') && !layer)) {
     if (story) return false;
     throw Error('皮躯或穿戴状态已变化，请重新打开衣柜');
@@ -74,7 +78,7 @@ export function skinRule(state, ids) {
   const rows = [];
   for (const id of ids) {
     const item = state.items.find(i => i.id === id && i.owned && i.category === 'skin_suit');
-    if (!item) continue;
+    if (!item || state.fusion?.conversions?.some(e => e.registered && e.itemId === id)) continue;
     const {entity, layer} = skinOwner(state, id);
     if (!layer) continue;
     const {appearance, bodyBuild} = skinParts(item, layer);

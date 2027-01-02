@@ -96,7 +96,13 @@ function fusionSession(backend,read) {
     return state;
   }
   function register(state,relationId) {
-    return registerConversion(state,scope,relationId,backend.xenoChatRecords.get(chatKey)?.roles);
+    const roles = backend.xenoChatRecords.get(chatKey)?.roles;
+    const next = registerConversion(state,scope,relationId,roles);
+    const entry = next.fusion.conversions.find(e => e.pair.id === relationId);
+    // Check the inverse on a detached state before committing either branch.
+    restoreConversion({xeno:next,routes:state.routes},scope,
+      {relationId,itemId:entry.itemId,targetId:entry.pair.target.ref.id},roles);
+    return next;
   }
   return {current,scope,register};
 }
@@ -174,12 +180,9 @@ export function previewFusionConversion(backend,read,{relationId,actorId,targetI
             const saved = next.targets.find(e => e.id === targetId);
             if (!same(next.fusion.conversions.at(-1),receipt) ||
                 Object.keys(entry.after).some(k => saved[k] !== entry.after[k])) throw stale();
-            // A conversion is not a normal split. Retire only this pair's
-            // pending fusion, never emit a player conversion or auto-send.
-            const rows = draft.filter(r => r.type !== 'roleFusion' || r.id !== actorId || r.field !== targetId);
-            // The item is projected from this same receipt. A failed local
-            // commit leaves the pair intact and cannot create a catalog orphan.
-            return {next:register({xeno:next,routes:state.routes},relationId),rows};
+            const registered = register({xeno:next,routes:state.routes},relationId);
+            const rows = mergeOperation(draft,beginOperation(state.xeno,'convertRoleFusion'),registered);
+            return {next:registered,rows};
           }
         }).then(result => ({...result,relationId,itemId:initial.itemId,catalogPending:false}))
           .catch(error => { pending = null; throw error; });
@@ -208,7 +211,10 @@ export function prepareFusionRegistration(backend,read,relationId) {
     confirm() {
       if (!pending) pending = commitBodyRelation(backend,{
         request,expected,check,stale,label:'转化装备登记',
-        change(live,draft) { return {next:project(live),rows:draft}; }
+        change(live,draft) {
+          const next = project(live);
+          return {next,rows:mergeOperation(draft,beginOperation(live.xeno,'convertRoleFusion'),next)};
+        }
       }).catch(error => { pending = null; throw error; });
       return pending;
     }};
@@ -235,7 +241,8 @@ export function prepareFusionRestoration(backend,read,{relationId,itemId,targetI
         request,expected,check,stale,label:'转化角色还原',
         change(live,draft) {
           const next = restoreConversion(live,scope,request,roles());
-          return {next,rows:draft,retiredItemId:itemId};
+          const rows = mergeOperation(draft,beginOperation(live.xeno,'restoreRoleFusion'),next);
+          return {next,rows,retiredItemId:itemId};
         }
       }).catch(error => { pending = null; throw error; });
       return pending;

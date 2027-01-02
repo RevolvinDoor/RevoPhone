@@ -46,18 +46,18 @@ function openGroupSession(ctx, fusion = false) {
   return {session,watch};
 }
 
-async function saveGroup(ctx,d,plan) {
+async function saveGroup(ctx,d,plan,message) {
   const fields = [...d.body.querySelectorAll('select,textarea,button:not([data-sheet-close])')].filter(e => !e.disabled);
   fields.forEach(e => e.disabled = true);
   try {
     const {mirrored} = await plan.confirm();
     if (!d.live) return;
     d.close();
-    const result = plan.actorRef
+    const result = message || (plan.actorRef
       ? (plan.action === 'release' ? plan.actorRef.name+' 与 '+plan.targetRef.name+' 已正常分离'
         : plan.actorRef.name+' 已对 '+plan.targetRef.name+' 发动'+plan.mode)
-      : (plan.action.startsWith('release') ? plan.actor+' 已脱离 '+plan.target+' 并回归原身' : plan.actor+' 已附身 '+plan.target);
-    const hint = plan.pendingOutput === false ? '，待输出的融合变化已抵消' : '，可在「输出到正文」中预览';
+      : (plan.action.startsWith('release') ? plan.actor+' 已脱离 '+plan.target+' 并回归原身' : plan.actor+' 已附身 '+plan.target));
+    const hint = message ? '。可在「输出到正文」查看净变化' : plan.pendingOutput === false ? '，待输出的融合变化已抵消' : '，可在「输出到正文」中预览';
     ctx.notify(result + hint + (mirrored ? '' : '。本机已保存，聊天文件同步未确认'));
   } catch (error) {
     if (!d.live) return;
@@ -81,6 +81,11 @@ export function activeRoleFusion(api,pair) {
       <p class="xeno-hint">双方共用一具身体。修改双方身体或穿戴前，请先正常分离。</p>
       <button type="button" class="xeno-btn secondary full" data-action="role-fusion-release"
         data-visit="${esc(api.statusVisit())}" data-relation="${esc(pair.id)}">正常分离</button>
+      <div class="xeno-row-controls">
+        ${['皮躯化','肉躯化'].map(branch => `<button type="button" class="xeno-btn secondary" data-action="role-fusion-convert"
+          data-visit="${esc(api.statusVisit())}" data-relation="${esc(pair.id)}" data-branch="${branch}">${branch}解除</button>`).join('')}
+      </div>
+      <p class="xeno-hint">转化解除时发动者回归原身，目标变为本聊天装备。可在衣柜还原目标。</p>
     </div></div>`;
 }
 
@@ -99,6 +104,63 @@ export function releaseRoleFusion(ctx,state,{visit,relation}) {
   const button = d.body.querySelector('[data-release]');
   button.onclick = () => {
     if (d.live && !button.disabled) return saveGroup(ctx,d,plan);
+  };
+}
+
+export function convertRoleFusion(ctx,state,{visit,relation,branch}) {
+  const pair = state.fusion.pair;
+  if (!pair || pair.id !== relation || ctx.api.statusVisit() !== visit) throw Error('融合关系已变化，请重新选择');
+  const {session,watch} = openGroupSession(ctx,true);
+  const choice = session.convert({relationId:relation,actorId:pair.actor.ref.id,targetId:pair.target.ref.id,branch});
+  const {identities,restores,converts,itemName} = choice.preview;
+  const d = ctx.dialog('确认'+branch+'解除',`<div class="xeno-sheet-form">
+    ${fusionSummary({...pair,actorRef:restores,targetRef:converts,ability:pair.abilitySource})}
+    <p>${esc(restores.name)}回归原身（${esc(restores.body || restores.name+'的肉体')}），${esc(converts.name)}转化为「${esc(itemName)}」。</p>
+    <label>剧情所有者<select class="xeno-select" data-owner>
+      ${option('','请手动选择')}${identities.map((ref,i) => option(String(i),actorLabel(ref))).join('')}
+    </select></label>
+    <p class="help-copy">名义归属只作剧情记录。装备仅在当前聊天登记，不会自动穿戴。其他角色也可正常穿戴，手动脱下并解除相关状态锁后可在衣柜还原。</p>
+    <p data-summary aria-live="polite"></p>
+    <div class="actions"><button type="button" class="secondary" data-sheet-close>取消</button>
+      <button type="button" class="primary" data-convert disabled>确认转化并入柜</button></div></div>`);
+  watch(d);
+  const owner = d.body.querySelector('[data-owner]'), button = d.body.querySelector('[data-convert]');
+  const summary = d.body.querySelector('[data-summary]');
+  let plan;
+  owner.onchange = () => {
+    button.disabled = true;
+    plan = null;
+    summary.textContent = '';
+    if (!d.live || !owner.value) return;
+    try {
+      plan = choice.chooseOwner(identities[owner.value]);
+      summary.textContent = '「'+itemName+'」的剧情所有者为'+actorLabel(plan.preview.ownerRef)+'。正文需另行预览并手动追加。';
+      button.disabled = false;
+    } catch (error) { summary.textContent = error.message; }
+  };
+  button.onclick = () => {
+    if (!d.live || button.disabled || !plan || identities[owner.value]?.id !== plan.preview.ownerRef.id) return;
+    return saveGroup(ctx,d,plan,restores.name+'已回归原身，「'+itemName+'」已存入本聊天衣柜');
+  };
+}
+
+export function manageRoleConversion(ctx,{visit,relation,id,target,action}) {
+  if (ctx.api.statusVisit() !== visit) throw Error('聊天已变化，请重新打开衣柜');
+  const {session,watch} = openGroupSession(ctx,true);
+  const register = action === 'register-role-item';
+  const plan = register ? session.register(relation) : session.restore({relationId:relation,itemId:id,targetId:target});
+  if (plan.itemId !== id || plan.targetRef.id !== target) throw Error('转化记录已变化，请重新打开衣柜');
+  const name = plan.targetRef.name;
+  const d = ctx.dialog(register ? '补登记转化装备' : '还原转化角色',`<div class="xeno-sheet-form">
+    <p>${register ? esc(name+' · '+plan.branch+'，剧情所有者为'+actorLabel(plan.ownerRef)+'。仅补登记到本聊天衣柜，不重新转化或穿戴。')
+      : esc('将「'+plan.itemName+'」还原为'+name+'的原身（'+(plan.originalBody || name+'的肉体')+'），并从当前衣柜移除这件转化装备。')}</p>
+    <p class="help-copy">保留其他角色的当前状态。正文需另行预览并手动追加。</p>
+    <div class="actions"><button type="button" class="secondary" data-sheet-close>取消</button>
+      <button type="button" class="primary" data-save-conversion>${register ? '确认补登记' : '确认还原'}</button></div></div>`);
+  watch(d);
+  const button = d.body.querySelector('[data-save-conversion]');
+  button.onclick = () => {
+    if (d.live && !button.disabled) return saveGroup(ctx,d,plan,register ? '已补登记转化装备' : name+'已还原');
   };
 }
 
@@ -134,7 +196,7 @@ export function chooseRoleAction(ctx, module, {additional = false, bodyField = '
       ${fusion ? `
       <label class="xeno-field-inline"><span>融合状态</span><select class="xeno-select" data-mode>
         ${FUSION_MODES.map(m => option(m,m)).join('')}</select></label>
-      <p class="help-copy">浅层融合由目标主导，其他模式由发动者主导。仅支持两位独立原身，当前只可正常分离。</p>` : body ? `
+      <p class="help-copy">浅层融合由目标主导，其他模式由发动者主导。仅支持两位独立原身，解除时可正常分离或转化目标。</p>` : body ? `
       <label class="xeno-field-inline"><span>新${bodyLabel}</span>
         <textarea class="xeno-textarea" rows="3" data-look placeholder="填写目标改造后的${bodyLabel}"></textarea></label>
       <p class="help-copy">仅修改目标独立原身的${bodyLabel}。确认前会显示原${bodyLabel}和能力来源。${bodyField === 'appearance' ? '长期资料与固定绘图 Tag 保持不变。' : ''}</p>` : relation ? `
@@ -198,7 +260,7 @@ export function chooseRoleAction(ctx, module, {additional = false, bodyField = '
           <p>能力来源：${esc(sourceLabel(a))}</p>`;
         summary.innerHTML = `${projection}
           ${a && (a.type === '条件' || a.condition) ? '<p>确认已满足条件与代价：'+esc(a.condition || '请核对单品说明')+'</p>' : ''}
-          <p>${fusion ? '双方保持各自穿戴，解除时只可正常分离。' : '只新增这组关系。'}${plan.pendingOutput === false ? '此次融合会抵消待输出的分离记录。' : '正文需另行预览、手动追加。'}</p>
+          <p>${fusion ? '双方保持各自穿戴，转化解除另需选择剧情所有者。' : '只新增这组关系。'}${plan.pendingOutput === false ? '此次融合会抵消待输出的分离记录。' : '正文需另行预览、手动追加。'}</p>
           <div class="actions"><button type="button" class="secondary" data-back>返回修改</button>
             <button type="button" class="primary" data-start>确认发动</button></div>`;
         find('options').hidden = true;

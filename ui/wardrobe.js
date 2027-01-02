@@ -1,4 +1,5 @@
 import {abilityControls, useAbility} from './abilities.js';
+import {manageRoleConversion} from './xeno-possession.js';
 import {fusionInvolves} from '../core/fusion-scope.js';
 import {editSkinForm} from './skin-form.js';
 import {currentSkin, skinOwner} from '../core/skin-form.js';
@@ -53,6 +54,7 @@ export function wardrobeApp(ctx) {
       })
     ];
     const layers = resolveWear(xeno, entity).layers;
+    const converted = xeno.fusion?.conversions?.find(e => e.pair.target.ref.id === entity.id);
     const state = api.getState();
     const voicePool = state.voicePool || [];
     const view = effectiveEntityView(xeno, entity);
@@ -81,7 +83,7 @@ export function wardrobeApp(ctx) {
         <p class="xeno-hint">当前显性外貌：<b>${esc(view.gender || '未定')}</b> ｜ 🎙️ 声带音色：<b>${esc(view.voiceStateText)}</b></p>
         <p class="xeno-hint">身体来源：${esc(view.bodySource)}<br>头部：${esc(view.headSource)} · ${esc(view.headAppearance || '未记录')}<br>下体外观：${esc(view.lowerBodyAppearance || '尚未记录')}<br>当前状态：${esc(view.lowerBodyState || '尚未记录')} · 来源：${esc(view.organSource)}</p>
         ${view.equipmentAbilities ? `<p class="xeno-hint">装备能力及条件：<br>${esc(view.equipmentAbilities).replace(/\n/g, '<br>')}</p>` : ''}
-        ${view.fusionStatus ? '<p class="xeno-hint">'+esc(view.fusionStatus)+'。这里只显示个人原穿戴，正常分离后可换装。</p>' : abilityControls(view,targetKey)}
+        ${converted ? '<p class="xeno-hint">已转化为装备，请在下方'+(converted.branch === '皮躯化' ? '皮躯库' : '肉躯库')+'还原角色后再换装。</p>' : view.fusionStatus ? '<p class="xeno-hint">'+esc(view.fusionStatus)+'。这里只显示个人原穿戴，正常分离后可换装。</p>' : abilityControls(view,targetKey)}
         ${view.extensionText ? `<p class="xeno-hint">有效延展设定：${esc(view.extensionText)}</p>` : ''}
         <div class="xeno-row-controls">
           <span class="xeno-hint">穿戴层次从内到外排列；脱下内层会先脱去它外面的各层。</span>
@@ -91,12 +93,14 @@ export function wardrobeApp(ctx) {
           ${layers.length ? layers.map(layer => {
             const item = layer.item, isSkin = layer.kind === 'skin_suit', id = esc(item.id);
             const voice = itemVoiceRef(xeno, item, layer);
+            const receipt = xeno.fusion?.conversions?.find(e => e.registered && e.itemId === item.id);
             return `<div class="wardrobe-slot-row equipped" data-layer-id="${id}">
               <div class="slot-head"><span class="slot-tag">第 ${layer.index + 1} 层 · ${isSkin ? '皮躯' : '肉躯'}${layer.index === layers.length - 1 ? ' · 最外层' : ''}</span>
                 <strong>${esc(item.name)}</strong><button type="button" class="xeno-mini-btn danger" data-action="unequip-slot" data-id="${id}">${layer.index === layers.length - 1 ? '脱下' : '脱至此层（含外层）'}</button></div>
               <p class="slot-desc">${esc(item.summary || item.bodyBuild)}</p>
               <p class="xeno-hint">绑定音色：${esc(formatVoiceRoleLabel(voice, voicePool) || '未绑定，成为有效头部时使用本体音色')}</p>
-              ${item.owned ? `<div class="xeno-row-controls">
+              ${receipt ? `<p class="xeno-hint">本聊天转化装备 · 剧情所有者：${esc(receipt.ownerRef.name)}</p>`
+                : item.owned ? `<div class="xeno-row-controls">
                 <button type="button" class="xeno-mini-btn" data-action="view-design" data-id="${id}">编辑设定与能力</button>
                 <button type="button" class="xeno-mini-btn" data-action="pick-item-list-voice" data-id="${id}">从列表选</button>
                 <button type="button" class="xeno-mini-btn" data-action="pick-item-fav-voice" data-id="${id}">♡ 从收藏夹选</button>
@@ -134,7 +138,34 @@ export function wardrobeApp(ctx) {
     `;
   }
 
+  function conversionKeys(entry) {
+    return `data-visit="${esc(api.statusVisit())}" data-id="${esc(entry.itemId)}"
+      data-relation="${esc(entry.pair.id)}" data-target="${esc(entry.pair.target.ref.id)}"`;
+  }
+
+  function conversionCard(entry,item,entity,occupied) {
+    const keys = conversionKeys(entry);
+    const ring = item.category === 'flesh_ring';
+    const equip = `data-action="equip-item" data-wearer="${esc(entity.id)}" ${keys}`;
+    return `<article class="tb-card"><div class="tb-info">
+      <strong class="tb-title">${esc(item.name)}</strong>
+      <p class="tb-spec">仅本聊天 · 剧情所有者：${esc(entry.ownerRef.name)}（不限制穿戴者）</p>
+      <p class="tb-desc">${occupied ? '请先由「'+esc(occupied.entity.name || '主角')+'」手动脱下，再还原或换人穿戴。'
+        : '还原后这件装备将移出衣柜。若有相关状态锁，请先手动解锁。'}</p>
+      ${!occupied ? `<div class="tb-buy-group">
+        ${ring ? `<button type="button" class="tb-btn-cart" ${equip} data-mode="forward">前方延展</button>
+          <button type="button" class="tb-btn-buy" ${equip} data-mode="backward">后方延展</button>`
+          : `<button type="button" class="tb-btn-buy" ${equip}>立即穿戴</button>`}
+        ${wearLayers(entity).length ? `<button type="button" class="tb-btn-cart" ${equip} data-replace="true" data-mode="${ring ? 'backward' : ''}">换最外层</button>` : ''}
+      </div>` : ''}
+      <button type="button" class="xeno-btn secondary full" data-action="restore-role-item" ${keys}
+        ${occupied ? 'disabled' : ''}>还原角色 · ${esc(entry.pair.target.ref.name)}</button>
+    </div></article>`;
+  }
+
   function renderLibrary(xeno, entity) {
+    const conversions = xeno.fusion?.conversions || [];
+    const pending = conversions.filter(e => !e.registered && activeTab === (e.branch === '皮躯化' ? 'skin_suit' : 'flesh_ring'));
     const category = (xeno.items || []).filter(i => i.category === activeTab && (i.owned || api.soulCanWear?.(i.id,i.instanceId)));
     const labels = [...new Set(category.flatMap(item=>item.wardrobeTags || []))].sort();
     const query = search.trim().toLowerCase();
@@ -162,11 +193,17 @@ export function wardrobeApp(ctx) {
             `).join('')}
           </div>
         ` : ''}
+        ${pending.map(entry => `<div class="xeno-active-banner">
+          <p>${esc(entry.pair.target.ref.name)} · ${esc(entry.branch)}待登记到本聊天衣柜</p>
+          <button type="button" class="xeno-btn secondary" data-action="register-role-item" ${conversionKeys(entry)}>补登记</button>
+        </div>`).join('')}
         ${owned.length ? `
           <input type="file" accept="image/*" id="wardrobe-item-file" data-change="wardrobe-item-file" hidden>
           <div class="tb-product-list">
             ${owned.map(item => {
               const occupied = itemOccupant(xeno, item.id);
+              const receipt = conversions.find(e => e.registered && e.itemId === item.id);
+              if (receipt) return conversionCard(receipt,item,entity,occupied);
               if (!item.owned) return `<article class="tb-card">
                 <div class="tb-info">
                   <strong class="tb-title">${esc(item.name)}</strong>
@@ -478,7 +515,13 @@ export function wardrobeApp(ctx) {
       });
       return;
     }
+    if (act === 'register-role-item' || act === 'restore-role-item') return manageRoleConversion(ctx,el.dataset);
     if (act === 'equip-item') {
+      if (el.dataset.relation && (el.dataset.wearer !== entity.id || el.dataset.visit !== api.statusVisit() ||
+          v.root.querySelector('[data-change="select-wardrobe-person"]')?.value !== targetKey ||
+          !xeno.fusion.conversions?.some(e => e.registered && e.itemId === el.dataset.id &&
+            e.pair.id === el.dataset.relation && e.pair.target.ref.id === el.dataset.target)))
+        throw Error('转化装备或穿戴角色已变化，请重新打开衣柜');
       await api.xenoAct('equipItem', {targetKey, itemId: el.dataset.id, instanceId:el.dataset.instance, visit:el.dataset.visit, mode: el.dataset.mode || '', replace: el.dataset.replace === 'true'});
       ctx.notify(`已为「${entity.name}」穿戴单品`);
       return;

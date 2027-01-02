@@ -37,6 +37,13 @@ function roleFusionFact(pair) {
     source:abilitySource ? abilitySource.itemName+' · '+abilitySource.name : '异构终端'};
 }
 
+// Fusion, conversion and restoration are successive states of the same
+// pair. Keep the first and last state when the player has not appended yet.
+function roleConversionFact({pair,branch,itemId,ownerRef},item) {
+  return {...roleFusionFact(pair),conversion:branch,relationId:pair.id,itemId,itemName:item.name,
+    ownerId:ownerRef.id,ownerRoute:ownerRef.routeId,ownerName:ownerRef.name};
+}
+
 function sameFact(type,a,b) {
   // Native chat metadata may reorder the keys of a saved fusion row.
   if (type !== 'roleFusion' || !a || !b) return same(a,b);
@@ -61,6 +68,13 @@ function facts(state, action, payload) {
   }
   if (f.active) put('fusion',null,'',{name:f.targetName,mode:f.mode,controller:f.controller,gender:f.resultingGender});
   if (f.pair) put('roleFusion',f.pair.actor.ref,f.pair.target.ref.id,roleFusionFact(f.pair));
+  const converted = new Set();
+  for (const entry of f.conversions || []) {
+    if (!entry.registered) continue;
+    converted.add(entry.itemId);
+    const item = items.get(entry.itemId);
+    if (item) put('roleFusion',entry.pair.actor.ref,entry.pair.target.ref.id,roleConversionFact(entry,item));
+  }
   for (const entry of [state.parasite.bodyHost,...state.parasite.scions]) {
     if (!entry) continue;
     const {kind,targetName,site,form,mode,hulkFutaMode,hulkAppearance} = entry;
@@ -113,6 +127,7 @@ function facts(state, action, payload) {
     }
   }
   for (const item of state.items) {
+    if (converted.has(item.id)) continue;
     if (item.source==='fusion' && item.sourceTargetName) {
       // A removed transformed item may still be listed in the mall.
       if (item.owned) put('conversion',null,item.id,{name:item.name,target:item.sourceTargetName});
@@ -155,7 +170,7 @@ export function mergeOperation(rows,operation,state) {
       continue;
     }
     const row = {key,type,id,who,field,before,after};
-    if (type==='roleFusion' && after) row.relationId = state.fusion.pair.id;
+    if (type==='roleFusion' && after) row.relationId = after.relationId || state.fusion.pair.id;
     if (type==='inventory' && after?.owned && action==='buyXenoItem') {
       row.cost = state.freeShop ? 0 : state.items.find(i=>i.id===field)?.price;
     }
@@ -278,14 +293,38 @@ function describe(row,state,roster,routes) {
       break;
     case 'roleFusion':
     case 'rolePossession': {
-      const actor = state.targets.find(e => e.id === row.id);
       const target = state.targets.find(e => e.id === field);
+      if (type === 'roleFusion' && !b && a?.conversion) {
+        // Restoration only requires the original C, not a still-existing
+        // caster or owner. Never infer a return from a missing catalog row.
+        if (!target || target.name !== a.name || !roster?.some(r => r.id === field && r.routeId === a.targetRoute) ||
+            !a.relationId || a.itemId !== 'role_fusion_'+a.relationId || item(a.itemId) ||
+            state.fusion.conversions?.some(e => e.pair.target.ref.id === field || e.pair.id === a.relationId)) return null;
+        title = '还原角色';
+        text = target.name+'已从「'+a.itemName+'」还原为原身，转化装备已移出衣柜';
+        break;
+      }
+      const actor = state.targets.find(e => e.id === row.id);
       if (!actor || !target || actor === target || actor.name !== row.who || target.name !== v.name) return null;
       if (roster && (!roster.some(r => r.id === actor.id && r.routeId === v.actorRoute) ||
           !roster.some(r => r.id === target.id && r.routeId === v.targetRoute))) return null;
       if (type === 'roleFusion') {
         const pair = state.fusion.pair;
         const together = pair && pair.actor.ref.id === actor.id && pair.target.ref.id === target.id;
+        if (b?.conversion) {
+          const entry = state.fusion.conversions?.find(e => e.registered && e.pair.id === row.relationId);
+          const gear = item(b.itemId);
+          const owner = b.ownerId === '__protagonist__' ? routes && relationPlayer(state,routes)
+            : roster && roster.find(r => r.id === b.ownerId);
+          if (!roster || !entry || !gear || entry.pair.actor.ref.id !== actor.id || entry.pair.target.ref.id !== target.id ||
+              !sameFact(type,b,roleConversionFact(entry,gear)) || !owner ||
+              owner.name !== b.ownerName || owner.routeId !== b.ownerRoute) return null;
+          title = '融合转化';
+          text = actor.name+'与'+target.name+'解除融合，'+actor.name+'回归原身，'+target.name+'经'+b.conversion+
+            '转为「'+gear.name+'」，剧情所有者为'+owner.name;
+          more = join([b.mode,'来源：'+b.source]);
+          break;
+        }
         if (!roster || (b ? !together || pair.id !== row.relationId || !sameFact(type,b,roleFusionFact(pair)) : together)) return null;
         title = b ? '角色融合' : '正常分离';
         if (b) {

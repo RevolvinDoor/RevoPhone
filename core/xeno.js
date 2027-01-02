@@ -426,8 +426,12 @@ export function normalizeXeno(raw) {
       }
     }
   }
-  if (existingItems.length > 200 && raw.fusion?.conversions?.some(e => e.registered))
-    throw Error('转化装备与现有衣柜合计超过 200 件，请先整理单品');
+  // A different chat can fill the shared catalog after registration. On
+  // reload keep those rows and the exact chat projections without eviction.
+  const conversions = raw.fusion?.conversions != null ? normalizeConversions(raw.fusion) : null;
+  const projections = conversions?.filter(e => e.registered && byId.has(e.itemId)).length || 0;
+  if (projections && existingItems.length > 200 + projections)
+    throw Error('共享目录已超出 200 件，未覆盖现有单品');
   const targets = Array.isArray(raw.targets)
     ? raw.targets.filter(t => isValidRoleName(t?.name)).slice(0, 60).map(t => normalizeEntity(t, false))
     : [];
@@ -566,7 +570,7 @@ export function normalizeXeno(raw) {
       // A role pair never owns the legacy player slot. Keep its recovery
       // record in the same chat session as the two affected people.
       ...(raw.fusion?.pair != null && {pair:normalizeFusionPair(raw.fusion.pair)}),
-      ...(raw.fusion?.conversions != null && {conversions:normalizeConversions(raw.fusion)}),
+      ...(conversions && {conversions}),
       abilitySource: cleanSource(raw.fusion?.abilitySource),
       targetName: clip(raw.fusion?.targetName, 80),
       mode: FUSION_MODES.includes(raw.fusion?.mode) ? raw.fusion.mode : '共存融合',
@@ -578,7 +582,7 @@ export function normalizeXeno(raw) {
       releaseBranch: FUSION_BRANCHES.includes(raw.fusion?.releaseBranch) ? raw.fusion.releaseBranch : '正常分离'
     },
     parasite: normalizeParasiteState(raw.parasite),
-    items: existingItems.slice(0, 200),
+    items: existingItems.slice(0, 200 + projections),
     deletedItemIds,
     itemVoiceBindings,
   });
@@ -757,6 +761,9 @@ export function extractXenoSession(xeno, keepLocalWear = false) {
     targetPool: (norm.targetPool || []).map(stripEntityImg),
     possession: structuredClone(norm.possession),
     fusion,
+    ...(!keepLocalWear && norm.fusion.conversions?.length && {
+      fusionOrigin:norm.fusion.conversions.map(({pair}) => ({id:pair.target.ref.id,name:pair.target.ref.name}))
+    }),
     parasite: structuredClone(norm.parasite)
   };
 }
@@ -797,7 +804,7 @@ export function mergeXenoSession(globalXeno, session = null, cardKey = '', scope
       if (!scope?.sessionId || entry.pair.sessionId !== scope.sessionId ||
           entry.pair.chatKey !== scope.chatKey || entry.pair.cardKey !== targetCard)
         throw Error('转化装备与当前聊天不一致');
-      if (entry.registered) insertConversionItem(base,entry);
+      if (entry.registered) insertConversionItem(base,entry,{reload:true});
     }
   }
   const cardBaseProt = (!validSession && targetCard && base.cardProtagonists?.[targetCard])
@@ -1721,6 +1728,7 @@ function startPlayerPossession(state, {actorId = '__protagonist__', targetId, ta
   if (next.possession.active && playerHost(next).name !== clip(targetName,80))
     throw Error('主角已在附身中，请先脱离再切换目标');
   const target = ensureTarget(next, targetName);
+  requireSeparateBody(next,target);
   const chosenMode = POSSESSION_MODES.includes(mode) ? mode : (entryWay === '灵体游离' ? '完全占据' : '浅层共鸣');
 
   // If fusion was active, close it cleanly first
@@ -2239,13 +2247,13 @@ export function detachConversionWardrobe(xeno) {
   return true;
 }
 
-export function insertConversionItem(catalog,entry) {
+export function insertConversionItem(catalog,entry,{reload = false} = {}) {
   const {item} = projectConversionItem(entry);
   const targetId = entry.pair.target.ref.id;
-  const reserved = [item.id,'fusion_skin_'+targetId,'fusion_ring_'+targetId];
-  if (catalog.items.length >= 200 || reserved.some(id => catalog.deletedItemIds.includes(id) ||
-      catalog.itemVoiceBindings[id] || catalog.items.some(i => i.id === id)) ||
-      catalog.items.some(i => i.source === 'fusion' && livingTargetName(i) === item.sourceTargetName))
+  const reserved = reload ? [item.id] : [item.id,'fusion_skin_'+targetId,'fusion_ring_'+targetId];
+  if (reserved.some(id => catalog.deletedItemIds.includes(id) || catalog.itemVoiceBindings[id] ||
+      catalog.items.some(i => i.id === id)) || (!reload && (catalog.items.length >= 200 ||
+      catalog.items.some(i => i.source === 'fusion' && livingTargetName(i) === item.sourceTargetName))))
     throw Error('转化装备编号、目录容量或绑定冲突，未覆盖现有单品');
   catalog.items.push(item);
   if (item.voiceRole) catalog.itemVoiceBindings[item.id] = item.voiceRole;
@@ -2322,6 +2330,7 @@ export function xenoStartParasite(state, {
   if (next.fusion.pair) throw Error('请先解除角色间融合');
   checkPairConflict(next, kind === 'body' ? null : targetName);
   const target = ensureTarget(next, targetName);
+  requireSeparateBody(next,target);
   const actualKind = site === 'back_hulk' ? 'scion' : (kind === 'body' ? 'body' : 'scion');
   const entry = normalizeParasiteEntry({
     kind: actualKind,
@@ -2520,6 +2529,7 @@ export function xenoStartVore(state, {abilityKey, predatorKey = '__protagonist__
   requireSeparateBody(next,predator);
   if (!predator) throw Error('发动角色已变化，请重新选择');
   const prey = ensureTarget(next, preyName);
+  requireSeparateBody(next,prey);
   if (predator.name === prey.name) throw Error('不能吞噬自己');
 
   const entry = normalizeVoreEntry({
@@ -2634,7 +2644,7 @@ export function renameXenoTarget(state, oldName, newName) {
 // so require a unique match even when the first route is outside their group.
 export function conflictsWithPair(state, name, route, isProt, routes = []) {
   // Check before the role hint can route a fused speaker's row to the player.
-  if (state.fusion?.pair && (fusionInvolves(state,null,name) || fusionInvolves(state,null,route?.name) ||
+  if ((state.fusion?.pair || state.fusion?.conversions?.length) && (fusionInvolves(state,null,name) || fusionInvolves(state,null,route?.name) ||
       routes.some(r => r.aliases?.includes(name) && fusionInvolves(state,null,r.name)))) return true;
   const p = state.possession;
   if (!p?.pair) return false;

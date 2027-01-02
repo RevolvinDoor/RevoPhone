@@ -1,7 +1,7 @@
 import {equippedAbilities} from '../core/abilities.js';
 import {indexPossessions} from '../core/possession-groups.js';
 import {abilityControls, useAbility} from './abilities.js';
-import {activePossessions, activeRoleFusion, chooseRoleAction, releaseGroupDialog, releaseRoleFusion} from './xeno-possession.js';
+import {activePossessions, activeRoleFusion, chooseRoleAction, convertRoleFusion, releaseGroupDialog, releaseRoleFusion} from './xeno-possession.js';
 // App 1: 异构终端 (xeno)
 import {createView, esc, heading, help} from './common.js';
 import {icon} from './icons.js';
@@ -327,7 +327,7 @@ export function xenoApp(ctx) {
               ? '<p class="xeno-hint">指定其他角色融合前，请先解除已有附身或寄生。</p>'
               : `<button type="button" class="xeno-btn secondary full" data-action="role-fusion"
                    data-visit="${esc(api.statusVisit())}">指定其他角色发动融合</button>
-                 <p class="xeno-hint">另选发动者和目标，仅支持正常分离，不使用上方主角的解除分支。</p>` : ''}
+                 <p class="xeno-hint">另选发动者和目标，融合后可选择正常分离或转化解除。</p>` : ''}
           </div>
         `}
       </div>
@@ -1168,6 +1168,7 @@ export function xenoApp(ctx) {
       if (el.dataset.visit !== api.statusVisit() || linked) throw Error('聊天或能力已变化，请重新打开融合之术');
       return chooseRoleAction(ctx,'fusion',{fusionMode:chosenFusionMode});
     }
+    if (act === 'role-fusion-convert') return convertRoleFusion(ctx,xeno,el.dataset);
     if (act === 'role-fusion-release') return releaseRoleFusion(ctx,xeno,el.dataset);
     if (act === 'fusion-pick-mode') { chosenFusionMode = el.dataset.mode; v.refresh(); return; }
     if (act === 'fusion-pick-branch') { chosenFusionBranch = el.dataset.branch; v.refresh(); return; }
